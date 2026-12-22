@@ -2,7 +2,7 @@
 use tekken_pak::rules::{bout::Bout, Game};
 use tekken_sim::input::Pad;
 fn main() -> anyhow::Result<()> {
-    let assets = kumite_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
+    let assets = ok_pak_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
     for pair in [[71, 79], [79, 71], [71, 71], [79, 79], [75, 83], [83, 75]] {
         let mut b = Bout::new(Game::load(&assets, pair)?, tekken_pak::rules::ai_data(&assets)?, 2, false);
         b.set_cpu(0, Some((2, 9)));

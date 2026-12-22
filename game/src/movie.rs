@@ -6,7 +6,7 @@
 //! the movie starts (its soundtrack with it) once the rest will arrive before it is needed.
 
 use anyhow::{Context, Result};
-use kumite_assets::avi::AviIndex;
+use ok_pak_assets::avi::AviIndex;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 

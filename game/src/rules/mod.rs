@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use glam::{Mat3, Mat4, Quat, Vec3};
-use kumite_assets::{Assets, Character};
+use ok_pak_assets::{Assets, Character};
 use std::sync::Arc;
 use tekken_sim::data::{Moveset, MovesetIndex};
 use tekken_sim::detmath::DetMath;
@@ -271,7 +271,7 @@ pub struct SecondaryBlend {
 
 impl SecondaryBlend {
     /// `pose`: the character's node matrices for the clip shown at game frame `frame` (changed in place).
-    pub fn apply(&mut self, character: &kumite_assets::Character, clip: Option<(usize, bool)>, frame: u64, pose: &mut [Mat4]) {
+    pub fn apply(&mut self, character: &ok_pak_assets::Character, clip: Option<(usize, bool)>, frame: u64, pose: &mut [Mat4]) {
         let nodes = &character.nodes;
         let mut joints: Vec<usize> = nodes.iter().enumerate().filter(|(_, n)| n.name.starts_with("chain") || n.name.starts_with("wing")).map(|(i, _)| i).collect();
         if joints.is_empty() {
@@ -308,7 +308,7 @@ impl SecondaryBlend {
     }
 }
 
-/// Tekken Tag's swaying nodes (belts, hair, cloth, tails: [`kumite_assets::ClothNode`]) as 0x34D258 moves them each
+/// Tekken Tag's swaying nodes (belts, hair, cloth, tails: [`ok_pak_assets::ClothNode`]) as 0x34D258 moves them each
 /// drawn frame (drawing only). A node's tip (its length along its x) is averaged over its `frames` from where last
 /// frame's matrix put it; the node turns towards `keep` x that tip's direction + `gravity` x down + the rest x its bind
 /// direction (in its bind axes: about z, then y, each within its limits; bit 2, about y, then z), then a tip under the
@@ -399,7 +399,7 @@ impl Cloth {
 }
 
 /// The turn taking a node's x to `v` (its bind axes), within its limits when `limited`.
-fn cloth_turn(c: &kumite_assets::ClothNode, v: Vec3, limited: bool) -> Mat4 {
+fn cloth_turn(c: &ok_pak_assets::ClothNode, v: Vec3, limited: bool) -> Mat4 {
     let clamp = |a: f32, max: f32, min: f32| if limited && max != min { a.min(max).max(min) } else { a };
     let [ymax, ymin, zmax, zmin] = c.limits;
     if c.flags & 4 != 0 {
@@ -453,7 +453,7 @@ pub struct Game {
     pub recorded_total: u64,
     /// Shown instead of the live fighters (the replay).
     pub display: Option<[Snapshot; 2]>,
-    /// A Tekken 4 arena's ground (kumite_assets::Stage::ground, m): the fighters drawn standing on it ([`feet`]).
+    /// A Tekken 4 arena's ground (ok_pak_assets::Stage::ground, m): the fighters drawn standing on it ([`feet`]).
     pub ground: Arc<Vec<Vec3>>,
     ground_index: feet::GroundIndex,
     /// Which fighters are drawn (the win pose shows only the winner, the loser shot only the loser).
@@ -604,7 +604,7 @@ pub fn tag_warmup_files(assets: &Assets, records: &[usize]) -> Vec<std::path::Pa
 /// In some costumes (Jin, model 702), the numbered joint carries the hand
 /// or foot, with the unsuffixed node under it. Follow that chain for motion,
 /// contacts and foreign poses. Leave child helpers in their local bind frames.
-fn tag_limb_names(nodes: &mut [kumite_assets::Node]) {
+fn tag_limb_names(nodes: &mut [ok_pak_assets::Node]) {
     for (end, joint) in [("hand_A", "forearm_A"), ("hand_B", "forearm_B"), ("foot_A", "shin_A"), ("foot_B", "shin_B")] {
         let Some(driver) = nodes.iter().find(|n| n.name == end).and_then(|n| n.parent) else { continue };
         let Some(parent) = nodes.get(driver) else { continue };
@@ -2712,14 +2712,14 @@ pub fn finish_skin(body: &Body, pose: &mut [Mat4]) {
 }
 
 /// Tekken 3: a clip's channels at `frame` (clamped to its end), None without them.
-fn channels(clip: &kumite_assets::Clip, frame: usize) -> Option<&[i16; 49]> {
+fn channels(clip: &ok_pak_assets::Clip, frame: usize) -> Option<&[i16; 49]> {
     clip.channels.get(frame.min(clip.channels.len().checked_sub(1)?))
 }
 
 /// Tekken 3: a clip's root at `frame` played by a body of `size` (0x80038970: each raw channel times the size >> 12,
 /// kept to 16 bits; glTF's y and z turned over): another's motion, or the copying character's donor's, plays at the
 /// body's own size.
-fn sized_root(clip: &kumite_assets::Clip, frame: usize, size: i32) -> Option<Vec3> {
+fn sized_root(clip: &ok_pak_assets::Clip, frame: usize, size: i32) -> Option<Vec3> {
     let c = channels(clip, frame)?;
     let s = |k: usize| ((i32::from(c[k]) * size) >> 12) as i16 as f32;
     Some(Vec3::new(s(0), -s(1), -s(2)))
@@ -2734,7 +2734,7 @@ fn turn_mat(t: &[i16; 9]) -> Mat3 {
 /// Tekken Tag: the 18 joint slots' turns at `frame` of `clip` as the game builds them from the motion's angles (0x34ED90
 /// -> 0x3986D8: x and y negated (the arcade's mirror), each angle's top 12 bits, Rz x Ry x Rx on its sine table,
 /// 0x39BAE8; PCSX2's +0x634 to the unit); None for a clip without them.
-fn angle_turns(clip: &kumite_assets::Clip, frame: usize) -> Option<Turns> {
+fn angle_turns(clip: &ok_pak_assets::Clip, frame: usize) -> Option<Turns> {
     let a = clip.angles.get(frame.min(clip.angles.len().checked_sub(1)?))?;
     Some(std::array::from_fn(|s| {
         let at = |k: usize| i32::from(a.get(3 + 3 * s + k).map_or(0, |&v| v as i16));
@@ -3026,7 +3026,7 @@ pub fn parse_script(s: &str) -> Result<Vec<Pad>> {
 
 #[test]
 fn tag_limb_driver_is_the_parent_of_the_hand_or_foot() {
-    let node = |name: &str, parent| kumite_assets::Node { name: name.into(), parent, translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY };
+    let node = |name: &str, parent| ok_pak_assets::Node { name: name.into(), parent, translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY };
     let mut nodes = [
         node("forearm_A", Some(1)),
         node("forearm_A.1", None),

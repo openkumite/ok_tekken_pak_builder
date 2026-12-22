@@ -2357,33 +2357,21 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kumite_assets"
 version = "0.11.0"
 dependencies = [
- "anyhow",
  "bytemuck",
  "glam",
  "gltf",
  "image",
  "js-sys",
- "kumite_catalog",
- "kumite_fs",
- "libm",
- "log",
  "serde",
  "serde_json",
- "symphonia",
  "web-sys",
 ]
-
-[[package]]
-name = "kumite_catalog"
-version = "0.11.0"
 
 [[package]]
 name = "kumite_fs"
 version = "0.11.0"
 dependencies = [
- "js-sys",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -3269,6 +3257,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ok_pak_assets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "gltf",
+ "image",
+ "kumite_assets",
+ "kumite_fs",
+ "libm",
+ "log",
+ "serde",
+ "serde_json",
+ "symphonia",
+]
+
+[[package]]
 name = "ok_pak_common"
 version = "0.1.0"
 dependencies = [
@@ -3349,6 +3355,7 @@ dependencies = [
  "ok_tekken3_converter",
  "ok_tekken4_converter",
  "ok_tekken_tag_converter",
+ "png",
  "serde_json",
 ]
 
@@ -4799,13 +4806,13 @@ dependencies = [
  "ggrs",
  "glam",
  "image",
- "kumite_assets",
  "kumite_fs",
  "kumite_net",
  "kumite_sdk",
  "kumite_settings",
  "log",
  "ok_converter_common",
+ "ok_pak_assets",
  "ok_pak_common",
  "ok_tekken_pak_builder",
  "png",
@@ -4825,10 +4832,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "glam",
- "kumite_assets",
  "kumite_fs",
  "libm",
  "log",
+ "ok_pak_assets",
  "ok_pak_common",
  "serde",
  "serde_json",

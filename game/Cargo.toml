@@ -21,7 +21,7 @@ egui = { version = "0.38.1", default-features = false }
 ggrs = "=0.13.0"
 glam.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-kumite_assets.workspace = true
+ok_pak_assets.workspace = true
 kumite_fs.workspace = true
 kumite_net = { path = "../../openkumite/crates/kumite_net", features = ["runtime"] }
 kumite_sdk = { path = "../../openkumite/crates/kumite_sdk", features = ["egui"] }
@@ -36,7 +36,7 @@ zune-core = "0.5"
 zune-jpeg = "0.5"
 
 [dev-dependencies]
-kumite_assets = { workspace = true, features = ["test-data"] }
+ok_pak_assets = { workspace = true, features = ["test-data"] }
 kumite_net = { path = "../../openkumite/crates/kumite_net", features = ["test-support"] }
 kumite_settings = { path = "../../openkumite/crates/kumite_settings", features = ["engine"] }
 ok_converter_common.workspace = true

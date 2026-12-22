@@ -1,7 +1,7 @@
 //! Force's co-op (OpenKumite's own): the second player beside the player on the real converted assets.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests and tools: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tekken_pak::rules as tekken;

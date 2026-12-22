@@ -2930,7 +2930,7 @@ mod tests {
     // +11), the BGM SELECT's arranged and arcade columns (0x80024FD0)
     #[test]
     fn arcade_opponents_play_their_stage_and_music() {
-        let (Some(r), Ok(a)) = (roster(), kumite_assets::Assets::new(crate::test_assets())) else { return };
+        let (Some(r), Ok(a)) = (roster(), ok_pak_assets::Assets::new(crate::test_assets())) else { return };
         let Ok(sound) = tekken::sound::SoundData::load(&a) else { return };
         #[rustfmt::skip]
         let table = [

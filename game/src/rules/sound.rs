@@ -5,14 +5,14 @@
 use super::bout::Bout;
 use super::Game;
 use anyhow::{Context, Result};
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tekken_sim::Current;
 
-pub use kumite_assets::sound::{Sound, Track};
+pub use ok_pak_assets::sound::{Sound, Track};
 trait Voice {
     fn off(v: u8) -> Self;
     fn of_player(self, p: usize) -> Self;

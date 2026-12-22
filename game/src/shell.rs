@@ -95,8 +95,9 @@ impl kumite_sdk::Game for Tekken {
                     kumite_sdk::exit("");
                 }
             }
-            Run::Shot { steps, at, of, .. } => {
-                if at < of {
+            // (ticks after its picture: `--shots`' further ones)
+            Run::Shot { steps, at, of, drawn } => {
+                if at < of || *drawn {
                     shot::step(app, steps, *at);
                     *at += 1;
                 }

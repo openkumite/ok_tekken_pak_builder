@@ -3,8 +3,8 @@
 //! (OK_TTT_ASSETS); skips without either.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
 use ok_converter_common::io::StdFs;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use tekken_pak::rules::tag::{Slot, TagGame, TagPhase};

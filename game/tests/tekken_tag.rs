@@ -4,7 +4,7 @@
 //! Tekken Tag `assets/` folder (ok_tekken_tag_converter's pack) in `OK_TTT_ASSETS`; skips without one.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::bout::{Bout, Phase};
 use tekken_pak::rules::sound::{SoundData, SoundState};
@@ -995,7 +995,7 @@ fn arena_tasks(a: &Assets, g: &mut Game, stage: usize) {
         let base = p["model"].as_u64().unwrap();
         let models = std::iter::once(0).chain(p["script"].as_array().unwrap().iter().map(|x| x["model"].as_i64().unwrap_or(0))).map(|d| base.checked_add_signed(d).unwrap());
         for k in models {
-            let mut ch = kumite_assets::Character::load(&a.root.join(format!("stages/stage_{stage:02}_p{k}.glb"))).unwrap();
+            let mut ch = ok_pak_assets::Character::load(&a.root.join(format!("stages/stage_{stage:02}_p{k}.glb"))).unwrap();
             for m in p["motions"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()) {
                 ch.add_motions(&std::fs::read(a.root.join(format!("stages/stage_{stage:02}_m{m}.glb"))).unwrap()).unwrap();
                 let c = ch.clip(&format!("stage_{stage:02}_m{m}")).unwrap();
@@ -3606,7 +3606,7 @@ fn no_scenery_stands_before_the_fighters() {
         u >= 0.0 && v >= 0.0 && u + v <= 1.0 && (0.0..0.97).contains(&k)
     };
     for arena in (0..23).filter(|&n| n != 12 && n != tekken::bowl::ARENA) {
-        let st = kumite_assets::Stage::load(&a.root.join(format!("stages/stage_{arena:02}.glb"))).unwrap();
+        let st = ok_pak_assets::Stage::load(&a.root.join(format!("stages/stage_{arena:02}.glb"))).unwrap();
         // (what is near the fight and below the eye; shortcut: the objects the arena's code moves are left out, their
         // vertices are in their own axes)
         let tris: Vec<[glam::Vec3; 3]> = (st.sky.iter().filter(|m| m.blend == 0 && m.motion.is_none()))
@@ -3743,7 +3743,7 @@ fn tag_foot_placement_matches_uncached_geometry_on_t4_stages() {
     let mut g = Game::load(&a, [PAUL, LEI]).unwrap();
     let legs = [["thigh_A", "shin_A", "foot_A"], ["thigh_B", "shin_B", "foot_B"]];
     for id in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16] {
-        let stage = kumite_assets::Stage::load(&root.join(format!("stage_{id:02}.glb"))).unwrap();
+        let stage = ok_pak_assets::Stage::load(&root.join(format!("stage_{id:02}.glb"))).unwrap();
         let (mut cached, mut direct) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
         for _ in 0..18 {
             g.step([Pad { right: true, ..Pad::default() }, Pad::default()]);

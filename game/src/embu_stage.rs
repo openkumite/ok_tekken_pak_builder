@@ -40,7 +40,7 @@ impl TagStage {
 
     pub(crate) fn scene(&mut self, r: &Renderer, t3: &Path) -> Result<Scene> {
         let gd = self.root.join("gamedata");
-        let source = SceneSource { assets: &kumite_assets::Assets { root: self.root.clone() }, tag: true, arcade_stages: false, stage_lights: &stage_lights(&gd), scene_lights: &scene_lights(&gd) };
+        let source = SceneSource { assets: &ok_pak_assets::Assets { root: self.root.clone() }, tag: true, arcade_stages: false, stage_lights: &stage_lights(&gd), scene_lights: &scene_lights(&gd) };
         let mut scene = source.stage_scene(r, self.arena);
         ensure!(!scene.sky.is_empty() || !scene.statics.is_empty(), "unable to render Tag EMBU arena {}", self.arena);
         let moves = effect_atlas(r, &t3.join("pictures/effects/atlas.png"), false);
@@ -86,7 +86,7 @@ mod tests {
     fn scripted_camera_selects_floor_cells_and_impacts_use_tag_dust() -> Result<()> {
         use std::sync::Arc;
         use tekken::embu::{EmbuData, EmbuEvent, EmbuScene};
-        let t3 = kumite_assets::Assets::new(PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").context("OPENKUMITE_ASSETS")?))?;
+        let t3 = ok_pak_assets::Assets::new(PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").context("OPENKUMITE_ASSETS")?))?;
         let data = Arc::new(EmbuData::load(&t3)?);
         let r = Renderer { size: [640., 360.] };
         for choice in ["ttt", "ttt2"] {

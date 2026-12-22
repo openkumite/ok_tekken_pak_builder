@@ -253,7 +253,7 @@ impl TagLook {
 /// (of the two solutions the one nearer 0, x counted 8 times), the neck keeps Rz(0.4 c) · Ry(0.6 b) · Rx(0.2 a)
 /// and the head (node 6) the rest, so the head looks where the motion's neck did. `pose` is a skeleton that
 /// [`TagLook::fits`]; only what is drawn changes.
-pub fn split_neck(nodes: &[kumite_assets::Node], pose: &mut [Mat4]) {
+pub fn split_neck(nodes: &[ok_pak_assets::Node], pose: &mut [Mat4]) {
     let [neck, head, ..] = TAG_LOOK_NODES;
     let (Some(&p), Some(&w5), Some(&w6)) = (pose.get(TAG_NECK_PARENT), pose.get(neck), pose.get(head)) else { return };
     let (l5, l6) = (Mat3::from_mat4(p.inverse() * w5), Mat3::from_mat4(w5.inverse() * w6));
@@ -273,12 +273,12 @@ pub fn split_neck(nodes: &[kumite_assets::Node], pose: &mut [Mat4]) {
 }
 
 /// Set node `n`'s local rotation to `rot` (its offset kept), carrying everything hanging from it along.
-pub fn set_local(nodes: &[kumite_assets::Node], pose: &mut [Mat4], n: usize, rot: Mat3) {
+pub fn set_local(nodes: &[ok_pak_assets::Node], pose: &mut [Mat4], n: usize, rot: Mat3) {
     set_local_at(nodes, pose, n, rot, None);
 }
 
 /// [`set_local`], its offset `at` when given.
-pub fn set_local_at(nodes: &[kumite_assets::Node], pose: &mut [Mat4], n: usize, rot: Mat3, at: Option<Vec3>) {
+pub fn set_local_at(nodes: &[ok_pak_assets::Node], pose: &mut [Mat4], n: usize, rot: Mat3, at: Option<Vec3>) {
     let Some(&old) = pose.get(n) else { return };
     let parent = match nodes.get(n).and_then(|x| x.parent) {
         Some(p) => match pose.get(p) {
@@ -336,7 +336,7 @@ mod tests {
         let l5 = [119, 880, 460, 0, -463, 886, 993, -106, -55].map(|v: i32| v as f32 / 1000.0);
         let l6 = [754, 648, 109, -656, 750, 79, -31, -131, 991].map(|v: i32| v as f32 / 1000.0);
         let parents = [None, Some(0), Some(1), Some(2), Some(3), Some(2), Some(5)];
-        let nodes: Vec<_> = parents.iter().map(|&parent| kumite_assets::Node { name: String::new(), parent, translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY }).collect();
+        let nodes: Vec<_> = parents.iter().map(|&parent| ok_pak_assets::Node { name: String::new(), parent, translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY }).collect();
         let mut pose = vec![Mat4::IDENTITY; 7];
         pose[5] = Mat4::from_mat3(Mat3::from_cols_array(&s).transpose());
         pose[6] = pose[5] * Mat4::from_translation(Vec3::X);

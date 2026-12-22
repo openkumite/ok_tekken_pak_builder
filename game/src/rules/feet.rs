@@ -7,7 +7,7 @@
 
 use super::Body;
 use glam::{Mat4, Quat, Vec3};
-use kumite_assets::Character;
+use ok_pak_assets::Character;
 use std::sync::{Arc, OnceLock, Weak};
 
 /// Steps up to this high (m) are the ground under a fighter (over the fight's floor, under its feet over the root's);
@@ -86,7 +86,7 @@ pub struct Surface<'a> {
 
 impl Surface<'_> {
     pub fn under(&self, p: Vec3, ceiling: f32) -> Option<(f32, Vec3)> {
-        kumite_assets::ground_face(self.grid.map_or(self.faces, |g| g.faces(p)), p.x, p.z, ceiling)
+        ok_pak_assets::ground_face(self.grid.map_or(self.faces, |g| g.faces(p)), p.x, p.z, ceiling)
     }
 }
 
@@ -127,7 +127,7 @@ pub fn plant_cached(ch: &Character, twins: &[(usize, usize)], joints: [[&str; 3]
         ground.iter().filter(|[a, b, c]| !outside(a.x, b.x, c.x, centre.x) && !outside(a.z, b.z, c.z, centre.z)).copied().collect::<Vec<_>>()
     });
     let local = nearby.as_deref().unwrap_or(ground);
-    let root = kumite_assets::ground_at(grid.map_or(local, |g| g.faces(centre)), centre.x, centre.z, floor + STEP).map_or(0.0, |g| g - floor);
+    let root = ok_pak_assets::ground_at(grid.map_or(local, |g| g.faces(centre)), centre.x, centre.z, floor + STEP).map_or(0.0, |g| g - floor);
     let under = |p: Vec3| {
         let faces = if let Some(grid) = grid {
             grid.faces(p)
@@ -136,7 +136,7 @@ pub fn plant_cached(ch: &Character, twins: &[(usize, usize)], joints: [[&str; 3]
         } else {
             ground
         };
-        kumite_assets::ground_face(faces, p.x, p.z, floor + root + STEP)
+        ok_pak_assets::ground_face(faces, p.x, p.z, floor + root + STEP)
     };
     let temporary = Soles::default();
     let soles = soles.unwrap_or(&temporary);
@@ -189,7 +189,7 @@ pub fn plant_cached(ch: &Character, twins: &[(usize, usize)], joints: [[&str; 3]
 
 /// A foot's sole: its skin's lowest vertices in the bind pose (within 1.5 cm), in the foot's own space: each kept on
 /// the ground under it (a step's edge under the foot).
-fn sole(ch: &kumite_assets::Character, foot: usize) -> Vec<Vec3> {
+fn sole(ch: &ok_pak_assets::Character, foot: usize) -> Vec<Vec3> {
     let Some(j) = ch.joints.iter().position(|&n| n == foot) else { return vec![] };
     let Some(ibm) = ch.inverse_bind.get(j) else { return vec![] };
     let skin: Vec<Vec3> = (ch.vertices.iter()).filter(|v| v.joints.iter().zip(v.weights).any(|(&k, w)| k as usize == j && w > 0.5)).map(|v| Vec3::from(v.pos)).collect();
@@ -236,7 +236,7 @@ mod tests {
             for z in [-8., -2.5, 0., 0.125, 4., 10.] {
                 let p = Vec3::new(x as f32 * 0.25, 0., z);
                 for height in [0., 0.5] {
-                    let sample = |faces: &[Face]| kumite_assets::ground_face(faces, p.x, p.z, height);
+                    let sample = |faces: &[Face]| ok_pak_assets::ground_face(faces, p.x, p.z, height);
                     assert_eq!(sample(grid.faces(p)), sample(surface.faces));
                 }
             }
@@ -348,7 +348,7 @@ pub fn clear_skin(body: &Body, pose: &mut [Mat4], place: Mat4, surface: Surface<
     let mut lift = 0.0f32;
     for p in probes {
         let faces = surface.grid.map_or_else(|| nearby.as_deref().unwrap_or_default(), |g| g.faces(p));
-        if let Some(y) = kumite_assets::ground_at(faces, p.x, p.z, ceiling) {
+        if let Some(y) = ok_pak_assets::ground_at(faces, p.x, p.z, ceiling) {
             lift = lift.max(y - p.y);
         }
     }
@@ -384,7 +384,7 @@ mod contact_tests {
         let nearby = overlapping_faces(&terrain, -Vec3::splat(0.5), Vec3::splat(0.5));
         assert_eq!(nearby, [floor, step]);
         for y in [0.1, 0.5] {
-            let sample = |faces: &[Face]| kumite_assets::ground_at(faces, 0., 0., y);
+            let sample = |faces: &[Face]| ok_pak_assets::ground_at(faces, 0., 0., y);
             assert_eq!(sample(&nearby), sample(&terrain));
         }
     }

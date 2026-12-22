@@ -3903,7 +3903,7 @@ mod tests {
             let load = |c: usize| {
                 let mut l = MoveList::load(&pack.join(format!("{c:02}.json"))).unwrap();
                 // Landing requirements use helper bones from the model (not in the move JSON).
-                l.skeleton = kumite_assets::Character::load(&pack.join(format!("{c:02}.glb"))).unwrap().t4_skeleton();
+                l.skeleton = ok_pak_assets::Character::load(&pack.join(format!("{c:02}.glb"))).unwrap().t4_skeleton();
                 l
             };
             let (ml, ol) = (load(chr(&me0)), load(chr(&op0)));

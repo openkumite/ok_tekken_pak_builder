@@ -11,7 +11,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 glam = { version = "=0.34.3", features = ["bytemuck", "libm", "scalar-math", "serde"] }
-kumite_assets = { path = "../openkumite/crates/kumite_assets" }
+ok_pak_assets = { path = "../ok_pak_common/assets" }
 kumite_fs = { path = "../openkumite/crates/kumite_fs" }
 log = "0.4"
 ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
@@ -59,6 +59,10 @@ ok_tekken3_converter.workspace = true
 ok_tekken4_converter.workspace = true
 ok_tekken_tag_converter.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+kumite_pak = { path = "../openkumite/crates/kumite_pak" }
+png = "0.18"
 
 [lints]
 workspace = true

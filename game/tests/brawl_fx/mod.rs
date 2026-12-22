@@ -1,7 +1,7 @@
 //! The tag brawl's effect objects on the stage (tests `tag.rs` and `tekken_tag_brawl.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::tag::{Slot, TagGame, TagPhase};
 use tekken_sim::input::Pad;

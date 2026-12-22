@@ -4,7 +4,7 @@
 //! `OK_TTT_ASSETS`; skips without one.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::bout::Bout;
 use tekken_pak::rules::{Actor, Game};

@@ -642,7 +642,7 @@ mod tests {
         let (Some(t4), Some(ttt)) = (std::env::var_os("OK_T4_PACK"), std::env::var_os("OK_TTT_ASSETS")) else { return };
         let root = std::path::Path::new(&t4).join("assets");
         let mut f = T4Fight::load(&root, [0, 0], [1, 1], None, Arc::default()).unwrap();
-        let assets = kumite_assets::Assets::new(std::path::Path::new(&ttt)).unwrap();
+        let assets = ok_pak_assets::Assets::new(std::path::Path::new(&ttt)).unwrap();
         f.set_extra(0, tekken::Game::load(&assets, [573, 573]).unwrap(), "ANNA".into(), None);
         let g = &f;
         let mut fight = Fight::new([&*g.lists[0], &*g.lists[1]], [0.0; 2], 0x4000, 900.0, true);
@@ -663,7 +663,7 @@ mod tests {
         let (Some(t4), Some(ttt)) = (std::env::var_os("OK_T4_PACK"), std::env::var_os("OK_TTT_ASSETS")) else { return };
         let root = std::path::Path::new(&t4).join("assets");
         let mut f = T4Fight::load(&root, [0, 0], [1, 1], None, Arc::default()).unwrap();
-        let assets = kumite_assets::Assets::new(std::path::Path::new(&ttt)).unwrap();
+        let assets = ok_pak_assets::Assets::new(std::path::Path::new(&ttt)).unwrap();
         let (cell, n) = (0.25, 80);
         let inside = |k: usize| ((k as f32 + 0.5) * cell - 10.0).abs() < 2.5;
         let rows = (0..n).map(|z| (0..n / 8).map(|b| (0..8).filter(|i| !(inside(b * 8 + i) && inside(z))).fold(0u8, |m, i| m | 1 << i)).collect()).collect();
@@ -725,7 +725,7 @@ mod tests {
         let (t4, root) = (std::env::var_os("OK_T4_PACK")?, std::env::var_os("OK_TTT_ASSETS")?);
         let mut f = T4Fight::load(&std::path::Path::new(&t4).join("assets"), [if ttt.is_some() { opp } else { me }, opp], [1, 2], None, Arc::default()).ok()?;
         if let Some(r) = ttt {
-            let assets = kumite_assets::Assets::new(std::path::Path::new(&root)).ok()?;
+            let assets = ok_pak_assets::Assets::new(std::path::Path::new(&root)).ok()?;
             f.set_extra(0, tekken::Game::load(&assets, [r, r]).ok()?, "X".into(), None);
         }
         if cpu {
@@ -849,7 +849,7 @@ mod tests {
     #[test]
     fn a_ko_d_extra_stays_down_through_the_result() {
         let Some(ttt) = std::env::var_os("OK_TTT_ASSETS") else { return };
-        let Ok(assets) = kumite_assets::Assets::new(std::path::Path::new(&ttt)) else { return };
+        let Ok(assets) = ok_pak_assets::Assets::new(std::path::Path::new(&ttt)) else { return };
         for loser in [0, 1] {
             let Some(mut f) = duel(5, Some(672), 5, false) else { return };
             if loser == 1 {
@@ -928,7 +928,7 @@ mod tests {
     /// Nina, or natively (`native`: TTT's Nina against Jun; T4's Nina against Xiaoyu).
     fn push(pad: Pad, jun_strikes: bool, native: bool) -> Option<[f32; 2]> {
         let ttt = std::env::var_os("OK_TTT_ASSETS")?;
-        let assets = kumite_assets::Assets::new(std::path::Path::new(&ttt)).ok()?;
+        let assets = ok_pak_assets::Assets::new(std::path::Path::new(&ttt)).ok()?;
         let split = |a: Vec3, v0: Vec3, v1: Vec3| {
             let u = (v0 - a).with_y(0.0).normalize_or_zero();
             let d = (v1 - v0).with_y(0.0);

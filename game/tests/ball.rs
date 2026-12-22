@@ -6,7 +6,7 @@
 use tekken_pak::rules as tekken;
 mod ball_doubles;
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use tekken_pak::rules::bout::Bout;
 use tekken_pak::rules::{parse_script, Game};

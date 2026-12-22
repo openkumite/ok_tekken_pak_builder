@@ -4,8 +4,8 @@
 //! OK_TTT_ASSETS with the extras installed from both (ok_tekken_pak_builder::add_to_tag); each skips without its data.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
 use ok_converter_common::io::StdFs;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use tekken_pak::rules as tekken;

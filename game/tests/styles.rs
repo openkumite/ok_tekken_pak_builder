@@ -3,7 +3,7 @@
 //! player walks on to the soldiers.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::bout::{Bout, Phase};

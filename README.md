@@ -12,6 +12,7 @@ Without arguments it lists each game's optional inputs (Tekken 2's fighters, Cou
 stages and more). Open a pak with `openkumite t3.pak`, or add it in the launcher. It holds data from your discs: keep it for
 your own use.
 
+- `docs/`: [how to play](docs/playing.md), [command line options](docs/options.md) and how the logic is built
 - `game/`: the games' logic (rules, menus, modes, picture), one for all three
 - `sim/`: the fight itself, 60 steps a second, the same on every computer
 - `logic/`: the logic built as WASM, which goes into the paks; `sh build_logic.sh` builds it again
@@ -19,3 +20,5 @@ your own use.
 
 `sh check.sh` runs every check. The tests that need game data say so and pass without it; `OPENKUMITE_ASSETS`, `OK_TTT_ASSETS`
 and `OK_T4_ASSETS` name the folders the converters wrote.
+The tests in `tests/` play a pak in the real program: `OPENKUMITE=/path/to/openkumite OK_T3_PAK=t3.pak OK_TTT_PAK=ttt.pak
+OK_T4_PAK=ttt.pak cargo test --release --test '*'`.

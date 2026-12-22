@@ -5,7 +5,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use ok_converter_common::disc::{Disc, Folder};
 use ok_converter_common::io::{Ctx, DiscFile, Layered, Sub};
-use ok_pak_common::builder::{Files, Game, Input, Job, Kind, Out, Pak, PakBuilder, Part, Source, Sources, Vfs, NOTE};
+use ok_pak_common::builder::{Files, Game, Input, InputKind, Job, OldSave, Out, Pak, PakBuilder, Part, Saves, Source, Sources, Vfs, NOTE};
 use ok_tekken3_arcade_converter::roms::{RomSet, ZipRoms};
 use serde_json::{json, Map, Value};
 
@@ -22,8 +22,9 @@ pub const T3: Input = Input {
     about: "PlayStation, USA (SLUS-00402).",
     choose: "Choose its disc image: the .cue (its .bin files beside it), .chd, .iso, .pbp, .ccd, .mds, .ecm, or a .zip, .7z, .tar, .gz, .xz or .zst of it.",
     required: true,
-    kind: Kind::Image,
-    bytes: 1_450_000_000,
+    kind: InputKind::Image,
+    types: &[],
+    bytes: 1_750_000_000,
     optional: &[part("endings", "Ending movies", 250_000_000), part("opening", "Opening movie", 34_000_000), part("movies", "Prologue movie", 7_000_000), part("music", "Music", 731_000_000)],
 };
 pub const T2: Input = Input {
@@ -31,7 +32,7 @@ pub const T2: Input = Input {
     name: "Tekken 2",
     about: "PlayStation, USA v1.1. Its fighters join the roster, with their stages, music and endings. Optional.",
     required: false,
-    bytes: 1_800_000_000,
+    bytes: 2_400_000_000,
     optional: &[part("endings", "Ending movies", 267_000_000), part("music", "Music", 668_000_000)],
     ..T3
 };
@@ -41,8 +42,9 @@ pub const CS: Input = Input {
     about: "Half-Life with Counter-Strike. Its levels become arenas, and two more Tekken Force stages. Optional.",
     choose: "Choose the Half-Life folder (with cstrike/ and valve/).",
     required: false,
-    kind: Kind::Folder,
-    bytes: 200_000_000,
+    kind: InputKind::Folder,
+    types: &["bsp", "wad"],
+    bytes: 100_000_000,
     optional: &[],
 };
 pub const ARCADE: Input = Input {
@@ -51,7 +53,8 @@ pub const ARCADE: Input = Input {
     about: "The arcade game (Namco System 12). Its 3D stages replace the PlayStation game's. Optional.",
     choose: "Choose its ROM set: MAME's tekken3.zip.",
     required: false,
-    kind: Kind::Image,
+    kind: InputKind::Image,
+    types: &["zip"],
     bytes: 30_000_000,
     optional: &[],
 };
@@ -60,7 +63,7 @@ pub const TTT: Input = Input {
     name: "Tekken Tag Tournament",
     about: "PlayStation 2, USA v2.00 (SLUS-20001).",
     choose: "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
-    bytes: 950_000_000,
+    bytes: 990_000_000,
     optional: &[part("endings", "Endings", 178_000_000), part("opening", "Opening movie", 89_000_000), part("movies", "Arcade movie", 30_000_000), part("music", "Music", 209_000_000)],
     ..T3
 };
@@ -69,7 +72,7 @@ pub const T4: Input = Input {
     name: "Tekken 4",
     about: "PlayStation 2, Europe (SCES-50878).",
     bytes: 4_000_000_000,
-    optional: &[part("music", "Music", 230_000_000), part("movies", "Movies", 2_000_000_000)],
+    optional: &[part("music", "Music", 230_000_000), part("movies", "Movies", 2_850_000_000)],
     ..TTT
 };
 const T3_FIGHTERS: Input = Input { about: "PlayStation, USA (SLUS-00402). Its fighters who are not in the game join it. Optional.", required: false, optional: &[], ..T3 };
@@ -283,6 +286,20 @@ impl PakBuilder for Tekken {
             pak.take(&job.folder(layer))?;
         }
         pak.finish()
+    }
+    /// The records, and the replays: the three games shared them, natively in a folder.
+    fn old_saves(&self, game: &str, kept: &dyn Saves) -> Vec<OldSave> {
+        let records = match game {
+            "t3" => "openkumite_save.json",
+            "ttt" => "openkumite_save_ttt.json",
+            _ => "openkumite_save_t4.json",
+        };
+        let folder = kept.list("replays/").into_iter().filter(|f| f.ends_with(".okreplay"));
+        let replays = folder.chain(kept.list("openkumite_replay:")).map(|file| {
+            let id = file.trim_start_matches("replays/").trim_start_matches("openkumite_replay:").trim_end_matches(".okreplay");
+            OldSave::new(&format!("replay_{}", id.replace('-', "_")), &file).listed()
+        });
+        std::iter::once(OldSave::json("records", records)).chain(replays).collect()
     }
 }
 

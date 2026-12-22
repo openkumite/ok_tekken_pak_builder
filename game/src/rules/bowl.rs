@@ -9,7 +9,7 @@
 use super::{placement, UNITS};
 use anyhow::{Context, Result};
 use glam::{Mat3, Mat4, Vec3};
-use kumite_assets::{Assets, Character};
+use ok_pak_assets::{Assets, Character};
 use std::sync::Arc;
 use tekken_sim::bowl::{Bowl, BowlData, Bowler, Phase, CHARGE_FRAMES, RELEASE_FRAME, REPLAY_DISTANCE, REPLAY_PIVOT, STRIKE_SIDE, STRIKE_Z, THROW_FRAMES};
 use tekken_sim::detmath::DetMath;

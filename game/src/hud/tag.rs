@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn the_tag_hud_is_over_the_fighters() {
         let root = crate::test_assets();
-        let (Ok(a), Ok(b)) = (kumite_assets::Assets::new(&root), kumite_fs::read(&root.join("gamedata/screens.json"))) else { return };
+        let (Ok(a), Ok(b)) = (ok_pak_assets::Assets::new(&root), kumite_fs::read(&root.join("gamedata/screens.json"))) else { return };
         let d = super::super::HudData::load(&serde_json::from_slice(&b).unwrap(), &serde_json::Value::Null);
         let slots = [71, 79, 103, 87].map(|record| Slot { record, cpu: Some((2, 9)) });
         let g = TagGame::load(&a, slots, vec![0, 0, 1, 1], tekken::ai_data(&a).unwrap(), 2).unwrap();

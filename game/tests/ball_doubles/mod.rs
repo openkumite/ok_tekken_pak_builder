@@ -1,6 +1,6 @@
 //! Ball 2 ON 2's rules (OpenKumite's own), for both games' tests.
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::Path;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::bout::{Bout, Phase};

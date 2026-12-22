@@ -4,7 +4,7 @@
 //! them (× picks costume 1, 0x8010DAB8): a few of them stand on joints a unit off the first costume's.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tekken_pak::rules as tekken;

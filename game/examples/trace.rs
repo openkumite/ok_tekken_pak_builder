@@ -5,7 +5,7 @@ use tekken_pak::rules::{parse_script, Game};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let assets = kumite_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
+    let assets = ok_pak_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
     let models: Vec<usize> = std::env::var("MODELS").unwrap_or("71,71".into()).split(',').map(|s| s.parse().unwrap()).collect();
     let mut g = Game::load(&assets, [models[0], models[1]])?;
     g.fight.fighters[1].guard_input = args.get(3).map(String::as_str) != Some("dummy");

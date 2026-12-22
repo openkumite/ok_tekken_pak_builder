@@ -656,7 +656,7 @@ mod tests {
     /// on its feet when the get-up ends.
     #[test]
     fn a_knocked_down_dummy_gets_up() {
-        let (Some(d), Ok(a)) = (data(), kumite_assets::Assets::new(crate::test_assets())) else { return };
+        let (Some(d), Ok(a)) = (data(), ok_pak_assets::Assets::new(crate::test_assets())) else { return };
         let mut p = Practice::new(d);
         for value in STAND..CONTROLLER {
             p.values[0][2] = value;

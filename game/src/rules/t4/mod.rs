@@ -40,7 +40,7 @@ use crate::rules::t4::cloth::Cloth;
 use crate::rules::t4::swing::{Physics, Swing};
 use anyhow::{Context, Result};
 use glam::{Mat4, Quat, Vec3};
-use kumite_assets::Character;
+use ok_pak_assets::Character;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -238,7 +238,7 @@ pub struct T4Fight {
     parents: [Vec<Option<usize>>; 2],
     /// The fight's floor (game units), if the arena has one, and the arena's ground (m) the feet stand on.
     pub floor: Option<Arc<tekken_sim::Floor>>,
-    /// The arena's place (kumite_assets::Stage::t4_place): the PS2's arena metres to the fight's.
+    /// The arena's place (ok_pak_assets::Stage::t4_place): the PS2's arena metres to the fight's.
     pub place: Mat4,
     crossover_floor: f32,
     crossover_scale: f32,
@@ -1496,7 +1496,7 @@ impl T4Fight {
     /// Side `k`'s cloth vertices as its last step left them, for its skinning matrices `skin` this frame: the first
     /// one's index and the vertices from it to the last (each cloth vertex its particle's place and normal in the
     /// space of the joint it is skinned to, the others as the model has them).
-    pub fn cloth_vertices(&self, k: usize, skin: &[Mat4]) -> Option<(usize, Vec<kumite_assets::SkinVertex>)> {
+    pub fn cloth_vertices(&self, k: usize, skin: &[Mat4]) -> Option<(usize, Vec<ok_pak_assets::SkinVertex>)> {
         let (c, ch) = (self.cloth.get(k)?.as_ref()?, self.characters.get(k)?);
         let first = ch.particles.iter().map(|p| p.0).min()?;
         let last = ch.particles.iter().map(|p| p.0).max()?;
@@ -2109,7 +2109,7 @@ mod tests {
     #[test]
     fn intro_as_ps2() {
         let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
-        let st = kumite_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
+        let st = ok_pak_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
         let floor = tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam) };
         let mut f = T4Fight::load(&root, [8, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
@@ -2158,7 +2158,7 @@ mod tests {
     #[test]
     fn round_start_shot_as_ps2() {
         let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
-        let st = kumite_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
+        let st = ok_pak_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
         let floor = tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam) };
         let mut f = T4Fight::load(&root, [7, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
@@ -2354,7 +2354,7 @@ mod tests {
     #[test]
     fn an_entry_off_the_camera_floor_falls_back_to_the_first() {
         let Some(root) = pack() else { return };
-        let stage = kumite_assets::Stage::load(&root.join("t4/stage_08.glb")).unwrap();
+        let stage = ok_pak_assets::Stage::load(&root.join("t4/stage_08.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
         let floor = tekken_sim::Floor { triangles: mm(&stage.floor), rise: mm(&stage.t4_rise), cam: mm(&stage.t4_cam), ..Default::default() };
         let id = |floor: Option<Arc<tekken_sim::Floor>>| {
@@ -2485,7 +2485,7 @@ mod tests {
         let (Some(root), Some(dir)) = (pack(), std::env::var_os("OK_T4_CPU_TRACES")) else { return };
         let arena = |st: usize| {
             let path = root.join(format!("t4/stage_{st:02}.glb"));
-            let quads = kumite_assets::Stage::load(&path).unwrap().t4_quads;
+            let quads = ok_pak_assets::Stage::load(&path).unwrap().t4_quads;
             let walls: Vec<tekken_sim::t4::Wall> = quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();
             // (the glb's JSON chunk: the root node t4_place's matrix, arena metres to the fight's)
             let glb = std::fs::read(&path).unwrap();
@@ -2893,7 +2893,7 @@ mod tests {
     #[test]
     fn a_phone_booth_cracks_then_breaks() {
         let Some(root) = pack() else { return };
-        let stage = kumite_assets::Stage::load(&root.join("t4/stage_04.glb")).unwrap();
+        let stage = ok_pak_assets::Stage::load(&root.join("t4/stage_04.glb")).unwrap();
         let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
         f.set_walls(stage.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
         f.set_breaks(tekken_sim::breaks::Breaks::from_pack(&stage.t4_breaks));
@@ -2949,7 +2949,7 @@ mod tests {
         let (Some(root), Some(path)) = (pack(), std::env::var_os("T4_PS2_TRACE")) else { return };
         let t: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let ids = [0, 1].map(|k| t["fighters"][k].as_u64().unwrap() as usize);
-        let stage = kumite_assets::Stage::load(Path::new(t["stage"].as_str().unwrap())).unwrap();
+        let stage = ok_pak_assets::Stage::load(Path::new(t["stage"].as_str().unwrap())).unwrap();
         let floor = tekken_sim::Floor { triangles: stage.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
         let mut f = T4Fight::load(&root, ids, [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_walls(stage.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());

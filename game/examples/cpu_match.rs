@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<usize> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let (m1, m2) = (*args.first().unwrap_or(&71), *args.get(1).unwrap_or(&79));
     let (diff, level) = (*args.get(2).unwrap_or(&1), *args.get(3).unwrap_or(&4));
-    let assets = kumite_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
+    let assets = ok_pak_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
     let game = Game::load(&assets, [m1, m2])?;
     let mut bout = Bout::new(game, tekken::ai_data(&assets)?, 2, true);
     bout.set_cpu(0, Some((diff, level)));

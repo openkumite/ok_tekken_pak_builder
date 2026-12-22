@@ -1,5 +1,5 @@
 //! The game's sounds through the engine's speakers.
-use kumite_assets::sound::{Sound, Track};
+use ok_pak_assets::sound::{Sound, Track};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -20,12 +20,13 @@ pub struct Audio {
     current: Option<Track>,
     /// The voices something was started on.
     voices: BTreeSet<u8>,
+    ducked: bool,
 }
 
 impl Default for Audio {
     /// (Tekken 3's XA to 30 of 127 over 20 frames: 0x8002B940 -> 0x8006BC98)
     fn default() -> Self {
-        Self { capture: None, music_volume: 0.55, sfx_volume: 0.9, mono: false, pause_level: (30. / 127., 20), current: None, voices: BTreeSet::new() }
+        Self { capture: None, music_volume: 0.55, sfx_volume: 0.9, mono: false, pause_level: (30. / 127., 20), current: None, voices: BTreeSet::new(), ducked: false }
     }
 }
 
@@ -90,6 +91,10 @@ impl Audio {
     /// The music quieter (a pause), or not.
     pub fn duck(&mut self, on: bool) {
         kumite_sdk::levels(self.music_volume, self.sfx_volume, self.mono, self.pause_level);
+        if on && !self.ducked {
+            self.note(format_args!("fade to {} over {}", self.pause_level.0, self.pause_level.1));
+        }
+        self.ducked = on;
         kumite_sdk::duck(on);
     }
 }

@@ -7,8 +7,8 @@
 use tekken_pak::rules as tekken;
 mod ball_doubles;
 
-use kumite_assets::Assets;
 use ok_converter_common::io::StdFs;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use tekken_pak::rules::bout::{Bout, Phase};

@@ -9,7 +9,7 @@ use tekken_pak::rules as tekken;
 #[test]
 fn embu_actors_stand_on_the_floor() {
     let root = std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from);
-    let Ok(assets) = kumite_assets::Assets::new(&root) else { return };
+    let Ok(assets) = ok_pak_assets::Assets::new(&root) else { return };
     let Ok(data) = tekken::embu::EmbuData::load(&assets) else { return };
     let data = Arc::new(data);
     let mut s = tekken::embu::EmbuScene::new(&assets, data, 2).unwrap();
@@ -41,9 +41,9 @@ fn embu_actors_stand_on_the_floor() {
 #[test]
 fn every_embu_model_casts_a_shadow() {
     let root = std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from);
-    let Ok(assets) = kumite_assets::Assets::new(&root) else { return };
+    let Ok(assets) = ok_pak_assets::Assets::new(&root) else { return };
     let Ok(data) = tekken::embu::EmbuData::load(&assets) else { return };
-    let shadows: kumite_assets::Shadows = assets.gamedata("shadows.json").unwrap();
+    let shadows: ok_pak_assets::Shadows = assets.gamedata("shadows.json").unwrap();
     let data = Arc::new(data);
     for v in 0..data.variants.len() {
         let s = tekken::embu::EmbuScene::new(&assets, data.clone(), v).unwrap();
@@ -59,7 +59,7 @@ fn every_embu_model_casts_a_shadow() {
 #[test]
 fn the_embus_copying_character_holds_no_stick() {
     let root = std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from);
-    let Ok(assets) = kumite_assets::Assets::new(&root) else { return };
+    let Ok(assets) = ok_pak_assets::Assets::new(&root) else { return };
     let Ok(data) = tekken::embu::EmbuData::load(&assets) else { return };
     let mut s = tekken::embu::EmbuScene::new(&assets, Arc::new(data), 2).unwrap();
     let mut shown = 0;

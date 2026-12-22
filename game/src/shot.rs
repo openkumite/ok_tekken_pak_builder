@@ -568,7 +568,7 @@ fn tell_match(app: &App, frames: u64, size: [u32; 2]) {
                 fight.sway(i, &mut pose, place);
                 let place = g.plant_feet(i, &mut pose, place);
                 let feet = pose.iter().map(|m| (place * *m).w_axis.y).fold(f32::MAX, f32::min);
-                let ground = kumite_assets::ground_at(s.ground.as_chunks::<3>().0, place.w_axis.x, place.w_axis.z, 0.6);
+                let ground = ok_pak_assets::ground_at(s.ground.as_chunks::<3>().0, place.w_axis.x, place.w_axis.z, 0.6);
                 let (root, floor) = (f.fighters[i].root(), f.fighters[i].floor);
                 let out = f.walls.as_ref().is_some_and(|w| w.blocked(root));
                 log::info!("feet {i}: {feet:.3} ground {ground:?} at {:.2} {:.2} floor {floor:.0} out {out}", place.w_axis.x, place.w_axis.z);
@@ -604,7 +604,7 @@ fn tell_match(app: &App, frames: u64, size: [u32; 2]) {
                     }
                     let low = points
                         .into_iter()
-                        .map(|p| (p, kumite_assets::ground_at(s.ground.as_chunks::<3>().0, p.x, p.z, p.y + 0.6).unwrap_or(0.0)))
+                        .map(|p| (p, ok_pak_assets::ground_at(s.ground.as_chunks::<3>().0, p.x, p.z, p.y + 0.6).unwrap_or(0.0)))
                         .min_by(|a, b| (a.0.y - a.1).total_cmp(&(b.0.y - b.1)));
                     if let Some((p, gr)) = low {
                         log::info!("skin contact {i} {foot} floor {:.4} wall {wall:.4}", p.y - gr);

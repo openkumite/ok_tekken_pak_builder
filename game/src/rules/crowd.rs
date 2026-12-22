@@ -337,7 +337,7 @@ mod tests {
         let mut moved = 0;
         for (k, p) in entry["people"].as_array().unwrap().iter().enumerate() {
             let model = p["model"].as_u64().unwrap() as usize;
-            let mut ch = kumite_assets::Character::load(&root.join(format!("assets/stages/stage_208_p{model}.glb"))).unwrap();
+            let mut ch = ok_pak_assets::Character::load(&root.join(format!("assets/stages/stage_208_p{model}.glb"))).unwrap();
             for set in 0..4 {
                 if let Ok(b) = std::fs::read(root.join(format!("assets/stages/stage_208_motions_{set}.glb"))) {
                     ch.add_motions(&b).unwrap();

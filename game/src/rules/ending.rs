@@ -32,7 +32,7 @@ use super::UNITS;
 use crate::rules as tekken;
 use anyhow::{bail, Context, Result};
 use glam::{Mat4, Vec3};
-use kumite_assets::{Assets, Character};
+use ok_pak_assets::{Assets, Character};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;

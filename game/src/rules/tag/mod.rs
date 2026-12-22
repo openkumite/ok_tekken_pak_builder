@@ -8,7 +8,7 @@ use tekken_sim::detmath::DetMath;
 
 use anyhow::Result;
 use glam::{Mat3, Mat4, Vec3};
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use tekken_sim::ai::{Ai, AiData, AiRng, Sight};
 use tekken_sim::camera::{CameraData, FightCamera, Sample, View};
 use tekken_sim::input::Pad;

@@ -526,7 +526,7 @@ impl Cloth {
 mod tests {
     use super::*;
     use crate::rules::t4::swing::{Physics, Swing};
-    use kumite_assets::Character;
+    use ok_pak_assets::Character;
 
     #[test]
     fn a_point_swept_into_a_ball_stops_on_it() {
