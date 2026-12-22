@@ -9,7 +9,7 @@
 //! its frame 10. Hand 0 is hand_B, 1 hand_A (0x3DE0D8).
 
 use glam::{Mat3, Mat4, Quat};
-use kumite_assets::Character;
+use ok_pak_assets::Character;
 use tekken_sim::data::HandsEntry;
 use tekken_sim::dialect::HAND_OPS;
 

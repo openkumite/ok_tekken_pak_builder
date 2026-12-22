@@ -2,7 +2,7 @@
 //! grid it lays round the fighters' midpoint, and its POLY_GT4s shade between them (0x80048E58, 0x80049848). The
 //! arcade game (0x801AA9C0, 0x801A941C) and Tekken 2 (0x8008364C, 0x80082E60) light their floors the same way.
 
-use kumite_assets::FloorShading;
+use ok_pak_assets::FloorShading;
 
 /// The grid's middle (x, z in the PS1's axes, game units) and its vertices' colours, a row of 11 (x from the least) a
 /// z from the least. `roots`: the fighters' roots (P+0xF68; x, z; Tekken Force: the player's first), `eye` the eye's

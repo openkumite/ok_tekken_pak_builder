@@ -3,7 +3,7 @@
 //! 2P getting up again) on the real converted assets (skipped without them).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tekken_pak::rules as tekken;

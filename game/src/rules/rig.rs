@@ -1,6 +1,6 @@
 //! A fighter's skeleton as another's pose can be put on ([`ok_pak_common::rig`]).
 use glam::Mat4;
-use kumite_assets::Character;
+use ok_pak_assets::Character;
 use ok_pak_common::rig::{Joint, Rig};
 
 fn joint(name: &str, t4: bool) -> Option<Joint> {

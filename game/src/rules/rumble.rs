@@ -74,7 +74,7 @@ impl FireDescriptors {
 }
 
 impl RumbleData {
-    pub fn load(assets: &kumite_assets::Assets) -> Option<Self> {
+    pub fn load(assets: &ok_pak_assets::Assets) -> Option<Self> {
         let bytes = kumite_fs::read(&assets.root.join("gamedata/rumble.json")).ok()?;
         serde_json::from_slice(&bytes).map_err(|e| log::warn!("rumble.json: {e}")).ok()
     }

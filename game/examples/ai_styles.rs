@@ -28,7 +28,7 @@ struct Counts {
 }
 
 /// One match of `style` in seat `seat` against Classic; returns (rounds won, rounds lost, match won, the style's counts).
-fn play(assets: &kumite_assets::Assets, pair: [usize; 2], seat: usize, style: Style, level: usize) -> anyhow::Result<(u32, u32, bool, Counts)> {
+fn play(assets: &ok_pak_assets::Assets, pair: [usize; 2], seat: usize, style: Style, level: usize) -> anyhow::Result<(u32, u32, bool, Counts)> {
     let mut b = Bout::new(Game::load(assets, pair)?, tekken::ai_data(assets)?, 2, false);
     for i in 0..2 {
         b.set_cpu(i, Some((2, level)));
@@ -80,7 +80,7 @@ fn main() -> anyhow::Result<()> {
     if styles.is_empty() {
         styles = Style::ALL.to_vec();
     }
-    let assets = kumite_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
+    let assets = ok_pak_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
     let pairs: Vec<[usize; 2]> = (0..MODELS.len()).flat_map(|i| [1, 5].map(|k| [MODELS[i], MODELS[(i + k) % MODELS.len()]])).collect();
     println!("hard, levels {levels:?}: rounds / matches won against classic over {} matches; the style's counts per match", pairs.len() * 2 * levels.len());
     for style in styles {

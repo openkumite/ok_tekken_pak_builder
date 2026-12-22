@@ -5,7 +5,7 @@ use tekken_pak::rules::bout::{Bout, Phase};
 use tekken_pak::rules::Game;
 use tekken_sim::input::Pad;
 fn main() -> anyhow::Result<()> {
-    let assets = kumite_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
+    let assets = ok_pak_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
     let mut b = Bout::new(Game::load(&assets, [71, 79])?, tekken::ai_data(&assets)?, 2, false);
     b.set_cpu(1, Some((2, 9)));
     let mut last = String::new();

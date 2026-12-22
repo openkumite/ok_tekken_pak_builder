@@ -2,7 +2,7 @@
 //! struck fighter takes the move's damage and reaction. Needs Tekken 3's game data (OPENKUMITE_ASSETS); skips without.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::vfx::{Blend, Sprite, Vfx};

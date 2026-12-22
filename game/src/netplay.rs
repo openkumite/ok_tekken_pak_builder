@@ -181,12 +181,12 @@ pub(crate) mod tests {
         println!("{frames} frames alike on {} computers, {rollbacks} rollbacks", sums.len());
     }
 
-    fn ttt_assets() -> Option<kumite_assets::Assets> {
+    fn ttt_assets() -> Option<ok_pak_assets::Assets> {
         let Some(root) = std::env::var_os("OK_TTT_ASSETS") else {
             eprintln!("skipped: OK_TTT_ASSETS (a Tekken Tag assets/ folder) is not set");
             return None;
         };
-        Some(kumite_assets::Assets::new(std::path::Path::new(&root)).unwrap())
+        Some(ok_pak_assets::Assets::new(std::path::Path::new(&root)).unwrap())
     }
 
     /// Paul's, Lei's, Xiaoyu's and Jin's first models.
@@ -207,7 +207,7 @@ pub(crate) mod tests {
 
     /// Tekken Tag's game root with the Tekken 3 slice (its extras: Ball, Force) installed from both games' data, as
     /// `tests/crossover.rs` does; needs OPENKUMITE_ASSETS too.
-    pub(crate) fn ttt_slice_assets() -> Option<kumite_assets::Assets> {
+    pub(crate) fn ttt_slice_assets() -> Option<ok_pak_assets::Assets> {
         let (Some(t3), Some(ttt)) = (std::env::var_os("OPENKUMITE_ASSETS"), std::env::var_os("OK_TTT_ASSETS")) else {
             eprintln!("skipped: OPENKUMITE_ASSETS or OK_TTT_ASSETS unset");
             return None;
@@ -220,7 +220,7 @@ pub(crate) mod tests {
             dir
         });
         kumite_fs::set_layers(std::path::Path::new(&ttt), vec![extras.clone()]);
-        Some(kumite_assets::Assets::new(std::path::Path::new(&ttt)).unwrap())
+        Some(ok_pak_assets::Assets::new(std::path::Path::new(&ttt)).unwrap())
     }
 
     /// TEKKEN BALL online in Tekken Tag (the slice's ball.json, as the app sets it up): Paul against Jin, two
@@ -241,7 +241,7 @@ pub(crate) mod tests {
     /// Tekken 3's TEKKEN BALL online: Gon against Jin, two computers.
     #[test]
     fn a_tekken_3_ball_match_online_is_the_same_on_both_computers() {
-        let Ok(a) = kumite_assets::Assets::new(crate::test_assets()) else {
+        let Ok(a) = ok_pak_assets::Assets::new(crate::test_assets()) else {
             eprintln!("skipped: no Tekken 3 assets");
             return;
         };
@@ -256,7 +256,7 @@ pub(crate) mod tests {
     /// Force online, stage 1 of `a`'s force.json: 1P (`models[0]`, selections `stride` a character) with the fight
     /// and the stage in the rollback, as the app's Force online; the co-op players (`models[1..]`: 2P, 3P, 4P) each
     /// on a computer of their own, every computer's pad the partner's (or 3P's, 4P's).
-    fn force_online(a: &kumite_assets::Assets, models: &[usize], stride: usize, computers: usize) {
+    fn force_online(a: &ok_pak_assets::Assets, models: &[usize], stride: usize, computers: usize) {
         use crate::rules::force::{ForceData, ForceEvent, ForceStage};
         let data: std::sync::Arc<ForceData> = std::sync::Arc::new(a.gamedata("force.json").unwrap());
         let roster: serde_json::Value = a.gamedata("roster.json").unwrap();
@@ -327,7 +327,7 @@ pub(crate) mod tests {
     #[test]
     fn a_tekken_3_force_co_op_of_four_online_is_the_same_on_every_computer() {
         let root = crate::test_assets();
-        let Ok(a) = kumite_assets::Assets::new(&root) else {
+        let Ok(a) = ok_pak_assets::Assets::new(&root) else {
             eprintln!("skipped: no Tekken 3 assets");
             return;
         };

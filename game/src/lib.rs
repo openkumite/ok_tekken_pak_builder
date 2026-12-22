@@ -63,8 +63,8 @@ use art::Art;
 use debug::{Action, Catalog, Debug};
 use gpu::{Camera, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex};
 use hud::{Hud, HudInfo};
-use kumite_assets::Assets;
 use menu::{FightSetup, Key, Mode, Outcome, Roster, Screen};
+use ok_pak_assets::Assets;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -114,7 +114,7 @@ pub struct Scene {
     /// TEKKEN FORCE's popups over the scene ([`hud::T4Force::texts`]).
     pub force_texts: Vec<(String, u8, [f32; 2])>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
-    pub channels: Vec<(kumite_assets::TextureChannel, Arc<gpu::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
+    pub channels: Vec<(ok_pak_assets::TextureChannel, Arc<gpu::Texture>, Vec<ok_pak_assets::Image>, Option<usize>)>,
     pub frame: u64,
     /// The step the round ended on (K.O. or time up), until the next round: what an arcade stage's helicopter flies
     /// from (its objects `ko_flight_K`).
@@ -139,9 +139,9 @@ pub struct Scene {
     pub z_guard: bool,
     /// A Tekken 4 arena's turn in its place (Camera::env_turn).
     pub env_turn: Option<f32>,
-    /// A Tekken 4 arena's place (kumite_assets::Stage::t4_place).
+    /// A Tekken 4 arena's place (ok_pak_assets::Stage::t4_place).
     pub t4_place: glam::Mat4,
-    pub sky_picture: Option<(kumite_assets::SkyPicture, Arc<gpu::Texture>, [f32; 2], Arc<gpu::Texture>)>,
+    pub sky_picture: Option<(ok_pak_assets::SkyPicture, Arc<gpu::Texture>, [f32; 2], Arc<gpu::Texture>)>,
     /// The full-screen fill behind the stage (sRGB; one stage's sky blue, black elsewhere).
     pub background: [u8; 3],
     /// Ball's sky strip (it is the `sky` mesh then): its bottom distance ahead and height (game units, y
@@ -150,8 +150,8 @@ pub struct Scene {
     /// An extra stage: the sky drum follows the camera; the floor patch (tile size, tiles a side).
     pub camera_drum: bool,
     pub floor_patch: Option<[f32; 2]>,
-    pub floor_shading: Option<kumite_assets::FloorShading>,
-    pub floor_levels: Option<kumite_assets::FloorLevels>,
+    pub floor_shading: Option<ok_pak_assets::FloorShading>,
+    pub floor_levels: Option<ok_pak_assets::FloorLevels>,
     pub fog: Option<([f32; 3], [f32; 3])>,
     pub statics: Vec<StaticMesh>,
     pub models: Vec<SkinnedModel>,
@@ -177,11 +177,11 @@ pub struct Scene {
     /// Cut away what stands between the camera and the fighters (a level without its walk grid: Force's
     /// extra stages).
     pub cutaway: bool,
-    /// A Tekken 4 arena's ground (kumite_assets::Stage::ground): the fighters drawn standing on it.
+    /// A Tekken 4 arena's ground (ok_pak_assets::Stage::ground): the fighters drawn standing on it.
     pub ground: Arc<Vec<glam::Vec3>>,
-    /// The effects a Tekken 4 arena starts at once ([`kumite_assets::Stage::emitters`]): kind, place (m), way out.
+    /// The effects a Tekken 4 arena starts at once ([`ok_pak_assets::Stage::emitters`]): kind, place (m), way out.
     pub t4_emitters: Vec<(usize, glam::Vec3, glam::Vec3)>,
-    /// Its floor mist ([`kumite_assets::Stage::mist`]).
+    /// Its floor mist ([`ok_pak_assets::Stage::mist`]).
     pub t4_mist: Option<(serde_json::Value, glam::Mat4)>,
     /// A level laid along a route: its surfaces above the floor beyond this z (the camera's side) are not drawn.
     pub near_cut: Option<f32>,
@@ -290,7 +290,7 @@ impl Flare {
 pub struct Person {
     /// Each model it may show (its own and its script's steps'): the model's number, character, GPU model, clip of
     /// each motion it may play and box (its vertices' least and most corner, m).
-    bodies: Vec<(usize, Arc<kumite_assets::Character>, SkinnedModel, HashMap<usize, usize>, [glam::Vec3; 2])>,
+    bodies: Vec<(usize, Arc<ok_pak_assets::Character>, SkinnedModel, HashMap<usize, usize>, [glam::Vec3; 2])>,
     /// Its script as it runs.
     pub walker: tekken::crowd::Walker,
     /// Not drawn this frame: its box wholly nearer than the fighters (`place_people`).
@@ -299,7 +299,7 @@ pub struct Person {
 
 impl Person {
     /// The body it shows now.
-    pub fn body(&self) -> Option<&(usize, Arc<kumite_assets::Character>, SkinnedModel, HashMap<usize, usize>, [glam::Vec3; 2])> {
+    pub fn body(&self) -> Option<&(usize, Arc<ok_pak_assets::Character>, SkinnedModel, HashMap<usize, usize>, [glam::Vec3; 2])> {
         let m = self.walker.model();
         self.bodies.iter().find(|b| b.0 == m)
     }
@@ -352,7 +352,7 @@ struct T4Run {
     mate_effects: [Option<Arc<gpu::Texture>>; 3],
     mate_plates: [Option<usize>; 2],
     /// One independent set of bones per visible Force actor after the lead and boss.
-    force_models: Vec<Option<(Arc<kumite_assets::Character>, SkinnedModel)>>,
+    force_models: Vec<Option<(Arc<ok_pak_assets::Character>, SkinnedModel)>>,
     /// TEKKEN FORCE: each player's START held the frame before (2P..4P's joins).
     force_start: [bool; 4],
     force_seats: [usize; 4],
@@ -387,7 +387,7 @@ struct EndingRun {
     /// START was pressed.
     skip: bool,
     back: ttt::Page,
-    /// Per cast member: its texture shows the mark (Jin's, [`kumite_assets::Character::mark`]).
+    /// Per cast member: its texture shows the mark (Jin's, [`ok_pak_assets::Character::mark`]).
     marks: Vec<bool>,
     /// Op 25's props: the object, its meshes in the stage's `sky` with their vertices as made.
     props: Vec<(usize, Vec<(usize, Vec<StaticVertex>)>)>,
@@ -487,7 +487,7 @@ fn skinned_body(r: &Renderer, b: &tekken::Body) -> SkinnedModel {
 }
 
 /// The fighters' shadow meshes (gamedata/shadows.json), loaded at the start.
-static SHADOWS: std::sync::OnceLock<kumite_assets::Shadows> = std::sync::OnceLock::new();
+static SHADOWS: std::sync::OnceLock<ok_pak_assets::Shadows> = std::sync::OnceLock::new();
 
 impl T4Run {
     /// Records can be empty or change independently, even in the middle of a pair.
@@ -520,7 +520,7 @@ impl T4Run {
 
 /// A character's GPU model, with the shadow mesh its model record casts; a `fighter` its game has none for (Tekken
 /// 3's Gon and Doctor B. in Tekken Tag) casts its own model's opaque faces: every fighter casts a shadow.
-pub fn skinned_character(r: &Renderer, c: &kumite_assets::Character, record: usize, fighter: bool) -> SkinnedModel {
+pub fn skinned_character(r: &Renderer, c: &ok_pak_assets::Character, record: usize, fighter: bool) -> SkinnedModel {
     let verts: Vec<SkinVertex> = c.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look }).collect();
     let texture = if c.filtered { r.texture_smooth(c.texture.width, c.texture.height, &c.texture.rgba) } else { r.texture(c.texture.width, c.texture.height, &c.texture.rgba) };
     let mut model = r.skinned(&verts, &c.indices, c.blend_from, c.layers, texture);
@@ -535,7 +535,7 @@ pub fn skinned_character(r: &Renderer, c: &kumite_assets::Character, record: usi
 
 /// Copy the face animation's rectangles into a fighter's texture where `face` differs from what it shows (`shown`): the
 /// blink's closed or original eyes, the moving pupils' eye strips shifted by their offsets (from the texels as loaded).
-fn apply_face(r: &Renderer, model: &SkinnedModel, atlas: &kumite_assets::Image, data: &tekken::face::FaceData, id: usize, face: &tekken::face::Face, shown: &mut tekken::face::Face) {
+fn apply_face(r: &Renderer, model: &SkinnedModel, atlas: &ok_pak_assets::Image, data: &tekken::face::FaceData, id: usize, face: &tekken::face::Face, shown: &mut tekken::face::Face) {
     let copy = |src: [u32; 2], dest: [u32; 4]| copy_texels(r, model, atlas, src, dest);
     if let Some(b) = data.blink.get(&id)
         && face.closed != shown.closed
@@ -556,7 +556,7 @@ fn apply_face(r: &Renderer, model: &SkinnedModel, atlas: &kumite_assets::Image, 
 }
 
 /// Copy the texels of `atlas` at `src` (as loaded) into `model`'s texture at rectangle `dest` (x, y, w, h).
-fn copy_texels(r: &Renderer, model: &SkinnedModel, atlas: &kumite_assets::Image, src: [u32; 2], dest: [u32; 4]) {
+fn copy_texels(r: &Renderer, model: &SkinnedModel, atlas: &ok_pak_assets::Image, src: [u32; 2], dest: [u32; 4]) {
     // (u64: sizes from the conversion cannot wrap; a rectangle outside the texels is skipped)
     let ([x, y, w, h], [sx, sy], aw, ah) = (dest.map(u64::from), src.map(u64::from), u64::from(atlas.width), u64::from(atlas.height));
     if sx + w > aw || sy + h > ah || x + w > aw || y + h > ah {
@@ -978,7 +978,7 @@ mod tag_arena_camera_tests {
 /// A Tekken 4 arena's solid mesh of no node (`opaque`, a `sky` mesh) and its ghost (`faint`, the same blended at
 /// [`GHOST`]), one of them shown: the ghost while the mesh's box stands between the eye and a fighter (PCSX2, Statue:
 /// its pillars, which the converter leaves in the world mesh, faint before the camera).
-/// shortcut: our rule for what has no node (a node's is its flag 0x20, `kumite_assets::Fade::ghost`); upgrade when
+/// shortcut: our rule for what has no node (a node's is its flag 0x20, `ok_pak_assets::Fade::ghost`); upgrade when
 /// the converter places Statue's world streams in their nodes
 pub struct Ghost {
     opaque: usize,
@@ -1058,18 +1058,18 @@ pub enum MovingKind {
     /// Placed by its chain of joints (from its own axes, `vertices`), then by `place` (the stage's placement).
     /// Its texture coordinates slid `scroll` a frame (a Tekken 4 arena's water).
     /// `fade`: a fading node's fades and layer (the mesh's: 1 its opaque one, 2 that one's blended copy, 0 a blended one).
-    Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4, scroll: [f32; 2], fade: Option<(kumite_assets::Fade, u8)> },
-    /// A still Tekken 4 node's layer faded by the eye and the fighters (`kumite_assets::Mesh::fade`: its part, 0
+    Track { vertices: Vec<StaticVertex>, chain: Vec<ok_pak_assets::Joint>, place: glam::Mat4, scroll: [f32; 2], fade: Option<(ok_pak_assets::Fade, u8)> },
+    /// A still Tekken 4 node's layer faded by the eye and the fighters (`ok_pak_assets::Mesh::fade`: its part, 0
     /// blended, 1 opaque, 2 the opaque one's blended copy), its vertices sent again only when its fade changes
     /// (`shown`); `eased`: the node's +0x74 as of the last step before this one and as of this one, with their steps
     /// (none yet: taken at once, as the round's first camera cut does).
-    Fade { vertices: Vec<StaticVertex>, fade: kumite_assets::Fade, part: u8, shown: Option<f32>, eased: (Option<(f32, u64)>, Option<(f32, u64)>) },
+    Fade { vertices: Vec<StaticVertex>, fade: ok_pak_assets::Fade, part: u8, shown: Option<f32>, eased: (Option<(f32, u64)>, Option<(f32, u64)>) },
 }
 
 /// The wider co-op view can still see the wall behind the camera at the
 /// picture's edge. Keep its inside face when looking into the room. A wall
 /// between the camera and the room must still fade as the game requests.
-fn coop_wall_fade(mut fade: kumite_assets::Fade, eye: glam::Vec3, forward: glam::Vec3) -> kumite_assets::Fade {
+fn coop_wall_fade(mut fade: ok_pak_assets::Fade, eye: glam::Vec3, forward: glam::Vec3) -> ok_pak_assets::Fade {
     if fade.flags & 0x100 != 0 && (eye - fade.centre).dot(fade.axis) > 0.0 && forward.dot(fade.axis) > 0.0 {
         fade.flags &= !0x100;
     }
@@ -1245,7 +1245,7 @@ impl Scene {
             let k = match c.channel {
                 // (a still one: as the arena's task (the weather) sets it)
                 Some(n) => self.weather.as_ref().and_then(|w| w.channel_frame(n)).unwrap_or(c.start as usize),
-                None => kumite_assets::channel_frame(c.frames as u32, c.speed, c.start, frame),
+                None => ok_pak_assets::channel_frame(c.frames as u32, c.speed, c.start, frame),
             };
             if let (false, Some(f)) = (*shown == Some(k), frames.get(k)) {
                 r.update_texture(texture, c.rect, &f.rgba);
@@ -1285,7 +1285,7 @@ impl Scene {
                     };
                     // (the slide so far, its whole tiles dropped)
                     let slid = scroll.map(|s| (f64::from(s) * frame as f64).fract() as f32);
-                    let m = kumite_assets::Joint::chain_with(chain, frame, *place, self.eye, &|name| over.get(name).copied());
+                    let m = ok_pak_assets::Joint::chain_with(chain, frame, *place, self.eye, &|name| over.get(name).copied());
                     // (a fading object: its colours times its brightness)
                     let k = chain.last().and_then(|j| fades.get(&j.name)).copied().unwrap_or(1.0);
                     // (a Tekken 4 effect node's: by the view's angle and the eye's distance, from where it is now
@@ -1297,7 +1297,7 @@ impl Scene {
                         let rest = chain.iter().fold(*place, |r, j| r * over.get(&j.name).copied().unwrap_or_else(|| glam::Mat4::from_scale_rotation_translation(j.rest.2, j.rest.1, j.rest.0)));
                         let moved = m * rest.inverse();
                         let axis = if flying { m.transform_vector3(glam::Vec3::Z) } else { f.axis };
-                        kumite_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to, self.view_proj, &self.fighters).0
+                        ok_pak_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to, self.view_proj, &self.fighters).0
                     });
                     // (a node its fades gave 0 is not drawn, 0x181DC4; while under 1 its opaque layer gives way to its blended
                     // copy, as a still node's: TEKKEN FORCE stage 2's far trees turned to the eye, 0x180EF0)
@@ -2104,7 +2104,7 @@ impl App {
 /// The arena renderer needs the selected stage's files and lighting, independent
 /// of the roster, save file, input system and running game.
 pub struct SceneSource<'a> {
-    pub assets: &'a kumite_assets::Assets,
+    pub assets: &'a ok_pak_assets::Assets,
     pub tag: bool,
     pub arcade_stages: bool,
     pub stage_lights: &'a std::collections::HashMap<usize, (Option<gpu::StageLight>, Option<gpu::Shadow>, Option<[u8; 3]>)>,
@@ -2145,7 +2145,7 @@ impl SceneSource<'_> {
         let hidden = hidden.then(|| self.assets.arcade_hidden()).flatten();
         // (Tekken Tag: the arcade stages are not its arenas' stand-ins, but arenas of their own)
         let arcade = (self.arcade_stages && !self.tag).then(|| hidden.or_else(|| self.assets.arcade_stage(stage))).flatten();
-        let arcade = self.ttt_arcade(stage).map(|f| kumite_assets::Stage::load(&self.assets.root.join(f))).or(arcade);
+        let arcade = self.ttt_arcade(stage).map(|f| ok_pak_assets::Stage::load(&self.assets.root.join(f))).or(arcade);
         let arcade_none = arcade.is_none();
         // (the arena's own model: its background characters stand in it; a Tekken 4 arena's too)
         if arcade.is_none() || ttt::t4_file(stage).is_some() {
@@ -2203,7 +2203,7 @@ impl SceneSource<'_> {
                 scene.ground = Arc::new(st.ground.iter().flatten().copied().collect());
                 scene.t4_emitters = st.emitters.clone();
                 scene.t4_mist = st.mist.clone();
-                let walls = |w: &kumite_assets::StageWalls, segments: &[[f32; 6]]| {
+                let walls = |w: &ok_pak_assets::StageWalls, segments: &[[f32; 6]]| {
                     Arc::new(tekken_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows.clone(), segments: segments.to_vec() })
                 };
                 (scene.walls, scene.camera_walls) = (st.walls.as_ref().map(|w| walls(w, &st.t4_walls)), st.camera_walls.as_ref().map(|w| walls(w, &[])));
@@ -2212,17 +2212,17 @@ impl SceneSource<'_> {
                     let units = |t: &Vec<[glam::Vec3; 3]>| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
                     Arc::new(tekken_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water), cam: units(&st.t4_cam) })
                 });
-                let conv = |m: &kumite_assets::Mesh| -> Vec<StaticVertex> {
+                let conv = |m: &ok_pak_assets::Mesh| -> Vec<StaticVertex> {
                     m.vertices.iter().map(|v| StaticVertex { pos: place(glam::Vec3::from(v.pos)).to_array(), uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect()
                 };
                 // Tekken Tag's arena 8 in practice: its paintings (the 1024 x 256 added and shading strips) blank, as
                 // PCSX2 shows them there (painted in a fight)
                 // shortcut: picked by the pictures' size, the cause (practice's uploads over their texels) not traced;
                 // upgrade: the converter marks what practice's uploads overwrite
-                let blank = |m: &kumite_assets::Mesh| practice && stage == 8 && m.blend > 0 && st.textures.get(m.texture).is_some_and(|t| (t.width, t.height) == (1024, 256));
+                let blank = |m: &ok_pak_assets::Mesh| practice && stage == 8 && m.blend > 0 && st.textures.get(m.texture).is_some_and(|t| (t.width, t.height) == (1024, 256));
                 // (an arcade stage's helicopter, `ko_flight_K`, behind the floor and the stage)
-                let heli = |m: &kumite_assets::Mesh| matches!(&m.motion, Some(kumite_assets::Motion::Track(c)) if c.first().is_some_and(|j| j.name.starts_with("ko_flight_")));
-                let mesh = |m: &kumite_assets::Mesh| r.sorted_mesh(&conv(m), if blank(m) { &[0, 0, 0] } else { &m.indices }, tex[m.texture].clone());
+                let heli = |m: &ok_pak_assets::Mesh| matches!(&m.motion, Some(ok_pak_assets::Motion::Track(c)) if c.first().is_some_and(|j| j.name.starts_with("ko_flight_")));
+                let mesh = |m: &ok_pak_assets::Mesh| r.sorted_mesh(&conv(m), if blank(m) { &[0, 0, 0] } else { &m.indices }, tex[m.texture].clone());
                 scene.sky = (st.sky.iter()).map(|m| mesh(m).blended(m.blend).first(heli(m)).ordered(ttt::t4_file(stage).is_some())).collect();
                 // (a Tekken 4 arena's floors as drawn (`Stage::ground`, what the feet stand on) take the fighters' shadows,
                 // on every arena alike, drawn again only as the shadows' darkening: the solid ones (6) first, their depth
@@ -2260,16 +2260,16 @@ impl SceneSource<'_> {
                         scene.ghosts.push(Ghost { opaque: k, faint: scene.sky.len() - 1, bounds, triangles, on: false });
                     }
                 }
-                let moving = |(mesh, m): (usize, &kumite_assets::Mesh)| {
+                let moving = |(mesh, m): (usize, &ok_pak_assets::Mesh)| {
                     if let (None, Some((fade, part))) = (&m.motion, m.fade) {
                         return Some(Moving { mesh, kind: MovingKind::Fade { vertices: conv(m), fade, part, shown: None, eased: (None, None) } });
                     }
                     let kind = match m.motion.clone()? {
-                        kumite_assets::Motion::Spin { pivot, axis, rate, period } => {
+                        ok_pak_assets::Motion::Spin { pivot, axis, rate, period } => {
                             MovingKind::Spin { vertices: conv(m), pivot: place(pivot), axis: (place(pivot + axis) - place(pivot)).normalize_or_zero(), rate, period }
                         }
-                        kumite_assets::Motion::Frames { frames, step } => MovingKind::Frames { textures: tex.get(m.texture..m.texture + frames)?.to_vec(), step },
-                        kumite_assets::Motion::Track(chain) => {
+                        ok_pak_assets::Motion::Frames { frames, step } => MovingKind::Frames { textures: tex.get(m.texture..m.texture + frames)?.to_vec(), step },
+                        ok_pak_assets::Motion::Track(chain) => {
                             // (the placement as an affine map: its origin and axes)
                             let o = place(glam::Vec3::ZERO);
                             let place = glam::Mat4::from_cols((place(glam::Vec3::X) - o).extend(0.0), (place(glam::Vec3::Y) - o).extend(0.0), (place(glam::Vec3::Z) - o).extend(0.0), o.extend(1.0));
@@ -2293,9 +2293,9 @@ impl SceneSource<'_> {
                 ids.sort_unstable();
                 ids.dedup();
                 for id in ids {
-                    let meshes: Vec<(&kumite_assets::Mesh, Vec<StaticVertex>)> = (st.sky.iter().filter(|m| m.brk == Some(id)))
+                    let meshes: Vec<(&ok_pak_assets::Mesh, Vec<StaticVertex>)> = (st.sky.iter().filter(|m| m.brk == Some(id)))
                         .map(|m| {
-                            let local = |v: &kumite_assets::Vertex| {
+                            let local = |v: &ok_pak_assets::Vertex| {
                                 let p = glam::Vec3::from(v.pos) * 1000.0;
                                 debris.local(id, p).unwrap_or(p).to_array()
                             };
@@ -2332,7 +2332,7 @@ impl SceneSource<'_> {
                 let rest = |name: &str| {
                     let mut chains = scene.moving.iter().filter_map(|m| if let MovingKind::Track { chain, .. } = &m.kind { Some(chain) } else { None });
                     let chain = chains.find(|c| c.last().is_some_and(|j| j.name == name))?;
-                    Some(kumite_assets::Joint::chain(chain, 0, glam::Mat4::IDENTITY, glam::Vec3::ZERO))
+                    Some(ok_pak_assets::Joint::chain(chain, 0, glam::Mat4::IDENTITY, glam::Vec3::ZERO))
                 };
                 scene.objects = (arcade_none && ttt::t4_file(stage).is_none()).then(|| self.stage_json(stage)).flatten().and_then(|j| tekken::arena_motion::ArenaMotion::new(&j, rest));
                 (scene.sky_base_y, scene.sky_y_scale, scene.sky_first, scene.floor_period) = (st.sky_base_y, st.sky_y_scale, st.sky_first, st.floor_period);
@@ -2403,7 +2403,7 @@ impl SceneSource<'_> {
             out.dedup();
             out
         };
-        let mut models: std::collections::BTreeMap<u64, Option<Arc<kumite_assets::Character>>> = Default::default();
+        let mut models: std::collections::BTreeMap<u64, Option<Arc<ok_pak_assets::Character>>> = Default::default();
         let mut out = vec![];
         for p in list {
             let Some(motions) = p["motions"].as_array() else { continue };
@@ -2412,7 +2412,7 @@ impl SceneSource<'_> {
             for k in wears(p) {
                 let ch = models.entry(k).or_insert_with(|| {
                     // the model with every clip of its arena's people who may wear it
-                    let ch = kumite_assets::Character::load(&self.assets.root.join(format!("stages/stage_{stage:02}_p{k}.glb")));
+                    let ch = ok_pak_assets::Character::load(&self.assets.root.join(format!("stages/stage_{stage:02}_p{k}.glb")));
                     let mut ch = ch.map_err(|e| log::warn!("stage {stage}'s person {k}: {e:#}")).ok()?;
                     let used: std::collections::BTreeSet<u64> =
                         (list.iter().filter(|q| wears(q).contains(&k))).flat_map(|q| q["motions"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_u64)).collect();
@@ -2583,7 +2583,7 @@ impl App {
     fn player_pads(&mut self, split: bool, local_t4: bool) -> [Pad; 4] {
         let down = |k| self.keys.contains(&k) || self.tapped.contains(&k);
         let controls = &self.records.controls;
-        let kb = if local_t4 { controls.t4_keyboard_pads(split, down) } else { controls.keyboard_pads(split, down) };
+        let kb = if local_t4 { controls.seat_keyboard_pads(split, down) } else { controls.keyboard_pads(split, down) };
         let gp = self.gamepads.as_mut().map_or([None; gamepad::PORTS], |g| g.frame_pads());
         std::array::from_fn(|i| {
             let k = kb.get(i).copied().unwrap_or_default();
@@ -6027,7 +6027,7 @@ impl App {
         let (Some(r), Some(stage)) = (self.renderer.as_ref(), self.scene.as_mut()) else { return Vec::new() };
         let mut out = Vec::new();
         for (k, file) in s.prop_files() {
-            let Ok(st) = kumite_assets::Stage::load(&self.assets.root.join(&file)).map_err(|e| log::warn!("{file}: {e:#}")) else { continue };
+            let Ok(st) = ok_pak_assets::Stage::load(&self.assets.root.join(&file)).map_err(|e| log::warn!("{file}: {e:#}")) else { continue };
             let tex: Vec<_> = st.textures.iter().map(|t| r.texture(t.width, t.height, &t.rgba)).collect();
             let meshes = st.sky.iter().filter_map(|m| {
                 let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
@@ -6134,7 +6134,7 @@ impl App {
             // a model's meshes join the hall's (each its texture), with their vertices as made (cell.w -1: an object,
             // not the scenery the throw's z guard cuts), drawn after the hall's strips as the PS2's objects
             let add = |file: &str, stage: &mut Scene| -> Result<Vec<(usize, Vec<StaticVertex>)>> {
-                let st = kumite_assets::Stage::load(&self.assets.root.join(file))?;
+                let st = ok_pak_assets::Stage::load(&self.assets.root.join(file))?;
                 let tex: Vec<_> = st.textures.iter().map(|t| r.texture(t.width, t.height, &t.rgba)).collect();
                 let meshes = st.sky.iter().filter_map(|m| {
                     let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: [0.0, 0.0, 0.0, -1.0], normal: v.normal }).collect();
@@ -8267,7 +8267,7 @@ impl App {
         // (player +0x590 and +0x11A0: the world places of its skeleton's nodes 0 and 5, the root and the head, measured
         // in PCSX2; node k's block is +0xDB0 + 0xC0 k, its place at +0x30)
         let flare = self.scene.as_ref().filter(|_| !statics.is_empty()).and_then(|s| s.flare.as_ref()).map_or_else(Vec::new, |f| {
-            let points = |(pose, place): (Vec<glam::Mat4>, glam::Mat4), ch: &kumite_assets::Character| -> Vec<glam::Vec3> {
+            let points = |(pose, place): (Vec<glam::Mat4>, glam::Mat4), ch: &ok_pak_assets::Character| -> Vec<glam::Vec3> {
                 let head = ch.nodes.iter().position(|n| n.name == "head").unwrap_or(0);
                 [0, head].iter().filter_map(|&k| pose.get(k)).map(|m| place.transform_point3(m.w_axis.truncate())).collect()
             };
@@ -9721,7 +9721,7 @@ fn drum_place(cam: &Camera) -> glam::Mat4 {
 /// An arcade sky picture's top row on the 480-row screen for a camera pitch (4096 a turn, down positive):
 /// `SkyPicture`'s, not held at `max_y` (the arcade's cameras never look up so far, the PS1's win poses do, Gun Jack's
 /// flight, #353: the picture follows the pitch, its top row's colour above it, `stage_scene_with`).
-fn sky_row(p: &kumite_assets::SkyPicture, pitch: f32) -> f32 {
+fn sky_row(p: &ok_pak_assets::SkyPicture, pitch: f32) -> f32 {
     let y = -pitch * p.pitchmul / 256.0 + p.ybase;
     p.min_y.map_or(y, |m| y.max(m))
 }
@@ -10198,10 +10198,10 @@ mod tests {
     #[test]
     fn force_coop_keeps_the_dojo_wall_at_the_edge_of_the_view() {
         use glam::{Mat4, Vec3};
-        let wall = kumite_assets::Fade { flags: 0x302, axis: -Vec3::Z, centre: Vec3::new(-7.5, 2.52, 12.48), a: -0.42261824, b: -0.5, near: 32.0, far: 37.0, ..Default::default() };
+        let wall = ok_pak_assets::Fade { flags: 0x302, axis: -Vec3::Z, centre: Vec3::new(-7.5, 2.52, 12.48), a: -0.42261824, b: -0.5, near: 32.0, far: 37.0, ..Default::default() };
         let eye = Vec3::new(-4.89, 2.65, 12.29);
         let forward = Vec3::new(-2.5, -2.25, -1.84);
-        let amount = |f: kumite_assets::Fade| f.at(eye, forward, Mat4::IDENTITY, &[]).0;
+        let amount = |f: ok_pak_assets::Fade| f.at(eye, forward, Mat4::IDENTITY, &[]).0;
         assert_eq!(amount(wall), 0.0);
         let inside = coop_wall_fade(wall, eye, forward);
         assert_eq!(amount(inside), 1.0);
@@ -10236,7 +10236,7 @@ mod tests {
             let (l, mid, r) = (row(-0.46 - 0.5, y), row(-0.46, y), row(-0.46 + 0.5, y));
             assert!((mid - l).perp_dot((r - l).normalize()).abs() < 1e-5, "row {y}: {l} {mid} {r}");
         }
-        let p = kumite_assets::SkyPicture { image: 0, fov: 48.0, ybase: -32.0, pitchmul: 288.0, top: None, bottom: None, max_y: Some(0.0), min_y: Some(-64.0) };
+        let p = ok_pak_assets::SkyPicture { image: 0, fov: 48.0, ybase: -32.0, pitchmul: 288.0, top: None, bottom: None, max_y: Some(0.0), min_y: Some(-64.0) };
         assert_eq!(sky_row(&p, -400.0), 418.0);
         assert_eq!(sky_row(&p, 400.0), -64.0);
     }

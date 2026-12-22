@@ -2,7 +2,7 @@
 //! They are skipped, with a note, when the assets are not present.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests and tools: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use std::path::PathBuf;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::{parse_script, Game};
@@ -60,7 +60,7 @@ fn moveset(a: &Assets, file: &str) -> Moveset {
 fn every_fighter_has_its_shadow_mesh() {
     let Some(a) = assets() else { return };
     let index: MovesetIndex = tekken_sim::data::load(&a.root.join("gamedata/movesets/index.json")).unwrap();
-    let shadows: kumite_assets::Shadows = a.gamedata("shadows.json").unwrap();
+    let shadows: ok_pak_assets::Shadows = a.gamedata("shadows.json").unwrap();
     for m in &index.models {
         let mesh = shadows.of(m.model_record);
         if (259..=271).contains(&m.model_record) {
@@ -2523,7 +2523,7 @@ fn arena_walls_stop_the_fighters() {
     g.reset_round();
     assert!(g.fight.walls.is_some());
     // the installed level: its grid frees the fight spot and the start marks
-    if let Ok(st) = kumite_assets::Stage::load(&a.root.join("stages/stage_40.glb")) {
+    if let Ok(st) = ok_pak_assets::Stage::load(&a.root.join("stages/stage_40.glb")) {
         let w = st.walls.expect("walk grid");
         let w = tekken_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows, segments: vec![] };
         for x in [-1000.0, 0.0, 1000.0] {

@@ -1,6 +1,6 @@
 //! Apply the native facial tracks after the ruled body pose, before attachments.
 use glam::{Mat4, Quat, Vec3};
-use kumite_assets::Character;
+use ok_pak_assets::Character;
 use tekken_sim::t4::face::{Face, BONES};
 
 pub fn apply(ch: &Character, bones: &[usize], face: &Face, pose: &mut [Mat4]) {

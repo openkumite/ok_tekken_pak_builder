@@ -5,7 +5,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let m: Vec<usize> = args[1].split(',').map(|s| s.parse().unwrap()).collect();
     let every: u32 = args.get(2).map_or(60, |s| s.parse().unwrap());
-    let assets = kumite_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
+    let assets = ok_pak_assets::Assets::new(std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), std::path::PathBuf::from))?;
     let mut b = Bout::new(Game::load(&assets, [m[0], m[1]])?, tekken_pak::rules::ai_data(&assets)?, 2, false);
     b.set_cpu(0, Some((2, 9)));
     b.set_cpu(1, Some((2, 9)));

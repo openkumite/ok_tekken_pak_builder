@@ -162,7 +162,7 @@ impl EffectsData {
         self.floor_flame_end = t3.floor_flame_end;
     }
 
-    pub fn load(assets: &kumite_assets::Assets) -> Option<Self> {
+    pub fn load(assets: &ok_pak_assets::Assets) -> Option<Self> {
         let v: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&assets.root.join("pictures/effects/effects.json")).ok()?).ok()?;
         let cells = |c: &serde_json::Value| Arc::new(c.as_array().into_iter().flatten().filter_map(|x| x.as_u64()).map(|x| x as u32).collect::<Vec<_>>());
         let strip = |name: &str| Strip { cells: cells(&v["strips"][name]["cells"]), life: v["strips"][name]["life"].as_u64().unwrap_or(0) as u32 };
@@ -433,7 +433,7 @@ const MIST_CELLS: [i32; 21] = [0, 2, 4, 6, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19,
 const FIRE_LIGHT: [f32; 3] = [1.0, 128.0 / 255.0, 0.0];
 
 impl Vfx {
-    pub fn new(assets: &kumite_assets::Assets) -> Self {
+    pub fn new(assets: &ok_pak_assets::Assets) -> Self {
         let read = |name: &str| -> serde_json::Value { kumite_fs::read(&assets.root.join("gamedata").join(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
         let camera = read("camera.json");
         let scripts =

@@ -7,7 +7,7 @@
 
 use crate::rules as tekken;
 use glam::{Mat4, Quat, Vec3, Vec4};
-use kumite_assets::Character;
+use ok_pak_assets::Character;
 use serde::Deserialize;
 
 /// A model's attachment physics (the pack's `physics`, ok_tekken4_converter `fighters::physics`).

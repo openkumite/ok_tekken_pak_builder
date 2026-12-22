@@ -6423,7 +6423,7 @@ mod tests {
         press(&mut f, Pad { buttons: 1, ..Pad::default() });
         assert!(matches!(f.screen, Screen::Brawl(_)));
         assert!(!f.brawl_p2());
-        let keys = |k, split| kumite_settings::controls::Controls::default().t4_keyboard_pads(split, |code| code == k);
+        let keys = |k, split| kumite_settings::controls::Controls::default().seat_keyboard_pads(split, |code| code == k);
         f.step(keys(kumite_settings::KeyCode::ShiftRight, f.brawl_p2()), true);
         assert!(f.brawl_p2());
         rest(&mut f, 1);

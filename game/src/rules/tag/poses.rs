@@ -7,7 +7,7 @@
 //! the op's argument).
 
 use glam::{Mat3, Mat4, Vec3};
-use kumite_assets::Character;
+use ok_pak_assets::Character;
 use tekken_sim::data::FaceEntry;
 use tekken_sim::dialect::HAND_OPS;
 

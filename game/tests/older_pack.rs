@@ -5,7 +5,7 @@
 //! without one. (A file of its own: the layers are the process's.)
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use serde_json::Value;
 use tekken_pak::rules as tekken;
 use tekken_pak::rules::bout::{Bout, Phase};

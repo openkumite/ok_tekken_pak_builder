@@ -11,7 +11,7 @@
 use super::{Game, UNITS};
 use anyhow::{Context, Result};
 use glam::Vec3;
-use kumite_assets::Assets;
+use ok_pak_assets::Assets;
 use serde::Deserialize;
 use std::sync::Arc;
 use tekken_sim::data::{Bank, MoveRef};

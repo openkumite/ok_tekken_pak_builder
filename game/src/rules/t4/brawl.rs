@@ -930,7 +930,7 @@ mod tests {
 
     /// Arena `k` of the pack at `root`: its floor (with the camera polygons), walls and start area, as the app sets them.
     fn on_arena(root: &Path, k: usize, ids: [[usize; 2]; 2], teams: Vec<usize>) -> T4Fight {
-        let st = kumite_assets::Stage::load(&root.join(format!("t4/stage_{k:02}.glb"))).unwrap();
+        let st = ok_pak_assets::Stage::load(&root.join(format!("t4/stage_{k:02}.glb"))).unwrap();
         let units = |t: &Vec<[Vec3; 3]>| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
         let floor = Arc::new(tekken_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water), cam: units(&st.t4_cam) });
         let walls: Arc<[tekken_sim::t4::Wall]> = st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();

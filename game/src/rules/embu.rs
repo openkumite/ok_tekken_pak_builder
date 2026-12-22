@@ -12,7 +12,7 @@ use super::{placement, UNITS};
 use crate::rules as tekken;
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
-use kumite_assets::{Assets, Character};
+use ok_pak_assets::{Assets, Character};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;

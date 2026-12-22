@@ -3336,7 +3336,7 @@ pub struct Poser {
     pub slot: usize,
     pub record: usize,
     picked: bool,
-    pub character: Arc<kumite_assets::Character>,
+    pub character: Arc<ok_pak_assets::Character>,
     clips: [usize; 2],
     lift: f32,
     height: Option<f32>,
@@ -3366,7 +3366,7 @@ impl Poser {
 type Fingers = (Arc<tekken::hands::Poses>, Arc<[Vec<[u32; 3]>; 2]>);
 
 /// A loaded body: its model record, character, select clips, lift, height, size, room and fingers.
-type Body = (usize, Arc<kumite_assets::Character>, [usize; 2], f32, Option<f32>, [f32; 2], Arc<Vec<glam::Vec3>>, Option<Fingers>, Arc<Vec<usize>>);
+type Body = (usize, Arc<ok_pak_assets::Character>, [usize; 2], f32, Option<f32>, [f32; 2], Arc<Vec<glam::Vec3>>, Option<Fingers>, Arc<Vec<usize>>);
 
 /// The select's 3D characters, and the bodies loaded so far.
 #[derive(Default)]
@@ -3381,7 +3381,7 @@ const ROOM_CELL: f32 = 0.1;
 impl Posers {
     /// One frame of the select `s`: who stands where (a new one, or one just picked, from its first frame), then a frame
     /// on.
-    pub fn step(&mut self, assets: &kumite_assets::Assets, d: &Data, roster: &Roster, s: &Select) {
+    pub fn step(&mut self, assets: &ok_pak_assets::Assets, d: &Data, roster: &Roster, s: &Select) {
         let progress = &if s.online.is_some() { Progress::online() } else { progress() };
         let wanted = if d.raw["select"]["models"].is_object() && !quick_select(d, progress) { s.posers(d, roster, progress) } else { vec![] };
         let before = self.shown.len();
@@ -3445,7 +3445,7 @@ impl Posers {
     }
 
     /// Model `record` (character `id`) with its select clips (`select.models.motions[id]`), lift and room, loaded once.
-    fn load(&mut self, assets: &kumite_assets::Assets, d: &Data, record: usize, id: usize) -> anyhow::Result<Body> {
+    fn load(&mut self, assets: &ok_pak_assets::Assets, d: &Data, record: usize, id: usize) -> anyhow::Result<Body> {
         if let Some(l) = self.loaded.iter().find(|l| l.0 == record) {
             return Ok(l.clone());
         }
@@ -3520,7 +3520,7 @@ impl Posers {
 /// A select clip's frame: the wings (True Ogre's, Devil's) at their track's first frame, folded, as the PS2 shows them;
 /// the root's offset times the model's motion scale (`size[0]`, 0x3DDB40), the body scaled about it by the select's
 /// scale of the character (`size[1]`: 0x34EF20 scales the root matrix +0x508 on screen 5).
-fn select_pose(ch: &kumite_assets::Character, clip: usize, frame: usize, size: [f32; 2]) -> Vec<glam::Mat4> {
+fn select_pose(ch: &ok_pak_assets::Character, clip: usize, frame: usize, size: [f32; 2]) -> Vec<glam::Mat4> {
     let mut pose = ch.pose(clip, frame, false);
     ch.pose_wings(&mut pose, 0);
     if let Some(root) = ch.nodes.iter().position(|n| n.parent.is_none()).and_then(|r| pose.get(r)).map(|m| m.w_axis.truncate()) {
@@ -3544,7 +3544,7 @@ fn place(d: &Data, mode: u32, slot: usize, lift: f32, height: Option<f32>) -> gl
 
 /// The room a body takes on the select: the middles of the cells its skinned mesh (corners and triangles' middles)
 /// reaches in any frame of the clips, in its own space.
-fn room(ch: &kumite_assets::Character, clips: [usize; 2], scale: [f32; 2]) -> Vec<glam::Vec3> {
+fn room(ch: &ok_pak_assets::Character, clips: [usize; 2], scale: [f32; 2]) -> Vec<glam::Vec3> {
     // (a block of 128 x 64 x 128 cells about the feet, 16 cells of it under the floor; a point out of it counts at its
     // edge)
     let size = glam::IVec3::new(128, 64, 128);
@@ -6794,7 +6794,7 @@ mod tests {
     /// it is on its feet when the get-up ends. Needs a Tekken Tag `assets/` folder in `OK_TTT_ASSETS`.
     #[test]
     fn a_knocked_down_dummy_gets_up() {
-        let Some(a) = std::env::var_os("OK_TTT_ASSETS").and_then(|r| kumite_assets::Assets::new(r).ok()) else { return };
+        let Some(a) = std::env::var_os("OK_TTT_ASSETS").and_then(|r| ok_pak_assets::Assets::new(r).ok()) else { return };
         for dummy in 0..=10 {
             let mut g = tekken::Game::load(&a, [345, 345]).unwrap();
             assert!(g.fight.fighters[1].play_alias(213));
@@ -7063,7 +7063,7 @@ mod tests {
     #[test]
     fn select_models_play_the_ps2_moves_at_its_size() {
         let Some(root) = std::env::var_os("OK_TTT_ASSETS").map(std::path::PathBuf::from) else { return };
-        let assets = kumite_assets::Assets::new(&root).unwrap();
+        let assets = ok_pak_assets::Assets::new(&root).unwrap();
         let roster = crate::menu::Roster::load(&root.join("gamedata"));
         let d = roster.ttt.clone().unwrap();
         let moves: serde_json::Value = tekken_sim::data::load(&root.join("gamedata/moves.json")).unwrap();
@@ -7108,7 +7108,7 @@ mod tests {
     #[test]
     fn select_models_keep_clear() {
         let Some(root) = std::env::var_os("OK_TTT_ASSETS").map(std::path::PathBuf::from) else { return };
-        let assets = kumite_assets::Assets::new(&root).unwrap();
+        let assets = ok_pak_assets::Assets::new(&root).unwrap();
         let roster = crate::menu::Roster::load(&root.join("gamedata"));
         let d = roster.ttt.clone().unwrap();
         // (the bodies' rooms; their meshes all at once would not fit in memory: one stands in for each)

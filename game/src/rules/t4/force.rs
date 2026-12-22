@@ -1939,7 +1939,7 @@ mod tests {
     /// with theirs): the longest stand of a soldier (its root in place out of an attack), its longest lie with health
     /// left, and the frames by how many soldiers attack at once (PCSX2's measurement's terms, t4ai2_s/ps/an.py).
     fn soldiers(root: &Path, players: usize, frames: usize, p1: &str) -> (u32, u32, [u32; 8]) {
-        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
         let floor = tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
         let ground = Arc::new(arena.ground.iter().flatten().copied().collect());
         // (the measured scene, t4force1's s1_start: Kazuya in costume 1 (button 3), Force's 160 % health, the walls)
@@ -2001,7 +2001,7 @@ mod tests {
             return;
         };
         let root = Path::new(&p).join("assets");
-        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
         let floor = tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
         let ground = Arc::new(arena.ground.iter().flatten().copied().collect());
         // (the PCSX2 traces' fighters: 1P 14 in costume 1 (+0x48 57: button 3, s1_start), the stage's boss 5 (+0x40))
@@ -2173,7 +2173,7 @@ mod tests {
             return;
         };
         let root = Path::new(&p).join("assets");
-        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
         let floor = tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
         let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         let (stage, kinds) = Force::load(&root, 12).unwrap();
@@ -2208,7 +2208,7 @@ mod tests {
         let rows: Vec<_> = rows.iter().filter(|r| r.len() > 74 && r[73] == 8).collect();
         assert!(!rows.is_empty(), "no boss entrance frames");
         let root = Path::new(&p).join("assets");
-        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_15.glb")).unwrap();
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_15.glb")).unwrap();
         let floor = tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
         let mut f = T4Fight::load(&root, [14, 13], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         let (stage, kinds) = Force::load(&root, 15).unwrap();
@@ -2252,7 +2252,7 @@ mod tests {
     }
 
     fn camera_team(root: &Path, stage_id: usize, ids: [usize; 2], partners: [usize; 3]) -> T4Fight {
-        let arena = kumite_assets::Stage::load(&root.join(format!("t4/force/stage_{stage_id}.glb"))).unwrap();
+        let arena = ok_pak_assets::Stage::load(&root.join(format!("t4/force/stage_{stage_id}.glb"))).unwrap();
         let floor = tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
         let mut f = T4Fight::load(root, ids, [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_walls(arena.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
@@ -2341,7 +2341,7 @@ mod tests {
             return;
         };
         let root = Path::new(&p).join("assets");
-        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
         let floor = tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
         let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_walls(arena.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
