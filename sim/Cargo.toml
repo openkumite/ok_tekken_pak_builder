@@ -1,0 +1,27 @@
+[package]
+name = "tekken_sim"
+description = "The games' deterministic 60 Hz fight, driven by the converted JSON game data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+kumite_fs.workspace = true
+# pinned: a fight must stay the same on every computer
+libm = "=0.2.16"
+log.workspace = true
+ok_pak_common.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+kumite_assets.workspace = true
+
+[lints]
+workspace = true
