@@ -2,6 +2,8 @@
 
 Makes the game paks of Tekken 3, Tekken Tag Tournament and Tekken 4 for [OpenKumite](https://github.com/openkumite/openkumite) from your own discs.
 
+[Download `tekken.builder`](https://github.com/openkumite/ok_tekken_pak_builder/releases/latest) and add it in OpenKumite (GAME DATA, GAME PAKS, ADD A PAK OR BUILDER), then choose your disc. Or make the pak from source:
+
 ```sh
 cargo run --release -- t3 t3.pak --t3 "/path/to/Tekken 3.cue"
 cargo run --release -- ttt ttt.pak --ttt "/path/to/Tekken Tag Tournament.cue"
