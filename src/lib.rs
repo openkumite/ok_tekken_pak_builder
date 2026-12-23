@@ -77,15 +77,16 @@ pub const T4: Input = Input {
 };
 const T3_FIGHTERS: Input = Input { about: "PlayStation, USA (SLUS-00402). Its fighters who are not in the game join it. Optional.", required: false, optional: &[], ..T3 };
 const GAMES: [Game; 3] = [
-    Game { id: "t3", name: T3.name, version: "1.0", stage: None, inputs: &[T3, T2, CS, ARCADE] },
+    Game { id: "t3", name: T3.name, version: "1.0", data: 0, stage: None, inputs: &[T3, T2, CS, ARCADE] },
     Game {
         id: "ttt",
         name: TTT.name,
         version: "1.0",
+        data: 0,
         stage: None,
         inputs: &[TTT, T3_FIGHTERS, ARCADE, Input { about: "PlayStation 2, Europe (SCES-50878). Its arenas join the game's. Optional.", required: false, ..T4 }],
     },
-    Game { id: "t4", name: T4.name, version: "1.0", stage: None, inputs: &[T4, TTT, T3_FIGHTERS, ARCADE] },
+    Game { id: "t4", name: T4.name, version: "1.0", data: 0, stage: None, inputs: &[T4, TTT, T3_FIGHTERS, ARCADE] },
 ];
 
 /// The ROM set's files by name.
@@ -253,6 +254,9 @@ pub struct Tekken;
 impl PakBuilder for Tekken {
     fn games(&self) -> &'static [Game] {
         &GAMES
+    }
+    fn logic(&self) -> &'static [u8] {
+        LOGIC
     }
     fn build(&self, game: &str, from: &Sources, job: &Job, out: &mut dyn Out) -> Result<()> {
         let made = ok_pak_common::builder::game(&GAMES, game)?;
