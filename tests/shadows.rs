@@ -60,6 +60,7 @@ fn shot(root: &Path, save: &Path, args: &[&str], shadows: bool) -> Option<(Vec<u
 }
 
 /// Each arena of `stages` (with `args`) shows both fighters' shadows: (stage, fighter, pixels darkened) where too few.
+/// `game` names the folder of its pictures: one of its own for each test, as they run at once.
 fn shadows_on(game: &str, root: &Path, stages: &[String], args: &[&str]) -> Vec<(String, usize, usize)> {
     let save = std::env::temp_dir().join(format!("openkumite_shadows_{game}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&save);
@@ -137,6 +138,6 @@ fn every_tekken_4_arena_shows_both_shadows() {
     let stages: Vec<String> = (200..=210).chain([216]).map(|s: u32| s.to_string()).collect();
     // (the debug orbit camera, 6 m off and 29 degrees up: Tekken 4's fight camera, 4 m off at 1 m high, has the
     // fighters' feet on the picture's foot at the round's start)
-    let few = shadows_on("ttt", &root, &stages, &[PAUL, KING, &["--free-cam", "0,0.5,6"]].concat());
+    let few = shadows_on("t4", &root, &stages, &[PAUL, KING, &["--free-cam", "0,0.5,6"]].concat());
     assert!(few.is_empty(), "(arena, fighter, pixels darkened): {few:?}");
 }
