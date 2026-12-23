@@ -5,6 +5,7 @@ Makes the game paks of Tekken 3, Tekken Tag Tournament and Tekken 4 for [OpenKum
 [Download `tekken.builder`](https://github.com/openkumite/ok_tekken_pak_builder/releases/latest) and add it in OpenKumite (GAME DATA, GAME PAKS, ADD A PAK OR BUILDER), then choose your disc. Or make the pak from source:
 
 ```sh
+sh build_logic.sh
 cargo run --release -- t3 t3.pak --t3 "/path/to/Tekken 3.cue"
 cargo run --release -- ttt ttt.pak --ttt "/path/to/Tekken Tag Tournament.cue"
 cargo run --release -- t4 t4.pak --t4 "/path/to/Tekken 4.iso" --ttt "/path/to/Tekken Tag Tournament.cue"
@@ -17,7 +18,7 @@ your own use.
 - `docs/`: [how to play](docs/playing.md), [command line options](docs/options.md) and how the logic is built
 - `game/`: the games' logic (rules, menus, modes, picture), one for all three
 - `sim/`: the fight itself, 60 steps a second, the same on every computer
-- `logic/`: the logic built as WASM, which goes into the paks; `sh build_logic.sh` builds it again
+- `build_logic.sh`: builds the logic as WASM into `logic/` (not in git), which goes into the paks
 - `src/`: the pak builder. The converters [ok_tekken3_converter](https://github.com/openkumite/ok_tekken3_converter), [ok_tekken_tag_converter](https://github.com/openkumite/ok_tekken_tag_converter), [ok_tekken4_converter](https://github.com/openkumite/ok_tekken4_converter), [ok_tekken2_converter](https://github.com/openkumite/ok_tekken2_converter), [ok_tekken3_arcade_converter](https://github.com/openkumite/ok_tekken3_arcade_converter) and [ok_hl_cs_converter](https://github.com/openkumite/ok_hl_cs_converter) read the discs
 
 `sh check.sh` runs every check. The tests that need game data say so and pass without it; `OPENKUMITE_ASSETS`, `OK_TTT_ASSETS`
