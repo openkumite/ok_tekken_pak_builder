@@ -904,6 +904,7 @@ pub struct Fighter {
     /// that hit me (+0x690), the hit's damage (+0x286), the side shortcut last taken (+0x158) and whether the hit's
     /// record was the chain's counter-hit one (+0x32C).
     rise: f32,
+    // (over the arena's height 0 as the floors are: `base` with it)
     was_y: f32,
     swing: i32,
     struck_by: i16,
@@ -1567,6 +1568,10 @@ impl Fighter {
             }
             return;
         }
+        // (the eased height is the arena's: a step of the floor under the hips leaves the body where it is [V PCSX2 VS c 69])
+        if let Some(g) = &mut self.ground {
+            g[0] += step;
+        }
         // (in the air the root's height is the arena's: a step of the floor under the hips does not move it)
         if step != 0.0 && l.word(self.mv, 10).unwrap_or(0) & 0x800_0000 != 0 {
             (self.y, self.float_y) = (self.y + step, self.float_y + step);
@@ -1599,6 +1604,8 @@ impl Fighter {
                     h = under(place(bones, 20)).max(0.0);
                 }
             }
+            let force = self.force;
+            let on_side = self.c8 == 0 && bones.world(13)[0][1].abs() < std::f32::consts::FRAC_1_SQRT_2;
             let g = self.ground.get_or_insert([h, 0.0]);
             if h < g[0] {
                 g[1] -= 6.533_333_3;
@@ -1607,11 +1614,18 @@ impl Fighter {
                 }
                 g[0] += g[1];
             } else {
-                // (halfway, 0x1887A8)
-                (g[0], g[1]) = (g[0] * 0.5 + h * 0.5, 0.0);
+                // (0x1887C0; halfway in TEKKEN FORCE, 0x1887A8)
+                let (old, new) = if force { (0.5, 0.5) } else { (0.2, 0.8) };
+                (g[0], g[1]) = (g[0] * old + h * new, 0.0);
             }
-            let need = under(hips) - hips[1] + 140.0;
-            if 0.0 < need && g[0] < need {
+            let mut need = under(hips) - hips[1] + 140.0;
+            // (0x18883C: standing by its posture but the pelvis on its side, the knees 130 over the floor too)
+            if on_side {
+                for p in [15, 19].map(|k| place(bones, k)) {
+                    need = need.max(under(p) - p[1] + 130.0);
+                }
+            }
+            if floor.zero < base + need && g[0] < need {
                 (g[0], g[1]) = (need, -6.533_333_3);
             }
             g[0]
@@ -2028,7 +2042,14 @@ impl Fighter {
             let left = (len - f).max(0);
             let n = match (left, first) {
                 (0, _) => 0,
-                (_, 0) => 4,
+                // (0x2541D0: one thrown over 16)
+                (_, 0) => {
+                    if self.pair < 0 {
+                        16
+                    } else {
+                        4
+                    }
+                }
                 _ if f < first - 1 => (first - f - 1).min(16),
                 _ => 0,
             };
@@ -2115,7 +2136,9 @@ impl Fighter {
         } else if mode == 1 {
             b.delta = old.0.iter().zip(&new.0).map(|(o, n)| sub(o, n)).collect();
         } else {
-            let p = root_turned(old.0.first().copied().unwrap_or_default(), new.1);
+            // (0x2546F4: by 0x253718's matrix of the turn, the transpose of the bones' [V PCSX2 VS: Paul's 72, 5.7 mm a frame])
+            let m = old.0.first().copied().unwrap_or_default();
+            let p = root_turned([0, 1, 2].map(|i| [m[0][i], m[1][i], m[2][i]]), new.1);
             b.pelvis = [p[0] - old.1[0], p[1] - old.1[1], p[2] - old.1[2]];
             b.delta = new.0.iter().zip(&old.0).map(|(n, o)| sub(n, o)).collect();
         }
@@ -2593,7 +2616,11 @@ impl Fighter {
     }
 
     fn body(&self) -> Body {
-        Body { spheres: self.spheres, before: self.before, root: self.root, facing: self.facing }
+        // (in the stage's space, each over the floor under its hips [V PCSX2 VS: two on floors 66 mm apart])
+        let mut spheres = self.spheres;
+        spheres.iter_mut().for_each(|s| s[1] += self.base);
+        let before = [self.before[0], self.before[1] + self.before_base, self.before[2]];
+        Body { spheres, before, root: self.root, facing: self.facing }
     }
 
     /// The way from my hips to `to` crosses a wall (0x1B9E78: the walls round the way, 0x1B9960).
@@ -2957,6 +2984,8 @@ impl Fighter {
             0x1C00 => self.pair.min(0) - 1,
             _ => 0,
         };
+        // (one thrown counts as struck, +0x173: no blend into the throw [V PCSX2 VS])
+        self.struck |= self.pair < 0;
         // 0x1A2B30: the posture and its guard; bit 0x100 drops the guard without +0x1A1
         self.c8 = l.word(to, 1).unwrap_or(0);
         if self.c8 & 0x100 != 0 && !self.auto_guard {
@@ -4406,7 +4435,8 @@ impl Fight {
         }
         // 0x1B0FE0: the hips' rise since the last frame (+0x644)
         for f in &mut self.p {
-            (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);
+            let y = f.hips[1] + f.base;
+            (f.rise, f.was_y) = (y - f.was_y, y);
         }
         // 0x1A4FA0, 0x1B4E40, the push-out 0x1A59A0
         let [a, b] = &mut self.p;
@@ -6018,7 +6048,11 @@ fn crowd(a: &Body, b: &Body, at: [f32; 3]) -> ([f32; 2], [f32; 2]) {
 /// Each one's share of how far the two's hips moved since their copy (both still: halves).
 fn shares(a: &Body, b: &Body) -> (f32, f32) {
     let (ma, mb) = (dist3(a.hips(), a.before), dist3(b.hips(), b.before));
-    if ma + mb == 0.0 { (0.5, 0.5) } else { (ma / (ma + mb), mb / (ma + mb)) }
+    if ma + mb == 0.0 {
+        (0.5, 0.5)
+    } else {
+        (ma / (ma + mb), mb / (ma + mb))
+    }
 }
 
 /// Push-out `depth` parted by how far each one's hips moved since their copy (both still: halves), each along its
@@ -6885,5 +6919,64 @@ mod tests {
         assert_eq!(shot(ResultCamera::ready(None, &mut next, &f, [&l, &l], 0, 1)), Some((0, 60)));
         assert_eq!(shot(ResultCamera::ready(Some(0x7FFF_FFFF), &mut next, &f, [&l, &l], 0, 1)), None);
         assert_eq!(next, 1);
+    }
+
+    /// The push-out compares heights in the arena, eases for 16 frames after a throw and then halves again.
+    #[test]
+    fn the_push_out_reads_the_floors_and_the_throw() {
+        let mut a = Fighter { hips: [0.0, 1000.0, 0.0], before: [0.0, 1000.0, 0.0], ..Default::default() };
+        a.spheres[3] = [0.0, 1000.0, 0.0, 250.0];
+        let mut b = Fighter { hips: [0.0, 1000.0, 400.0], before: [0.0, 1000.0, 400.0], ..Default::default() };
+        b.spheres[3] = [0.0, 1000.0, 400.0, 250.0];
+        let len = |v: [f32; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
+        let half = len(push_out(&a.body(), &b.body(), false, None).0);
+        assert!(half > 0.0);
+        let mut left = 0;
+        push_out(&a.body(), &b.body(), false, Some((true, &mut left)));
+        assert_eq!(left, 15);
+        for _ in 0..15 {
+            // (both still: a half and 0.2)
+            assert!((len(push_out(&a.body(), &b.body(), false, Some((false, &mut left))).0) - half * 1.4).abs() < 0.01);
+        }
+        assert_eq!(len(push_out(&a.body(), &b.body(), false, Some((false, &mut left))).0), half);
+        // (on a floor 600 lower they do not touch)
+        (b.base, b.before_base) = (-600.0, -600.0);
+        assert_eq!(push_out(&a.body(), &b.body(), false, None), ([0.0; 2], [0.0; 2]));
+    }
+
+    /// The body's eased height is the arena's: off a ledge it falls 6.53 faster each frame, up one it takes 0.8 of the
+    /// step a frame, half of it in TEKKEN FORCE.
+    #[test]
+    fn the_body_eases_over_a_ledge() {
+        let v = |x, y, z| crate::Vec3::new(x, y, z);
+        let flat = |y| vec![[v(-9000.0, y, -9000.0), v(0.0, y, 9000.0), v(9000.0, y, -9000.0)]];
+        let floor = |y| Some(std::sync::Arc::new(crate::Floor { triangles: flat(y), zero: -1000.0, ..Default::default() }));
+        let l = MoveList::default();
+        let height = |f: &mut Fighter| {
+            let mut m = UNIT;
+            m[3][1] = 1000.0;
+            let mut b = Bones { local: vec![UNIT; 27], world: vec![m; 27], parent: vec![None; 27], base: m };
+            f.on_floor(&l, &mut b);
+            f.drop
+        };
+        for (force, up) in [(false, 80.0), (true, 50.0)] {
+            let mut f = Fighter { floor: floor(100.0), force, ..Default::default() };
+            assert_eq!(height(&mut f), 100.0);
+            f.floor = floor(0.0);
+            assert!((height(&mut f) - 93.466_7).abs() < 0.01);
+            assert!((height(&mut f) - 80.4).abs() < 0.01);
+            let mut f = Fighter { floor: floor(0.0), force, ..Default::default() };
+            height(&mut f);
+            f.floor = floor(100.0);
+            assert!((height(&mut f) - up).abs() < 0.01);
+        }
+    }
+
+    /// No throw takes one about to strike, whatever its distance.
+    #[test]
+    fn no_throw_on_one_about_to_strike() {
+        let l = MoveList::default();
+        let f = Fighter { opp_unthrowable: true, hit: true, ..Default::default() };
+        assert!((2..=0x17).all(|c| !f.test(&l, c, 9999)));
     }
 }

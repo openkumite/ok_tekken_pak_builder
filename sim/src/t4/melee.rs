@@ -477,7 +477,8 @@ impl Melee {
             self.stand_walls();
         }
         for f in &mut self.actors {
-            (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);
+            let y = f.hips[1] + f.base;
+            (f.rise, f.was_y) = (y - f.was_y, y);
         }
         // each one sees its foe (0x1A4FA0, 0x1B4E40)
         let seen: Vec<(u16, u32)> = self.actors.iter().map(|f| (f.side, f.state())).collect();
@@ -663,19 +664,10 @@ impl Melee {
     fn force_push(&mut self, l: &[&MoveList]) {
         let n = self.down.len().min(self.actors.len());
         let mut out = vec![[0.0f32; 2]; n];
-        // (the game's spheres are the stage's: each one's over the floor under its hips, as drawn; the hips' copy over the
-        // floor it had then [V PCSX2 mash 353: a felled soldier's flying body keeps the copy's height, its x / z moved])
-        let body = |f: &Fighter| {
-            let mut b = f.body();
-            let y = f.floor.as_ref().and_then(|fl| fl.top(crate::Vec3::new(f.hips[0], 0.0, f.hips[2]))).unwrap_or(0.0);
-            b.spheres.iter_mut().for_each(|s| s[1] += y);
-            b.before[1] += f.before_base;
-            b
-        };
         // The push pass applies its corrections only after visiting all pairs.
         // Sample each occupied actor's floor once, preserving the PS2 pair order.
         let bodies: Vec<_> = (0..n).map(|_| std::cell::OnceCell::new()).collect();
-        let placed = |i: usize| bodies[i].get_or_init(|| body(&self.actors[i]));
+        let placed = |i: usize| bodies[i].get_or_init(|| self.actors[i].body());
         let at = placed(0).hips();
         // (in the fighter table's order, 0x2AA0D0: actor 2 + k in slot 14 - k; the last pair's push stands)
         let ord: Vec<usize> = (0..n.min(2)).chain((2..n).rev()).collect();
