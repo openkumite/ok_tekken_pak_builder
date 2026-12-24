@@ -892,6 +892,8 @@ pub struct Fighter {
     /// Frames I cannot guard (+0x2C8: effect 0x49; 0x1B0D10 counts it down, an unguarded hit ends it); I was hit on the
     /// strong side this frame (+0x25A), and the opponent was, out of its counter window (requirement 0x59).
     nog: u16,
+    /// Frames my hits count on the strong side and chip through a guard (+0x2CA: TEKKEN FORCE's CHARGE, 600).
+    pub charged: u16,
     /// Frames an attacker's turn follows me (+0x2C6: effect 0x4A, counted down by the update 0x1B0860; Xiaoyu's Rain
     /// Dance 525 / 526 give 9), and the opponent's as my update reads it.
     evade: u16,
@@ -2322,7 +2324,19 @@ impl Fighter {
         let a = l.word(self.mv, 12).unwrap_or(0);
         let w = l.word(self.mv, 7).unwrap_or(0);
         let f = self.frame;
+        // (0x1C2B70, before the counts: sparks at the hands, game bones 61 and 76; kind 4 every other frame)
+        let spark = match (self.nog, self.charged) {
+            (1.., _) => Some(3),
+            (0, c) if c & 1 != 0 => Some(4),
+            _ => None,
+        };
+        if let Some(kind) = spark.filter(|_| l.character != 20) {
+            for at in [61, 76].into_iter().filter_map(|g| self.at(l, g)).collect::<Vec<_>>() {
+                self.sparks.push(Spark { kind, at: at.map(|v| v as i32), ..Spark::default() });
+            }
+        }
         self.nog = self.nog.saturating_sub(1);
+        self.charged = self.charged.saturating_sub(1);
         self.hit_lock = self.hit_lock.saturating_sub(1);
         (self.hit, self.blocked) = (false, false);
         // (+0x267: my attack's +0x152 damage (its hit record's, a grab's 0) from its first active frame - 3)
@@ -2628,7 +2642,12 @@ impl Fighter {
 
     /// The way from my hips to `to` crosses a wall (0x1B9E78: the walls round the way, 0x1B9960).
     pub fn blocked(&self, to: [f32; 3]) -> bool {
-        self.walls.iter().any(|w| cpu::crosses(w, self.hips, to))
+        self.walled(self.hips, to)
+    }
+
+    /// The way `from` - `to` crosses a wall of mine.
+    pub fn walled(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        self.walls.iter().any(|w| cpu::crosses(w, from, to))
     }
 
     /// My move entered by its own end destination (+0x15C = move +0x10).
@@ -5726,11 +5745,13 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     let d = damage & 0x3FFF;
     let act = lo.word(o.mv, 12).unwrap_or(0) & 0xFF;
     let own = o.dmg;
-    let strong = !guarded && (own != 0 && o.frame < act || o.nog > 0 || s.nog > 0);
+    // (the attacker's read as one word with its +0x2CA)
+    let power = s.nog > 0 || s.charged > 0;
+    let strong = !guarded && (own != 0 && o.frame < act || o.nog > 0 || power);
     let d = if strong {
         let fr = if act == 0 || act < o.frame { o.frame } else { act };
         let b = own * 3 / 10;
-        d * 12 / 10 + if o.nog > 0 || s.nog > 0 { b } else { b * 3 / 10 * o.frame / fr.max(1) }
+        d * 12 / 10 + if o.nog > 0 || power { b } else { b * 3 / 10 * o.frame / fr.max(1) }
     } else {
         d
     };
@@ -5739,7 +5760,7 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     // (guarded: the chip +0x2A with GUARD DAMAGE (0x197C38) or the attacker's +0x2C8, d / 10 + 2, 0x1A4A5C; PCSX2
     // t4eng34: Kazuya's 30 guarded took 5)
     let d = if guarded {
-        if guard_damage || s.nog > 0 {
+        if guard_damage || power {
             d / 10 + 2
         } else {
             0

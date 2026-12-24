@@ -562,8 +562,9 @@ impl Melee {
                 if self.team[a] == self.team[b] || self.linked(a) || self.linked(b) {
                     continue;
                 }
-                // (nor do they hit it: a throw on it, held off a wall, dragged the thrower through the stage)
-                if self.unpushed.is_some_and(|g| [a, b].contains(&g)) && ![a, b].contains(&0) {
+                // (nor does anyone hit it (+0x19B 0): a wall ahead holds it within reach, and a throw on it dragged the
+                // thrower through the stage)
+                if self.unpushed.is_some_and(|g| [a, b].contains(&g)) {
                     continue;
                 }
                 for (s, o) in [(a, b), (b, a)] {

@@ -5787,6 +5787,14 @@ impl App {
         }
         let Some(run) = self.t4.as_mut() else { return };
         run.force_start = pads.map(|p| p.start);
+        // (L1 turns to the foe on the other side of R1's (TAG): TARGET's, unless CONTROLLER SETUP gives it a command)
+        let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
+        for (k, pad) in pads.iter_mut().enumerate() {
+            let l1 = held.get(k).and_then(Option::as_ref).is_some_and(|h| h.contains(&controls::PadButton::L1));
+            if l1 && self.records.controls.pad(k).command(controls::PadButton::L1) == controls::Command::None {
+                pad.buttons |= tekken_sim::input::TARGET;
+            }
+        }
         run.fight.step_force(&run.force_seats.map(|i| pads[i]));
         run.frame += 1;
         if let Some(f) = run.fight.force.as_ref()
@@ -8214,7 +8222,7 @@ impl App {
                         s.broken.extend(FORCE_ITEM_NODES);
                         s.flying.extend(f.items.iter().filter(|it| it.left == 0 || it.left > 120 || it.left % 2 == 1).map(|it| {
                             // (raised its kind's height over the floor, 0x2DD178; stage 3's BONUS at 0.8)
-                            let up = [150.0, 200.0, 300.0, 250.0, 150.0].get(usize::from(it.kind)).copied().unwrap_or(0.0);
+                            let up = it.half();
                             let size = if it.kind == 4 && f.stage.arena == 14 { 0.8 } else { 1.0 };
                             let at = glam::Vec3::from(it.at) + glam::Vec3::Y * up;
                             let m = glam::Mat4::from_scale_rotation_translation(glam::Vec3::splat(size), glam::Quat::from_rotation_y(0.05 * f32::from(it.age)), at);
