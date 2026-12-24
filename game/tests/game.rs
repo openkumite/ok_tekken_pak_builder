@@ -2922,6 +2922,54 @@ fn tekken_3s_hair_does_not_jump_at_a_clip_change() {
     assert!(worst.0 > 0.3 && worst.1 < 0.1, "{worst:?}");
 }
 
+/// T3_HAIR=<a folder of recordings, `*/legs.txt`>: the links of hair, tails and skirts turn as the PS1's do
+/// (PCSX-Redux, VS, after the skeleton 0x8003AFCC: a line a fighter a frame, "side vsync character frame move", then
+/// the 22 slots' matrices and places at P+0x8F4, the links' with their started flag), from its body slots each frame.
+#[test]
+fn tekken_3s_hair_swings_as_on_the_ps1() {
+    let (Some(a), Ok(dir)) = (assets(), std::env::var("T3_HAIR")) else { return };
+    let slots = "root chest head clavicle_A upperarm_A forearm_A hand_A clavicle_B upperarm_B forearm_B hand_B pelvis thigh_A shin_A foot_A thigh_B shin_B foot_B bone_21 bone_22 bone_23 bone_24";
+    let ps1 = glam::Mat4::from_diagonal(glam::vec4(1.0, -1.0, -1.0, 1.0));
+    let mut worst: std::collections::BTreeMap<(usize, usize), (usize, f32, f32, f32)> = Default::default();
+    for f in std::fs::read_dir(dir).unwrap().flatten().filter_map(|d| std::fs::read_to_string(d.path().join("legs.txt")).ok()) {
+        for side in ["1 ", "2 "] {
+            let mut cloth = tekken::Cloth::default();
+            let mut held: Option<(usize, ok_pak_assets::Character)> = None;
+            for (frame, line) in f.lines().filter(|l| l.starts_with(side)).enumerate() {
+                let t: Vec<&str> = line.split(' ').collect();
+                let id: usize = t[2].parse().unwrap();
+                if held.as_ref().is_none_or(|h| h.0 != id) {
+                    (cloth, held) = (Default::default(), a.character(71 + 4 * id).ok().map(|c| (id, c)));
+                }
+                let Some((_, c)) = &held else { continue };
+                let slot = |s: usize| {
+                    let v: Vec<f32> = t[5 + s].split(',').take(13).filter_map(|v| v.parse().ok()).collect();
+                    let r = glam::Mat3::from_cols_slice(&v[..9]).transpose() * (1.0 / 4096.0);
+                    let m = glam::Mat4::from_mat3(r) + glam::Mat4::from_cols(glam::Vec4::ZERO, glam::Vec4::ZERO, glam::Vec4::ZERO, glam::vec4(v[9], v[10], v[11], 0.0) / 1000.0);
+                    (ps1 * m * ps1, v.get(12) == Some(&1.0))
+                };
+                let mut pose = vec![glam::Mat4::IDENTITY; c.nodes.len()];
+                for (s, name) in slots.split(' ').enumerate() {
+                    if let Some(p) = c.nodes.iter().position(|n| n.name == name) {
+                        pose[p] = slot(s).0;
+                    }
+                }
+                let want = pose.clone();
+                cloth.apply(c, frame as u64, glam::Mat4::IDENTITY, &mut pose, &[], glam::Vec3::ZERO);
+                for (k, l) in c.springs.iter().enumerate().filter(|l| l.1.swing.is_some() && frame > 30) {
+                    let off = pose[l.node].x_axis.truncate().angle_between(want[l.node].x_axis.truncate()).to_degrees();
+                    let w = worst.entry((71 + 4 * id, k)).or_default();
+                    *w = (w.0 + 1, w.1 + off, w.2.max(off), w.3 + f32::from(off > 3.0));
+                }
+            }
+        }
+    }
+    for ((model, link), (n, sum, max, far)) in &worst {
+        eprintln!("model {model} link {link}: {n} frames, off by {:.2} degrees, {max:.1} at most, {far} past 3", sum / *n as f32);
+    }
+    assert!(!worst.is_empty() && worst.values().all(|w| w.1 / (w.0 as f32) < 1.0));
+}
+
 /// Tekken 2's Roger (model 944): through the K.O. replay his tail swings with the replay's clips, not held where the
 /// fight left it (#437: the app's go-over between clips ran on the fight's frame, which stands from the K.O. on, so
 /// one started by the K.O. never ended). The go-over runs on the bout's frames, the clock the swaying nodes take.

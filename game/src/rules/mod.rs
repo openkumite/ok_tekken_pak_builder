@@ -2,7 +2,7 @@
 //! No GPU here, so fights can be run and tested headlessly.
 
 use anyhow::{Context, Result};
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use ok_pak_assets::{Assets, Character};
 use std::sync::Arc;
 use tekken_sim::data::{Moveset, MovesetIndex};
@@ -308,6 +308,120 @@ impl SecondaryBlend {
     }
 }
 
+/// Tekken 3's links of hair, tails and skirts ([`ok_pak_assets::Spring`]) as 0x80037CBC swings them each frame
+/// (drawing only), over the clip's baked ones: a link points from where its last frame's tip is, pulled down in the
+/// air, kept off its thigh; the first frame holds it neutral.
+#[derive(Clone, Debug, Default)]
+pub struct Springs {
+    frame: Option<u64>,
+    /// Each link's last world matrix, unscaled, in the PS1's axes and units (mm).
+    last: Vec<Mat4>,
+}
+
+impl Springs {
+    /// As [`Cloth::apply`].
+    pub fn apply(&mut self, character: &Character, frame: u64, place: Mat4, pose: &mut [Mat4]) {
+        let links = &character.springs;
+        let to_char = place.inverse();
+        if links.is_empty() || !to_char.is_finite() {
+            return;
+        }
+        // (the PS1's axes: y down, z away)
+        let ps1 = Mat4::from_diagonal(glam::vec4(1.0, -1.0, -1.0, 1.0));
+        let size = place.x_axis.truncate().length();
+        let units = |at: Vec4| (at.truncate() * 1000.0 / size).round().extend(1.0);
+        let world = |pose: &[Mat4], n: usize| {
+            let m = ps1 * place * *pose.get(n)? * ps1;
+            let axis = |v: Vec4| Some(v.truncate().try_normalize()?.extend(0.0));
+            Some(Mat4::from_cols(axis(m.x_axis)?, axis(m.y_axis)?, axis(m.z_axis)?, units(m.w_axis)))
+        };
+        let first = self.last.len() != links.len() || self.frame.is_none_or(|f| frame < f || frame > f + 2);
+        let again = self.frame == Some(frame) && !first;
+        self.frame = Some(frame);
+        if first {
+            self.last = vec![Mat4::IDENTITY; links.len()];
+        }
+        for (link, last) in links.iter().zip(&mut self.last) {
+            let parent = character.nodes.get(link.node).and_then(|n| n.parent);
+            let (Some(&was), Some(parent)) = (pose.get(link.node), parent.and_then(|p| world(pose, p))) else { continue };
+            // (a costume's hidden link stays hidden)
+            if was.determinant() == 0.0 {
+                continue;
+            }
+            if !again {
+                let [x, y, z] = link.turn.map(Vec3::from);
+                let mut neutral = parent * Mat4::from_mat3(Mat3::from_cols(x, y, z).transpose());
+                neutral.w_axis = units((ps1 * place * was).w_axis);
+                *last = match &link.swing {
+                    Some(swing) if !first => neutral * swing_turn(swing, neutral, *last, |n| world(pose, n)),
+                    _ => neutral,
+                };
+            }
+            // (what hangs on it goes with it; a link on it is swung next)
+            let (scale, _, _) = was.to_scale_rotation_translation();
+            let mut now = *last;
+            now.w_axis = (ps1 * place * was).w_axis;
+            let moved = to_char * ps1 * now * ps1 * Mat4::from_scale(scale * size) * was.inverse();
+            for n in 0..pose.len() {
+                let on_it = std::iter::successors(Some(n), |&k| character.nodes.get(k).and_then(|k| k.parent)).take(pose.len()).any(|k| k == link.node);
+                if let (true, Some(p)) = (on_it, pose.get_mut(n)) {
+                    *p = moved * *p;
+                }
+            }
+        }
+    }
+}
+
+/// A link's turn from its `neutral` place this frame (0x80037CBC, 0x80038430, 0x8003866C); `last`: its last matrix;
+/// `node`: a body node's now (all world, the PS1's axes and units). Rounded down where the GTE does: a link of 64 to 128
+/// units settles a few degrees off otherwise.
+fn swing_turn(s: &ok_pak_assets::Swing, neutral: Mat4, last: Mat4, node: impl Fn(usize) -> Option<Mat4>) -> Mat4 {
+    // (its yaw and pitch, 65536 a turn)
+    let angles = |v: Vec3, [z, x, y, level, yaw, pitch]: [f32; 6]| {
+        let turn = |a: f32, b: f32| a.datan2(b) * (65536.0 / std::f32::consts::TAU);
+        (turn(z * v.z, x * v.x) * yaw, turn(y * v.y, level * v.x.hypot(v.z)) * pitch)
+    };
+    let to_link = |v: Vec3| (Mat3::from_mat4(neutral).transpose() * v).floor();
+    let on = |m: Mat4, v: Vec3| (Mat3::from_mat4(m) * v).floor() + m.w_axis.truncate();
+    let root = neutral.w_axis.truncate();
+    let mut tip = on(last, Vec3::X * s.length);
+    let airborne = tip.y < 0.0;
+    tip.y = tip.y.min(0.0);
+    let level = (s.pull >> 4) as f32;
+    let pull = if airborne { to_link(Vec3::new(level, ((256 - s.pull) << 4) as f32, level)) } else { Vec3::ZERO };
+    let mut way = (((to_link(tip - root).normalize_or(Vec3::X) * 4096.0).trunc() * s.lag + pull * s.gravity) / 256.0).trunc();
+    way.x += (256.0 - s.lag - s.gravity) * 16.0;
+    let (mut signs, mut limit) = (s.signs, None);
+    if let Some(thigh) = s.thigh.and_then(&node) {
+        let at = to_link(on(thigh, Vec3::from(s.point)) - root);
+        let mut of = s.signs;
+        if let (Some([thigh, link]), true) = (s.behind, at.x < 0.0) {
+            (of, signs) = (thigh, link);
+        }
+        limit = Some(angles(at, of));
+    }
+    if let Some([Some(a), Some(b)]) = s.knees.map(|k| k.map(|n| node(n).map(|m| m.w_axis.truncate())))
+        && (b - a).length() >= 128.0
+    {
+        let between = a + (b - a).normalize() * 128.0 + Vec3::Z * 64.0;
+        way = to_link(between - last.w_axis.truncate()).normalize_or(Vec3::X) * 4096.0;
+    }
+    let (mut yaw, mut pitch) = angles(way, signs);
+    let past = |(yaw, pitch): (f32, f32)| s.limit_order[5] * yaw + s.limit_order[4] * pitch;
+    if let Some(limit) = limit.filter(|&l| past(l) < past((yaw, pitch))) {
+        (yaw, pitch) = limit;
+    }
+    if s.no_yaw {
+        yaw = 0.0;
+    }
+    pitch = pitch.max(s.min_pitch.unwrap_or(f32::MIN));
+    if let Some(most) = s.clamp {
+        (yaw, pitch) = (yaw.max(-most).min(most), pitch.max(-most).min(most));
+    }
+    let turn = |a: f32| a * (std::f32::consts::TAU / 65536.0);
+    Mat4::from_rotation_z(turn(pitch)) * Mat4::from_rotation_y(turn(yaw))
+}
+
 /// Tekken Tag's swaying nodes (belts, hair, cloth, tails: [`ok_pak_assets::ClothNode`]) as 0x34D258 moves them each
 /// drawn frame (drawing only). A node's tip (its length along its x) is averaged over its `frames` from where last
 /// frame's matrix put it; the node turns towards `keep` x that tip's direction + `gravity` x down + the rest x its bind
@@ -318,6 +432,7 @@ pub struct Cloth {
     frame: Option<u64>,
     /// Each node's averaged tip and its last world matrix.
     last: Vec<(Vec3, Mat4)>,
+    springs: Springs,
 }
 
 impl Cloth {
@@ -326,6 +441,7 @@ impl Cloth {
     /// Tekken 4 arena's ([`tekken_sim::Walls::segments`]), a tip behind one laid on it. `wind`: the arena's where the
     /// fighter stands (0x34E018).
     pub fn apply(&mut self, character: &Character, frame: u64, place: Mat4, pose: &mut [Mat4], walls: &[[f32; 6]], wind: Vec3) {
+        self.springs.apply(character, frame, place, pose);
         let cloth = &character.cloth;
         let to_char = place.inverse();
         if cloth.is_empty() || !to_char.is_finite() {
@@ -491,6 +607,28 @@ fn body_surface(radii: Vec3, column: bool, p: Vec3, t: Vec3, length: f32) -> Opt
 #[cfg(test)]
 mod cloth_tests {
     use super::*;
+
+    /// A link of hair hanging from a head (0x80037CBC): straight at rest; the head turned at once, it stays behind and
+    /// comes after; its yaw off and its turns bounded where the link's say so.
+    #[test]
+    fn a_link_lags_and_settles() {
+        let swing = |json: &str| serde_json::from_str::<ok_pak_assets::Swing>(json).unwrap();
+        let hair = swing(r#"{"lag": 128, "gravity": 64, "length": 128, "pull": 192, "signs": [-1, 1, 1, 1, 1, 1]}"#);
+        // (a neutral link hanging down, 1.5 m up: x is down the PS1's y)
+        let hang = Mat4::from_translation(Vec3::new(0.0, -1500.0, 0.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let step = |s: &ok_pak_assets::Swing, neutral: Mat4, last: Mat4| neutral * swing_turn(s, neutral, last, |_| None);
+        let off = |a: Mat4, b: Mat4| a.x_axis.truncate().angle_between(b.x_axis.truncate()).to_degrees();
+        assert!(off(step(&hair, hang, hang), hang) < 6.0);
+        let turned = hang * Mat4::from_rotation_z(0.8);
+        let mut at = step(&hair, turned, hang);
+        let first = off(at, turned);
+        assert!(first > 15.0, "it stays behind: {first}");
+        (0..30).for_each(|_| at = step(&hair, turned, at));
+        assert!(off(at, turned) < first, "and comes after");
+        let mut stiff = hair.clone();
+        (stiff.clamp, stiff.no_yaw) = (Some(1024.0), true);
+        assert!((off(step(&stiff, turned, hang), turned) - 360.0 / 64.0).abs() < 0.1);
+    }
 
     /// Each kind of body on a node 1 long hanging from the origin (0x34D7F8): held at a point's distance; off a ball it
     /// goes through or stands in; past the end of an upright cylinder it hangs free, beside it it is turned out.
