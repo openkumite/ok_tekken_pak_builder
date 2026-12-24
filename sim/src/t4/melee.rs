@@ -143,7 +143,8 @@ impl Melee {
                 continue;
             }
             let foes: Vec<usize> = (0..n).filter(|&j| self.team[j] != self.team[i]).collect();
-            let up: Vec<usize> = foes.iter().copied().filter(|&j| self.standing(j)).collect();
+            // (the unseen stand-in ahead of 1P is no foe of its partners)
+            let up: Vec<usize> = foes.iter().copied().filter(|&j| self.standing(j) && self.unpushed != Some(j)).collect();
             let pool = if up.is_empty() { &foes } else { &up };
             let Some(&best) = pool.iter().min_by(|&&a, &&b| d(self, i, a).total_cmp(&d(self, i, b))) else { continue };
             let cur = self.target[i];
@@ -549,6 +550,10 @@ impl Melee {
         for (i, &a) in ord.iter().enumerate() {
             for &b in &ord[i + 1..] {
                 if self.team[a] == self.team[b] || self.linked(a) || self.linked(b) {
+                    continue;
+                }
+                // (nor do they hit it: a throw on it, held off a wall, dragged the thrower through the stage)
+                if self.unpushed.is_some_and(|g| [a, b].contains(&g)) && ![a, b].contains(&0) {
                     continue;
                 }
                 for (s, o) in [(a, b), (b, a)] {

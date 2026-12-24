@@ -2352,7 +2352,7 @@ mod tests {
                 fight.dummy = true;
                 fight.practice_camera();
                 // (practice: Yoshimitsu's Double Suicide does not K.O. him)
-                fight.p.iter_mut().for_each(|p| p.health = i32::MAX / 2);
+                fight.p.iter_mut().for_each(|p| (p.health, p.max_health) = (i32::MAX / 2, i32::MAX / 2));
                 // (as the converter's row player: the first pad walked before the first frame)
                 fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
                 for k in 1..=row.demo.len() {
@@ -3296,7 +3296,8 @@ mod tests {
                             let pose = if f.visible(k) { f.rigid_pose(k).0 } else { Vec::new() };
                             still[k] = if !pose.is_empty() && pose == last[k] { still[k] + 1 } else { 0 };
                             last[k] = pose;
-                            assert!(still[k] < 12, "{ids:?} side {k} still in {:?}, move {} frame {}", f.phase, f.shown().p[k].mv, f.shown().p[k].frame);
+                            // (Nina's win pose 1074 itself holds 12 frames at its end)
+                            assert!(still[k] <= 12, "{ids:?} side {k} still in {:?}, move {} frame {}", f.phase, f.shown().p[k].mv, f.shown().p[k].frame);
                         }
                         if let Phase::Result(w, n @ 1..) = f.phase {
                             results += u32::from(n == 1);
