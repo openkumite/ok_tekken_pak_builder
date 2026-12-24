@@ -491,6 +491,7 @@ pub struct Series {
     setup: Setup,
     seed: u32,
     member: [usize; 2],
+    /// TEAM BATTLE: the winner's 16.16 health for the next battle.
     carry: [Option<i32>; 2],
     stage: usize,
     score: u32,
@@ -506,7 +507,7 @@ impl Series {
         let team = self.setup.mode == Mode::T4Team;
         let force = self.setup.mode == Mode::T4Force;
         self.member.iter().all(|&n| n < self.setup.picks[0].len())
-            && self.carry.iter().all(|h| h.is_none_or(|x| team && (1..=t4front::Mode::Team.full_health()).contains(&x)))
+            && self.carry.iter().all(|h| h.is_none_or(|x| team && (1..=t4front::Mode::Team.full_health()).contains(&t4front::whole(x.clamp(0, i32::MAX - 0xFFFF)))))
             && self.stage < t4front::FORCE_STAGES.len()
             && self.score <= 999_999
             && (force || (self.stage == 0 && self.score == 0))
@@ -531,7 +532,7 @@ impl Series {
         let loser = 1 - w;
         self.member[loser] += 1;
         self.carry[loser] = None;
-        self.carry[w] = Some(t4front::team_carry(health, t4front::Mode::Team.full_health()));
+        self.carry[w] = Some(t4front::team_next_health(self.carry[w], health));
         self.member[loser] < self.setup.picks[loser].len()
     }
     fn next(&mut self, f: &T4Fight) -> bool {
@@ -649,8 +650,11 @@ pub(crate) fn room_data(root: &Path) -> Result<(String, Costumes)> {
     for i in 0..NAMES.len() {
         feed(&format!("fighters/{i:02}.json"), Some(i))?;
     }
-    for i in 0..5 {
-        feed(&format!("force/soldier_{i}.json"), None)?;
+    for i in 0..tekken::t4::force::KINDS {
+        // (the last is not in an older pack)
+        if i + 1 < tekken::t4::force::KINDS || kumite_fs::exists(&root.join(format!("t4/force/soldier_{i}.json"))) {
+            feed(&format!("force/soldier_{i}.json"), None)?;
+        }
     }
     for (id, _) in t4front::FORCE_STAGES {
         feed(&format!("force/stage_{id:02}.json"), None)?;
@@ -722,7 +726,7 @@ impl App {
             self.start_t4_with(Some(choice))?;
             let run = self.t4.as_mut().context("missing Tekken 4 fight")?;
             run.fight.solo = false;
-            run.fight.start_health = series.carry.map(|h| h.unwrap_or(run.fight.max_health));
+            run.fight.start_health = series.carry.map(|h| h.map_or(run.fight.max_health, t4front::whole));
         }
         self.net_start = [false; 2];
         if let Some(o) = self.t4_online.as_mut() {
@@ -888,7 +892,7 @@ mod tests {
         let mut r = Series::new(*t, 7);
         for _ in 0..7 {
             assert!(r.team_next(0, 45));
-            assert_eq!(r.carry, [Some(t4front::team_carry(45, t4front::Mode::Team.full_health())), None]);
+            assert_eq!(r.carry, [Some(t4front::team_next_health(None, 45)), None]);
             assert!(r.team_next(1, 30));
             assert!(r.valid());
         }

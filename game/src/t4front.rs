@@ -655,6 +655,11 @@ const ITEMS: [(&str, bool, usize, [i32; 4]); 14] = [
     ("ONLINE", false, 3, [-1, -1, -1, 503]),
     ("REPLAYS", false, 3, [-1, -1, -1, 504]),
 ];
+/// [`ITEMS`]' row of `name`.
+fn item(name: &str) -> usize {
+    ITEMS.iter().position(|i| i.0 == name).unwrap_or(0)
+}
+
 /// TEKKEN FORCE's stages (arenas 12..15) and their bosses (PCSX2 t4force1: P2's character, +0x40, at each stage; the
 /// ending's CAST): the first P2's pick at the select (0x1DF3A8: its RANDOM record, 0x1E33B0 drawing from [`FORCE_POOL`]
 /// for the CPU's side), then Kuma, Kazuya, Heihachi (the pack's fighters 11, 14, 13).
@@ -833,8 +838,6 @@ const INITIALS_BLUE: [f32; 4] = [0.2, 0.2, 0.9, 0.5];
 const TEAM_BLUE: [f32; 4] = [0.0, 0.38, 0.78, 0.5];
 
 /// The modes this front end plays (the others are listed, not entered yet: PLAN.md phase 8).
-/// shortcut: TIME ATTACK plays ARCADE's ladder without its clock and records (file 1409's RESULTS); upgrade from
-/// 0x1E7240's timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// STORY BATTLE: ARCADE's ladder by the character's story (pages, fights, its ending movie).
@@ -867,9 +870,8 @@ impl Mode {
     }
 
     /// Full health (0x1972D8: +0x6C0 = 165 x the mode's percent of 0x30AAB8 / 100; SURVIVAL 112, TEAM BATTLE 136: PCSX2
-    /// t4eng27's 224).
-    /// shortcut: health is whole in the rules (SURVIVAL's 184.8 is 184); upgrade with 16.16 health in tekken_sim::t4
-    pub fn full_health(self) -> i32 {
+    /// t4eng27's 224), 16.16: SURVIVAL's 184.8, TEAM BATTLE's 224.4.
+    fn full_exact(self) -> i32 {
         let percent = match self {
             Mode::Survival => 112,
             Mode::Team => 136,
@@ -877,7 +879,12 @@ impl Mode {
             Mode::Training | Mode::Force => 160,
             _ => 100,
         };
-        tekken_sim::t4::HEALTH * percent / 100
+        (tekken_sim::t4::HEALTH << 16) / 100 * percent + (tekken_sim::t4::HEALTH << 16) % 100 * percent / 100
+    }
+
+    /// Full health in the rules' whole points ([`whole`]).
+    pub fn full_health(self) -> i32 {
+        whole(self.full_exact())
     }
 
     /// The rounds to win a match (SURVIVAL: one, its FINAL ROUND; TEAM BATTLE: one a battle).
@@ -909,25 +916,47 @@ const SURVIVAL_CPU: [(u32, usize, usize, usize); 15] = [
     (764, 0, 0, 0),
     (9999, 4, 7, 7),
 ];
+/// A 16.16 health at a fight's start in the rules' whole points, rounded up: hits take whole points, so what is left ends
+/// at the same one.
+pub fn whole(health: i32) -> i32 {
+    (health + 0xFFFF) >> 16
+}
+
+/// The 16.16 health of a side that started at `start` (16.16) and has `left` whole points.
+fn exact(start: i32, left: i32) -> i32 {
+    if left <= 0 {
+        0
+    } else {
+        start - ((whole(start) - left) << 16)
+    }
+}
+
 /// The winner's health carried into SURVIVAL's next fight (0x197428): its health + full / 256 x 0x30AB48's by the
-/// fight's frames (state +0x38: under 300, 600, .., 1800, 2100), at most full.
+/// fight's frames (state +0x38: under 300, 600, .., 1800, 2100), at most full; 16.16 both.
 pub fn survival_carry(health: i32, full: i32, frames: u32) -> i32 {
     const B: [i32; 8] = [112, 72, 64, 55, 45, 36, 27, 27];
     let k = if frames > 2099 { 7 } else { (frames / 300).min(6) as usize };
     if health <= 0 {
         return health;
     }
-    (health + full * B[k] / 256).min(full)
+    (health + (full >> 8) * B[k]).min(full)
 }
 
 /// The winner's health carried into TEAM BATTLE's next battle (0x1973C0): its health + full / 256 x 0x30AB28's by
-/// health x 8 / full, at most full (PCSX2 t4eng28: 150 of 224 into battle 2 as 164).
-pub fn team_carry(health: i32, full: i32) -> i32 {
+/// health x 8 / full, at most full (PCSX2 t4eng28: 150 of 224 into battle 2 as 164); 16.16 both.
+fn team_carry(health: i32, full: i32) -> i32 {
     const A: [i32; 8] = [64, 51, 41, 32, 23, 16, 16, 16];
     if health <= 0 || full <= 0 {
         return health;
     }
-    (health + full * A[(health * 8 / full).min(7) as usize] / 256).min(full)
+    (health + (full >> 8) * A[(health * 8 / full).min(7) as usize]).min(full)
+}
+
+/// TEAM BATTLE's winner's 16.16 health in the next battle: `start` its 16.16 at this one's (None: full), `left` whole
+/// points at its end.
+pub fn team_next_health(start: Option<i32>, left: i32) -> i32 {
+    let full = Mode::Team.full_exact();
+    team_carry(exact(start.unwrap_or(full), left), full)
 }
 
 /// The rows ([`Front::record_rows`]' page) of the records scene's page `page`.
@@ -1233,7 +1262,7 @@ struct Ladder {
     /// Each stage won: its rounds' times (hundredths) and whether after a CONTINUE.
     splits: Vec<(Vec<u32>, bool)>,
     /// SURVIVAL: P1's health carried into the next fight (+0x6C4), TEAM BATTLE: the winner's; and the CPU's parameters
-    /// for it.
+    /// for it; 16.16.
     carry: [Option<i32>; 2],
     level: Option<(usize, usize)>,
     /// STORY BATTLE: each fight's script (0x19 the next page set, 0x04 the VS screen and the fight, 0x1D the next movie),
@@ -2735,6 +2764,7 @@ impl Front {
     pub fn force_over(&mut self, cleared: bool, score: u32, (frames_left, health, full, taken): (u32, i32, i32, [u32; 5])) {
         let Some(r) = self.force.as_mut() else { return };
         if !cleared {
+            r.score = score;
             self.screen = Screen::Continue { count: CONTINUE, over: None };
             (self.music, self.music_new) = (self.song("continue"), true);
             return;
@@ -2826,8 +2856,34 @@ impl Front {
         Some(((base + got.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>()).min(999_999), left[0] * 60))
     }
 
+    /// GAME OVER's end (0x1E04B0): TEKKEN FORCE's score among its records, then the records scene in every mode (0x1FE318:
+    /// from TIME ATTACK's page, a placed score from its own) over the last arena, a drawn one if past the eleven (0x1FDFF4).
+    fn game_over(&mut self) {
+        (self.music, self.music_new) = (None, true);
+        let drawn = Some(200 + self.rand(11));
+        if let Some((player, score)) = self.force.as_ref().map(|r| (r.player, r.score)) {
+            self.ladder = None;
+            if self.progress.force_record(player, score) {
+                self.saved = Some(self.progress.clone());
+                return self.force_records(self.force_place(player));
+            }
+            self.force = None;
+            self.after_run = (item("TEKKEN FORCE"), drawn);
+        } else {
+            let run = self.ladder.take();
+            let past = run.as_ref().and_then(|l| l.fights.get(l.at)).is_some_and(|f| f.1 > 10);
+            let name = match run.map(|l| l.mode) {
+                Some(Mode::Story) => "STORY BATTLE",
+                Some(Mode::TimeAttack) => "TIME ATTACK",
+                _ => "ARCADE",
+            };
+            self.after_run = (item(name), drawn.filter(|_| past));
+        }
+        self.screen = Screen::Records { player: 0, place: None, entry: None, page: 0, t: 0, frame: 0 };
+    }
+
     fn force_records(&mut self, place: Option<usize>) {
-        self.after_run = (4, None);
+        self.after_run = (item("TEKKEN FORCE"), Some(200 + self.rand(11)));
         let player = self.force.take().map_or(0, |r| r.player);
         let entry = place.map(|_| Entry::new(RECORD_ENTRY_FRAMES));
         self.screen = Screen::Records { player, place, entry, page: FORCE_PAGE, t: 0, frame: 0 };
@@ -3302,7 +3358,7 @@ impl Front {
         let n = l.fights.len();
         self.ladder = Some(l);
         for k in 0..n {
-            self.add_time(if k == 0 { &[96, 1] } else { &[1, 1] }, Some(0), [100, 0], 224);
+            self.add_time(if k == 0 { &[96, 1] } else { &[1, 1] }, Some(0), [100, 0]);
             self.after_match(mode, Some(0), [8, 0]);
         }
     }
@@ -3313,9 +3369,9 @@ impl Front {
     }
 
     /// A match's fought frames (each round's) to its run's total: ARCADE's and TIME ATTACK's lost ones once their stage is
-    /// won; the health (of `full`) carried over: SURVIVAL's P1's, TEAM BATTLE's winner's by [`team_carry`], the loser's
+    /// won; the health carried over: SURVIVAL's P1's, TEAM BATTLE's winner's by [`team_carry`], the loser's
     /// next member full.
-    pub fn add_time(&mut self, rounds: &[u32], winner: Option<usize>, health: [i32; 2], full: i32) {
+    pub fn add_time(&mut self, rounds: &[u32], winner: Option<usize>, health: [i32; 2]) {
         let Some(l) = self.ladder.as_mut() else { return };
         let frames: u32 = rounds.iter().sum();
         match l.mode {
@@ -3334,15 +3390,18 @@ impl Front {
             _ => {}
         }
         l.carry = match l.mode {
-            Mode::Survival => [Some(survival_carry(health[0], full, frames)), None],
-            Mode::Team => [0, 1].map(|k| (winner == Some(k)).then_some(team_carry(health[k], full))),
+            Mode::Survival => {
+                let full = l.mode.full_exact();
+                [Some(survival_carry(exact(l.carry[0].unwrap_or(full), health[0]), full, frames)), None]
+            }
+            Mode::Team => [0, 1].map(|k| (winner == Some(k)).then(|| team_next_health(l.carry[k], health[k]))),
             _ => [None; 2],
         };
     }
 
     /// Each side's health at the fight's start, when carried over (SURVIVAL, TEAM BATTLE).
     pub fn carry(&self) -> [Option<i32>; 2] {
-        self.ladder.as_ref().map_or([None; 2], |l| l.carry)
+        self.ladder.as_ref().map_or([None; 2], |l| l.carry.map(|h| h.map(whole)))
     }
 
     /// TEAM BATTLE's marks under the bars (PCSX2 t4eng27: a box a member, lit for each battle the side won): each side's
@@ -4722,9 +4781,8 @@ impl Front {
             Screen::Continue { count, over } => match over {
                 Some(n) => {
                     *n += 1;
-                    if *n >= GAME_OVER {
-                        (self.ladder, self.force) = (None, None);
-                        self.mode_select();
+                    if *n > GAME_OVER {
+                        self.game_over();
                     }
                 }
                 // (TEKKEN FORCE: the stage again from a score of 0, PCSX2 t4force1)
@@ -6763,7 +6821,6 @@ impl Front {
                 _ => vec![line("VS BATTLE".into(), 6, 2, 44.0), line((self.wins.iter().sum::<u32>() + 1).to_string(), 6, 3, 70.0)],
             },
             // (PCSX2: one big line in gold, GAME OVER in red and gold, over the stage with the loser down)
-            // shortcut: PRESS P1 START / PLEASE WAIT left out
             Screen::Continue { count, over: None } => vec![line(format!("CONTINUE? {}", (count / 110 + 1).min(9)), 18, 3, 190.0)],
             Screen::Continue { .. } => vec![line("GAME OVER".into(), 20, 3, 190.0)],
             // (0x1E07B8: printf 0x22C478 type 2, palette 0x16, centred, y 209)
@@ -6779,15 +6836,21 @@ mod tests {
 
     #[test]
     fn survival_carries_health_by_the_fights_length() {
-        // (PCSX2 t4eng24 surv: 60 of 184 after a 4 s fight -> 140)
-        assert_eq!(survival_carry(60, Mode::Survival.full_health(), 240), 140);
+        let points = |h: f64| (h * 65536.0) as i32;
+        let (full, team) = (Mode::Survival.full_exact(), Mode::Team.full_exact());
+        assert_eq!([full, team], [points(184.8), points(224.4)]);
+        assert_eq!([Mode::Survival, Mode::Team, Mode::Force, Mode::Vs].map(Mode::full_health), [185, 225, 264, 165]);
+        // (PCSX2 t4eng24 surv, whole points shown: 60 of 184 after a 4 s fight -> 140)
+        assert_eq!(survival_carry(exact(full, 60), full, 240) >> 16, 140);
         // (PCSX2 t4eng28: TEAM BATTLE's winner at 150 of 224 starts battle 2 at 164)
-        assert_eq!(team_carry(150, Mode::Team.full_health()), 164);
-        assert_eq!(team_carry(214, 224), 224);
-        assert_eq!(survival_carry(170, 184, 100), 184);
-        assert_eq!(survival_carry(60, 184, 2100), 60 + 184 * 27 / 256);
-        assert_eq!(survival_carry(60, 184, 1999), 60 + 184 * 27 / 256);
-        assert_eq!(survival_carry(60, 184, 1799), 60 + 184 * 36 / 256);
+        assert_eq!(team_carry(points(150.4), team) >> 16, 164);
+        assert_eq!(team_carry(points(214.4), team), team);
+        assert_eq!(survival_carry(points(170.8), full, 100), full);
+        for (frames, k) in [(2100, 27), (1999, 27), (1799, 36)] {
+            assert_eq!(survival_carry(points(60.0), full, frames), points(60.0) + (full >> 8) * k);
+        }
+        // (0.8 left is not a K.O., nothing left is)
+        assert_eq!([exact(full, 1), exact(full, 0)], [points(0.8), 0]);
     }
 
     #[test]
@@ -6989,7 +7052,7 @@ mod tests {
             // (Heihachi in his second costume, the black gi: 0x310240's mask 2, PCSX2 t4force3 +0x48 = 53)
             assert!(c.fighters[1] != 13 || c.buttons[1] == 3, "Heihachi's costume button {}", c.buttons[1]);
             if stage == 2 {
-                f.force_over(false, 0, (0, 0, 264, [0; 5]));
+                f.force_over(false, 900, (0, 0, 264, [0; 5]));
                 f.step([Pad { start: true, ..Pad::default() }; 2], true);
                 assert_eq!((f.take().map(|c| c.stage), f.force_carry().0), (Some(214), 0));
             }
@@ -7038,6 +7101,37 @@ mod tests {
         assert_eq!((page, f.progress.force.len()), (FORCE_PAGE, 1));
     }
 
+    /// (0x1E04B0: CONTINUE? run out, GAME OVER 181 frames, then the records: a placed TEKKEN FORCE score's name entry)
+    #[test]
+    fn game_over_leads_to_the_records() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let none = [Pad::default(); 2];
+        let over = |f: &mut Front| {
+            f.boot = BOOT;
+            let n = (0..5000).take_while(|_| {
+                f.step(none, true);
+                matches!(f.screen, Screen::Continue { .. })
+            });
+            assert_eq!(n.count() as u32, CONTINUE + GAME_OVER);
+        };
+        for (mode, name) in [(Mode::Arcade, "ARCADE"), (Mode::TimeAttack, "TIME ATTACK")] {
+            let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+            f.ladder = Some(f.new_ladder(mode, 8));
+            f.after_match(mode, Some(1), [8, 0]);
+            over(&mut f);
+            assert!(matches!(f.screen, Screen::Records { place: None, entry: None, page: 0, .. }));
+            assert_eq!(ITEMS[f.after_run.0].0, name);
+        }
+        for (score, placed) in [(FORCE_FRESH, false), (FORCE_FRESH + 1, true)] {
+            let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+            f.force = Some(ForceRun { player: 8, fighter: 14, button: 1, stage: 1, totals: vec![0], score: 0, boss: 11, costumes: Default::default(), players: 1, seats: [0, 1, 2, 3], cast: vec![] });
+            f.force_over(false, score, (0, 0, 264, [0; 5]));
+            over(&mut f);
+            let Screen::Records { page, place, entry, .. } = &f.screen else { panic!("the records") };
+            assert_eq!((*page == FORCE_PAGE, place.is_some(), entry.is_some(), f.progress.force.len() == 1), (placed, placed, placed, placed));
+        }
+    }
+
     #[test]
     fn team_battle_brings_the_losers_next_member_and_ends_in_results() {
         // (PCSX2 t4eng27: Kazuya and Paul against two; Kazuya wins battle 1, loses battle 2, Paul loses battle 3: RESULTS
@@ -7046,14 +7140,14 @@ mod tests {
         let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
         let l = f.new_team(vec![8, 18], None);
         f.ladder = Some(l);
-        assert_eq!(Mode::Team.full_health(), 224);
+        assert_eq!(Mode::Team.full_health(), 225);
         assert_eq!(Mode::Force.full_health(), 264);
-        f.add_time(&[600], Some(0), [150, 0], 224);
-        assert_eq!(f.carry(), [Some(164), None]);
+        f.add_time(&[600], Some(0), [151, 0]);
+        assert_eq!(f.carry(), [Some(165), None]);
         f.after_match(Mode::Team, Some(0), [8, 0]);
         assert_eq!(f.team_marks(), Some(([1, 0], 2)));
-        f.add_time(&[600], Some(1), [0, 100], 224);
-        assert_eq!(f.carry(), [None, Some(100 + 224 * 32 / 256)]);
+        f.add_time(&[600], Some(1), [0, 101]);
+        assert_eq!(f.carry(), [None, Some(129)]);
         f.after_match(Mode::Team, Some(1), [8, 0]);
         assert_eq!(f.ladder.as_ref().map(|l| l.player), Some(18));
         f.after_match(Mode::Team, Some(1), [18, 0]);
@@ -7642,11 +7736,11 @@ mod tests {
         let mut l = f.new_ladder(Mode::TimeAttack, 8);
         l.fights.truncate(2);
         f.ladder = Some(l);
-        f.add_time(&[96, 1], Some(0), [100, 0], 224);
+        f.add_time(&[96, 1], Some(0), [100, 0]);
         f.after_match(Mode::TimeAttack, Some(0), [8, 0]);
-        f.add_time(&[30, 30], Some(1), [0, 100], 224);
+        f.add_time(&[30, 30], Some(1), [0, 101]);
         assert_eq!(f.time_attack().map(|t| t.1), Some(157));
-        f.add_time(&[7, 1], Some(0), [100, 0], 224);
+        f.add_time(&[7, 1], Some(0), [100, 0]);
         assert_eq!(f.time_attack().map(|t| t.1), Some(165));
         f.after_match(Mode::TimeAttack, Some(0), [8, 0]);
         let Screen::TimeResults { rows, total, place, .. } = &f.screen else { panic!("RESULTS") };
