@@ -1334,6 +1334,32 @@ struct Side {
     since: u32,
     /// Freeze the roster as well as the outfit, including on the random cell.
     pick: Option<LocalPick>,
+    look: SideLook,
+}
+
+/// What a side's portrait and name bar show (0x1E4A68): the roster now, the one before and the frame of 12 between them;
+/// and the frame of 60 of its tile's flash after a pick.
+#[derive(Clone, Copy, Default)]
+struct SideLook {
+    portrait: (Option<usize>, Option<usize>, u32),
+    bar: (Option<usize>, Option<usize>, u32),
+    flash: Option<u32>,
+}
+
+impl SideLook {
+    /// A frame on at the select's frame `f`: `roster` shown, on the `random` cell (its portraits change at once, no bar
+    /// till the pick) and `picked`.
+    fn step(&mut self, f: u32, roster: usize, random: bool, picked: bool) {
+        let turn = |s: &mut (Option<usize>, Option<usize>, u32), to: Option<usize>, at_once: bool| {
+            s.2 = (s.2 + 1).min(12);
+            if s.0 != to {
+                *s = if at_once { (to, None, 12) } else { (to, s.0, 0) };
+            }
+        };
+        turn(&mut self.portrait, (f >= 30).then_some(roster), random);
+        turn(&mut self.bar, (f >= 24 && (picked || !random)).then_some(roster), picked);
+        self.flash = picked.then(|| self.flash.map_or(0, |n| (n + 1).min(60)));
+    }
 }
 
 enum Screen {
@@ -4376,7 +4402,7 @@ impl Front {
                     }
                     if back[k] && t.picks.pop().is_some() {
                         held[k] = true;
-                        sides[k] = Side { cell: sides[k].cell, ..Side::default() };
+                        sides[k] = Side { cell: sides[k].cell, look: sides[k].look, ..Side::default() };
                         self.costume_notice = None;
                         se.push(9);
                     }
@@ -4489,7 +4515,14 @@ impl Front {
                         _ => {}
                     }
                 }
-                if mode.solo() && sides[..sides_on].iter().all(|s| s.phase == 2) && exit.is_none() {
+                let on = if by_p1 && sides[0].phase < 2 { 1 } else { sides_on };
+                for s in &mut sides[..on] {
+                    let roster = s.pick.map_or_else(|| roster_of(&self.fighters, self.open, s.cell, *frame), |p| p.roster);
+                    s.look.step(*frame, roster, s.cell == RANDOM_CELL, s.pick.is_some());
+                }
+                // (the PS2 leaves once the fighters are read from the disc, 0x202E10: the 3D select's flash is over by then)
+                let flash = if *mode == Mode::Team || self.progress.options.quick { 0 } else { 60 };
+                if mode.solo() && sides[..sides_on].iter().all(|s| s.phase == 2 && s.since >= flash) && exit.is_none() {
                     *exit = Some(0);
                 }
                 // both done: the VS session's last loser (else P1; 0x197BF8) picks the stage (left / right) and its area (up
@@ -6580,8 +6613,7 @@ impl Front {
     /// 246's IPU sky, the floor band, the sides' portraits on their turned planes (file 247), the grid's tiles on its tilted
     /// plane (file 241), the cursor's ring, the name bars (3D boxes of file 239's 10 / 11, the plates of file 240), CHOOSE
     /// YOUR FIGHTER and the timer, all through the projection 0x1D5EE0.
-    /// shortcut: the portraits' and bars' crossfades and turns, the confirm flash and the stage panel (PRACTICE) are left
-    /// out; upgrade from select.js
+    /// A new portrait fades over the last one and a new bar turns in as the last turns out, 12 frames ([`SideLook`]).
     #[allow(clippy::too_many_arguments)]
     fn draw_select3d(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, mode: Mode, sides: &[Side; 2], f: u32, exit: Option<u32>) {
         let root = &self.a.root;
@@ -6594,20 +6626,24 @@ impl Front {
         let draw = |file: String, q: [[f32; 2]; 4], uv: Option<[f32; 4]>, rgb: [f32; 3], alpha: f32, add: bool| {
             let Some((tex, [w, h])) = art.pic_linear(&root.join(&file).to_string_lossy()) else { return };
             let uv = uv.map_or([0.0, 0.0, 1.0, 1.0], |t| [t[0] / w as f32, t[1] / h as f32, t[2] / w as f32, t[3] / h as f32]);
-            let c = |k: f32| (k / 128.0 * 255.0).clamp(0.0, 255.0) as u8;
-            let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
-            let color = if add {
-                let k = alpha.clamp(0.0, 1.0);
-                art::additive(Color32::from_rgb((c(rgb[0]) as f32 * k) as u8, (c(rgb[1]) as f32 * k) as u8, (c(rgb[2]) as f32 * k) as u8))
-            } else {
-                Color32::from_rgba_unmultiplied(c(rgb[0]), c(rgb[1]), c(rgb[2]), a)
-            };
-            let mut m = Mesh::with_texture(tex.id());
-            for (p, t) in q.iter().zip([[uv[0], uv[1]], [uv[2], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]]) {
-                m.vertices.push(Vertex { pos: at(v, p[0], p[1]), uv: Pos2::new(t[0], t[1]), color });
+            // (over 128 the GS brightens, a vertex's colour cannot: the rest is added over it)
+            let more = rgb.map(|k| (k - 128.0).max(0.0));
+            for (rgb, add) in [(rgb, add), (more, true)].into_iter().take(if more == [0.0; 3] { 1 } else { 2 }) {
+                let c = |k: f32| (k / 128.0 * 255.0).clamp(0.0, 255.0) as u8;
+                let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+                let color = if add {
+                    let k = alpha.clamp(0.0, 1.0);
+                    art::additive(Color32::from_rgb((c(rgb[0]) as f32 * k) as u8, (c(rgb[1]) as f32 * k) as u8, (c(rgb[2]) as f32 * k) as u8))
+                } else {
+                    Color32::from_rgba_unmultiplied(c(rgb[0]), c(rgb[1]), c(rgb[2]), a)
+                };
+                let mut m = Mesh::with_texture(tex.id());
+                for (p, t) in q.iter().zip([[uv[0], uv[1]], [uv[2], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]]) {
+                    m.vertices.push(Vertex { pos: at(v, p[0], p[1]), uv: Pos2::new(t[0], t[1]), color });
+                }
+                m.indices.extend([0, 1, 2, 1, 3, 2]);
+                painter.add(m);
             }
-            m.indices.extend([0, 1, 2, 1, 3, 2]);
-            painter.add(m);
         };
         let rect = |x0: f32, y0: f32, x1: f32, y1: f32| [[x0, y0], [x1, y0], [x0, y1], [x1, y1]];
         let grey = [128.0; 3];
@@ -6631,7 +6667,6 @@ impl Front {
         g.indices.extend([0, 1, 2, 1, 3, 2]);
         painter.add(g);
         draw("t4/front/f239_05.png".into(), rect(left, 294.0 + drop, right, 448.0 + drop), None, grey, 1.0, false);
-        let shown = |sd: &Side| sd.pick.map_or_else(|| roster_of(&self.fighters, self.open, sd.cell, f), |p| p.roster);
         // (PRACTICE / TRAINING: the CPU's side once P1's own is set)
         let n_sides = if mode.solo() || matches!(mode, Mode::Practice | Mode::Training) && sides[0].phase < 2 { 1 } else { 2 };
         // the portraits (244 x 306 at z 750, turned): sliding in over the first 30 frames, out on the exit; ARCADE's
@@ -6648,26 +6683,30 @@ impl Front {
             }
             let m = obj_zyx([0.0, if k == 1 { -3.534_282_7 } else { -BAR_YAW }, 0.0], [x, -43.0, z]);
             let q = quad3(244.0, 306.0).map(|p| project(xf(&m, p)));
-            // (EXTRA FIGHTERS: its own portrait, plain)
-            if let Some(e) = shown(sd).checked_sub(EXTRA_ROSTER).and_then(|i| self.extras.get(i)) {
-                if f >= 30 && k < n_sides {
-                    draw(e.portrait.clone(), q, None, grey, 1.0, false);
+            let (now, was, n) = sd.look.portrait;
+            let new = ease(n as f32, 12.0);
+            for (r, a) in [(was, 1.0 - new), (now, if was.is_some() || n < 12 { new } else { 1.0 })] {
+                let Some(r) = r.filter(|_| k < n_sides && a > 0.0) else { continue };
+                // (EXTRA FIGHTERS: its own portrait, plain)
+                if let Some(e) = r.checked_sub(EXTRA_ROSTER).and_then(|i| self.extras.get(i)) {
+                    draw(e.portrait.clone(), q, None, grey, a, false);
+                    continue;
                 }
+                let img = ROSTER_IMG.get(r).copied().unwrap_or(0);
+                // (P2's own pictures of three, drawn mirrored)
+                let (img, flip) = match (k, img) {
+                    (1, 14) => (24, true),
+                    (1, 18) => (25, true),
+                    (1, 12) => (26, true),
+                    _ => (img, false),
+                };
+                let uv = if flip { [244.0, 0.5, 0.5, 306.0] } else { [0.5, 0.5, 244.0, 306.0] };
+                draw(format!("t4/front/portraits_{img:02}.png"), q, Some(uv), grey, a, false);
+            }
+            if now.is_some_and(|r| r >= EXTRA_ROSTER) {
                 continue;
             }
-            let img = ROSTER_IMG.get(shown(sd)).copied().unwrap_or(0);
-            // (P2's own pictures of three, drawn mirrored)
-            let (img, flip) = match (k, img) {
-                (1, 14) => (24, true),
-                (1, 18) => (25, true),
-                (1, 12) => (26, true),
-                _ => (img, false),
-            };
-            if f >= 30 && k < n_sides {
-                let uv = if flip { [244.0, 0.5, 0.5, 306.0] } else { [0.5, 0.5, 244.0, 306.0] };
-                draw(format!("t4/front/portraits_{img:02}.png"), q, Some(uv), grey, 1.0, false);
-            }
-            let tint = SELECT_TINT.get(img).filter(|_| f >= 30 && k < n_sides).copied().unwrap_or([128.0; 3]);
+            let tint = now.filter(|_| k < n_sides).and_then(|r| SELECT_TINT.get(*ROSTER_IMG.get(r)?)).copied().unwrap_or([128.0; 3]);
             draw("t4/front/portraits_27.png".into(), q, Some([0.5, 0.5, 244.0, 306.0]), tint, ease(fe + 1.0, 30.0), true);
         }
         // the grid's tiles (the frame 112:26 additive, the picture), scaled in from twice their size from frame 20
@@ -6679,10 +6718,12 @@ impl Front {
             for c in 0..20 {
                 draw("t4/front/f241_26.png".into(), tile(c, 54.0 * scale, 56.0 * scale), Some([0.5, 0.5, 54.0, 56.0]), grey, alpha, true);
                 let lit = sides.iter().take(n_sides).any(|sd| sd.cell == page + c && sd.phase == 0);
-                let col = if lit { 168.0 } else { 128.0 };
+                let flash = (sides.iter().take(n_sides).filter(|sd| sd.cell == page + c)).filter_map(|sd| sd.look.flash.filter(|&n| n < 60)).min();
+                let col = flash.map_or(if lit { 168.0 } else { 128.0 }, |n| 192.0 + 64.0 * (3.0 * n as f32).to_radians().cos());
+                let face = |file: String, uv: Option<[f32; 4]>| draw(file, tile(c, 48.0 * scale, 50.0 * scale), uv, [col; 3], alpha, false);
                 if page > 0 {
                     if let Some(e) = self.extras.get(c) {
-                        draw(e.face.clone(), tile(c, 48.0 * scale, 50.0 * scale), None, [col; 3], alpha, false);
+                        face(e.face.clone(), None);
                     }
                     continue;
                 }
@@ -6691,7 +6732,7 @@ impl Front {
                     Some(r) if self.open & 1 << r == 0 => 24,
                     Some(r) => ROSTER_IMG.get(r).copied().unwrap_or(24),
                 };
-                draw(format!("t4/front/f241_{img:02}.png"), tile(c, 48.0 * scale, 50.0 * scale), Some([0.5, 0.5, 48.0, 50.0]), [col; 3], alpha, false);
+                face(format!("t4/front/f241_{img:02}.png"), Some([0.5, 0.5, 48.0, 50.0]));
             }
         }
         // the cursors' rings (72 breathing by 4, turning 5.625 degrees a frame) and their 1P / CPU marks
@@ -6708,19 +6749,22 @@ impl Front {
         }
         // the name bars: 3D boxes turned 22.5 degrees, their gloss and shadow, then the name plates (file 240)
         if f >= 24 {
-            for (k, sd) in sides.iter().take(n_sides).enumerate() {
-                let r = shown(sd);
-                if sd.cell == RANDOM_CELL && sd.phase == 0 {
-                    continue;
-                }
+            let turn = 30.0f32.to_radians();
+            let bars = sides.iter().take(n_sides).enumerate().flat_map(|(k, sd)| {
+                let (now, was, n) = sd.look.bar;
+                let e = ease(n as f32, 12.0);
+                [(k, was.filter(|_| n < 12), BAR_YAW + turn * e, 1.0 - e), (k, now, BAR_YAW - turn * (1.0 - e), e)]
+            });
+            for (k, r, yaw, a) in bars {
+                let Some(r) = r else { continue };
                 // (EXTRA FIGHTERS: Xiaoyu's purple bar, its name in the glyph font where the plate goes)
                 // shortcut: no name plate picture of its own; upgrade when the converter writes one
                 let extra = r.checked_sub(EXTRA_ROSTER).and_then(|i| self.extras.get(i));
                 let Some(img) = extra.map_or_else(|| ROSTER_IMG.get(r).copied(), |_| ROSTER_IMG.get(19).copied()) else { continue };
                 let side = if k == 1 { -1.0 } else { 1.0 };
-                let m = mul4(&translate([228.0 * side, 0.0, 0.0]), &obj_xyz([0.049_087, BAR_YAW * side, 0.0], [-432.0 * side, 172.0, 800.0]));
+                let m = mul4(&translate([228.0 * side, 0.0, 0.0]), &obj_xyz([0.049_087, yaw * side, 0.0], [-432.0 * side, 172.0, 800.0]));
                 let tint = SELECT_TINT.get(img).copied().unwrap_or(grey);
-                let a = fade_out;
+                let a = a * fade_out;
                 for (n, fc) in FACES.iter().enumerate() {
                     let q = fc.map(|i| project(xf(&m, BOX[i])));
                     draw(format!("t4/front/f239_{}.png", if n == 0 || n == 5 { 10 } else { 11 }), q, Some([0.5, 0.5, 303.0, 38.0]), tint, a, false);
@@ -6999,6 +7043,30 @@ impl Front {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The select's looks: the first portrait fades in at frame 30, a move fades it over the last one and turns the bar for
+    /// 12 frames, the random cell's change at once with no bar, a pick sets the bar at once and flashes the tile 60 frames.
+    #[test]
+    fn the_selects_portraits_and_bars_change_over() {
+        let mut l = SideLook::default();
+        (0..30).for_each(|f| l.step(f, 14, false, false));
+        assert_eq!((l.portrait.0, l.bar), (None, (Some(14), None, 5)));
+        l.step(30, 14, false, false);
+        assert_eq!(l.portrait, (Some(14), None, 0));
+        (31..60).for_each(|f| l.step(f, 14, false, false));
+        l.step(60, 0, false, false);
+        assert_eq!((l.portrait, l.bar), ((Some(0), Some(14), 0), (Some(0), Some(14), 0)));
+        (61..80).for_each(|f| l.step(f, 0, false, false));
+        assert_eq!((l.portrait.2, l.bar.2, l.flash), (12, 12, None));
+        l.step(80, 7, true, false);
+        assert_eq!((l.portrait, l.bar), ((Some(7), None, 12), (None, Some(0), 0)));
+        l.step(81, 8, true, true);
+        assert_eq!((l.portrait, l.bar, l.flash), ((Some(8), None, 12), (Some(8), None, 12), Some(0)));
+        (82..200).for_each(|f| l.step(f, 8, true, true));
+        assert_eq!(l.flash, Some(60));
+        l.step(200, 8, false, false);
+        assert_eq!(l.flash, None);
+    }
 
     #[test]
     fn survival_carries_health_by_the_fights_length() {

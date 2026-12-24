@@ -411,7 +411,7 @@ fn new_app(t4: bool, args: &[String]) -> Result<Box<App>> {
         replay_tag_stage: None,
         replays: None,
         keys_after: None,
-        touch_pad: (false, false),
+        touch_pad: (false, false, false),
         video_dialog: None,
         history: Default::default(),
         saved: None,
@@ -711,17 +711,23 @@ impl App {
         false
     }
 
-    /// The on-screen pad's own buttons here: Tekken Tag's TAG, and TARGET with more than two on the stage.
+    /// The on-screen pad's own buttons here: Tekken Tag's TAG, and TARGET with more than two on the stage; L1 and R1 in
+    /// Tekken 4's TEKKEN FORCE (they turn to the next foe).
     fn touch_pad(&mut self) {
         let multi = self.tag.is_some() || self.fight.as_ref().is_some_and(|f| f.bout.game.fight.coop.is_some()) || self.force_fight();
-        let now = (self.roster.ttt.is_some(), multi);
+        let now = (self.roster.ttt.is_some(), multi, self.t4.as_ref().is_some_and(|r| r.fight.force.is_some()));
         if self.touch_pad == now {
             return;
         }
         self.touch_pad = now;
-        let button = |on: bool, place, label: &str, b: controls::PadButton| on.then(|| kumite_sdk::TouchButton { place, label: label.into(), buttons: 1 << b as u16 });
-        let tag = button(now.0, kumite_sdk::TouchPlace::TopRight, "TAG", controls::PadButton::R1);
-        kumite_sdk::touch_pad(tag.into_iter().chain(button(now.1, kumite_sdk::TouchPlace::BottomLeft, "TARGET", controls::PadButton::R3)).collect());
+        use controls::PadButton as B;
+        use kumite_sdk::TouchPlace::{BottomLeft, TopRight};
+        let button = |on: bool, place, label: &str, b: B| on.then(|| kumite_sdk::TouchButton { place, label: label.into(), buttons: 1 << b as u16 });
+        let shown = match now.2 {
+            true => [button(true, TopRight, "R1", B::R1), button(true, BottomLeft, "L1", B::L1)],
+            false => [button(now.0, TopRight, "TAG", B::R1), button(now.1, BottomLeft, "TARGET", B::R3)],
+        };
+        kumite_sdk::touch_pad(shown.into_iter().flatten().collect());
     }
 
     /// The pads' and scripted keys, then the game's steps. True: the player leaves the game.

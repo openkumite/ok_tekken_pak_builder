@@ -946,8 +946,8 @@ struct App {
     replays: Option<replay_view::Browser>,
     /// Keys are the game's again from then (a system dialog closed with one).
     keys_after: Option<Instant>,
-    /// Whether the on-screen pad has TAG, and TARGET.
-    touch_pad: (bool, bool),
+    /// Whether the on-screen pad has TAG, TARGET, and Tekken 4's TEKKEN FORCE's L1 and R1.
+    touch_pad: (bool, bool, bool),
     /// A replay to make a video of: its options being asked.
     video_dialog: Option<video::Dialog>,
     /// Rewind buffer: the fight after each step (`--debug`), newest last; and the quick-saved fight.
