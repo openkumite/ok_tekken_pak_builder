@@ -290,8 +290,15 @@ pub struct Force {
     /// The stage's fog off (gp-0x5714, event 14; 0 at the stage's start, 0x25EB40): 0x2534D0 takes 255 at its far end.
     pub fog_off: bool,
     /// Frames the name line stays off (FM+0x1DB4: event 22 sets it, 0 for ever (-1), 23 clears it; one off a frame,
-    /// 0x260DB0; 0x261A78 draws none while set). shortcut: 0x19F398 also reads it for 1P's pad (t4forcere's to port)
+    /// 0x260DB0; 0x261A78 draws none while set), the players' pads read as none (0x19F5F0) and the clock stands.
     pub hold: i32,
+    /// The players' pads were held last frame (gp-0x5360).
+    held: bool,
+    /// Frames the CPUs' pads are held (FM+0x1DB0, event 17: -1 for ever, 18 lets go; 0x19FA30).
+    cpu_hold: i32,
+    /// Stage 2's ATTACK hint (FM+0x1DD8): 1 from its first barrier's event 12, one more a frame with 1P near it, 0 once
+    /// it broke.
+    hint: u32,
     /// The boss's move last frame (its entrance camera starts with a move).
     boss_move: u32,
     /// The boss's +0x2E4: 0 at its placing (0x19A3E0 -> 0x199FA0), one more a frame (0x1B0900, a halfword).
@@ -502,6 +509,11 @@ impl Force {
         self.melee.target.get(self.lead()).copied().filter(|&t| t != 1 || self.boss)
     }
 
+    /// Whether the ATTACK hint shows now (0x2619A8: 180 counts, 16 off and 16 on).
+    pub fn attack_shown(&self) -> bool {
+        self.hint < 0xB5 && self.hint & 0x10 != 0
+    }
+
     /// The first player standing (1P while up): the camera's and the triggers' (1P's alone in the game).
     pub fn lead(&self) -> usize {
         if self.ending {
@@ -615,6 +627,9 @@ impl T4Fight {
             song: false,
             fog_off: false,
             hold: 0,
+            held: false,
+            cpu_hold: 0,
+            hint: 0,
             boss_move: 0,
             boss_age: 0,
             over: None,
@@ -909,6 +924,11 @@ impl T4Fight {
                 ok && holds(d, i64::from(counter), i64::from(cc))
             }
             4 => holds(a, i64::from(f.timer), i64::from(b)),
+            // the object +8 broken (its script run out)
+            5 => {
+                let b = &f.melee.fight.breaks;
+                b.object(cc as i16).is_some_and(|k| b.spent(k))
+            }
             6 => holds(b, i64::from(f.flags[usize::from(a) % 5]), i64::from(cc)),
             _ => false,
         }
@@ -986,6 +1006,36 @@ impl T4Fight {
             22 => f.hold = if e.at(4) == 0 { -1 } else { i32::from(e.at(4)) },
             23 => f.hold = 0,
             16 => f.flags[usize::from(e.at(4)) % 5] = e.at(6),
+            // the CPUs' pads held +4 frames (0 for ever: -1), or let go
+            17 => f.cpu_hold = if e.at(4) == 0 { -1 } else { i32::from(e.at(4)) },
+            18 => f.cpu_hold = 0,
+            // the soldier last put on the list taken away, unless fallen
+            13 => {
+                if let Some(k) = f.active.first().copied().filter(|&k| f.enemies[k].as_ref().is_some_and(|e| !e.dead)) {
+                    Self::free_record(f, k);
+                    // (0x25E0F8 puts it first of the free ones)
+                    f.free.rotate_right(1);
+                }
+            }
+            // object +4: broken at once, let free to break (the first of stage 2 with its ATTACK hint, FM+0x1DD8),
+            // locked, built again
+            11 | 12 | 20 | 24 => {
+                let b = &mut f.melee.fight.breaks;
+                if let Some(k) = b.object(e.at(4) as i16) {
+                    match e.kind {
+                        11 => b.burst(k),
+                        12 => b.lock(k, false),
+                        20 => b.lock(k, true),
+                        _ => b.rebuild(k),
+                    }
+                    if e.kind == 24 {
+                        self.door_walls(f);
+                    }
+                    if e.kind == 12 && f.stage.arena == 13 {
+                        f.hint = 1;
+                    }
+                }
+            }
             // (object +4 asked to open, or to close: at once, or +6 frames on (FM+0x1DE8's four))
             5 | 6 => {
                 let id = e.at(4) as i16;
@@ -1237,7 +1287,18 @@ impl T4Fight {
                 })
                 .collect();
             let lent = |i: usize, _j: usize| -> &MoveList { borrowed.get(i).and_then(Option::as_ref).unwrap_or(own[i]) };
-            let pads: Vec<Pad> = (0..n).map(|a| f.players.iter().position(|&p| p == a).and_then(|j| pads.get(j).copied()).unwrap_or_default()).collect();
+            // (held, the players' pads are none, their first frame a tap of left unless they stand: a run ends, 0x19F688)
+            let tap = f.hold != 0 && !f.held;
+            f.held = f.hold != 0;
+            let pads: Vec<Pad> = (0..n)
+                .map(|a| {
+                    let Some(j) = f.players.iter().position(|&p| p == a) else { return Pad::default() };
+                    if f.held {
+                        return Pad { left: tap && f.melee.actors[a].mv != lists[a].alias(1), ..Pad::default() };
+                    }
+                    pads.get(j).copied().unwrap_or_default()
+                })
+                .collect();
             // (what TEKKEN FORCE's CPU reads: the soldier nearest its foe (0x1B40B8: none when that one is down for good);
             // the players' foes (0x1B41F8) the step adds as the CPUs run)
             let records = 2..2 + RECORDS;
@@ -1297,6 +1358,10 @@ impl T4Fight {
                 let all = (0..f.rise.len()).all(|k| kneels(2 + k));
                 idle = (1..2 + f.rise.len()).filter(|&a| if a == 1 { all } else { kneels(a) }).collect();
             }
+            // (held: the CPUs by event 17, a CPU playing for a player as the players)
+            idle.extend((0..n).filter(|a| if f.players.contains(a) { f.held } else { f.cpu_hold != 0 }));
+            idle.sort_unstable();
+            idle.dedup();
             let cpus: Vec<_> = idle.iter().map(|&a| f.melee.cpu[a].take()).collect();
             f.melee.step(&own, &lent, &pads);
             idle.iter().zip(cpus).for_each(|(&a, c)| f.melee.cpu[a] = c);
@@ -1325,10 +1390,13 @@ impl T4Fight {
             }
             self.force_items(&mut f);
             self.force_doors(&mut f);
-            f.timer = f.hold_timer.unwrap_or(f.timer).saturating_sub(1);
-            if f.hold > 0 {
-                f.hold -= 1;
+            // (the clock stands while the players are held, 0x1BE204 [V PCSX2 s1_mid: 2635 at frame 1095 after 130 held])
+            if f.hold == 0 {
+                f.timer = f.hold_timer.unwrap_or(f.timer).saturating_sub(1);
             }
+            f.hold -= i32::from(f.hold > 0);
+            f.cpu_hold -= i32::from(f.cpu_hold > 0);
+            self.attack_hint(&mut f);
             (f.frames, f.since_kill) = (f.frames + 1, f.since_kill + 1);
             // (co-op: over once every player is down, each down until the stage's end; the ending's never)
             if f.ending {
@@ -1396,6 +1464,19 @@ impl T4Fight {
             self.sounds.append(&mut p.sounds);
         }
         self.force = Some(f);
+    }
+
+    /// The ATTACK hint's frame (0x261388): counted while 1P is within 3 m of stage 2's first barrier, till that broke.
+    fn attack_hint(&self, f: &mut Force) {
+        if f.hint == 0 {
+            return;
+        }
+        let p = f.melee.actors[0].hips;
+        f.hint += u32::from(flat2(p[0] - 53_700.0, p[2] - 10_000.0) < 3000.0 * 3000.0);
+        let b = &f.melee.fight.breaks;
+        if b.object(100).is_some_and(|k| b.spent(k)) {
+            f.hint = 0;
+        }
     }
 
     /// Record `k` freed (0x25D638): its body stays where it fell.
@@ -1588,16 +1669,15 @@ impl T4Fight {
     }
 
     /// The walls with the objects where they stand, an open one's quads without a normal (no wall test takes them).
-    /// shortcut: stage 2's objects, without motions, are its barriers that wall hits break once event 12 lets them
-    /// (event 11 at once, 20 not, 24 builds one again, condition 5 its end): they stand open; upgrade with the breakable
-    /// objects' pause (POS runtime +0x1D, +0x1E) in tekken_sim::breaks.
+    /// A barrier (an object without motions, stage 2's) stands till it breaks; one of a pack converted before the barriers'
+    /// scripts were stands open.
     fn door_walls(&mut self, f: &mut Force) {
         let mut walls = f.shut.to_vec();
         for (o, d) in f.stage.objects.iter().zip(&f.doors) {
             for &q in &o.quads {
                 if let Some(w) = walls.get_mut(q) {
                     w.0 = w.0.map(|c| d.at(o, c, 1.0));
-                    w.1 = if d.state == 2 || (o.open.is_none() && o.close.is_none()) { [0.0; 3] } else { d.at(o, w.1, 0.0) };
+                    w.1 = if d.state == 2 || (o.open.is_none() && o.close.is_none() && f.melee.fight.breaks.object(o.id).is_none()) { [0.0; 3] } else { d.at(o, w.1, 0.0) };
                 }
             }
         }
@@ -1813,16 +1893,19 @@ impl T4Fight {
         let forward = (aim - eye).normalize_or_zero();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward);
-        let mut half = 224.0f32 / 640.4927;
+        let (mut half, mut least) = (224.0f32 / 640.4927, 0.0f32);
         for &p in team {
             let delta = p - eye;
             let depth = delta.dot(forward).max(1.0);
             let width = (delta.dot(right).abs() + 420.0) * 0.75;
             let height = delta.dot(up).abs() + 1000.0;
             half = half.max(width.max(height) / depth);
+            least = least.max((delta.dot(right).abs() * 0.75).max(delta.dot(up).abs()) * 1.05 / depth);
         }
         let want = (2.0 * half.atan()).min(75.0f32.to_radians());
         let fov = f.group.map_or(want, |g| g.fov + (want - g.fov) * if want > g.fov { 0.25 } else { 0.035 });
+        // (a player thrown under the eye faster than it widens: in view at once)
+        let fov = fov.max((2.0 * least.atan()).min(100.0f32.to_radians()));
         GroupView { eye, aim, fov }
     }
 }
@@ -2395,6 +2478,83 @@ mod tests {
         // (each door heard as it starts to move: SE 0x110C)
         assert!(heard >= opened.len(), "{} doors opened, {heard} heard", opened.len());
         assert!((rise - 6000.0).abs() < 1.0, "door rose {rise}");
+    }
+
+    /// `OK_T4_PACK=... cargo test --release barriers_break_when_let`: stage 2's first barrier: the players and the clock
+    /// held 130 frames; locked, 1P's kicks leave it; let go by event 12 they break it, its walls off, its nodes hidden and
+    /// condition 5 true; event 24 stands it again.
+    #[test]
+    fn barriers_break_when_let() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_13.glb")).unwrap();
+        let mut f = T4Fight::load(&root, [0, 1], [1, 1], None, Arc::default()).unwrap();
+        f.set_walls(arena.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
+        f.set_breaks(tekken_sim::breaks::Breaks::from_pack(&arena.t4_breaks));
+        let (stage, kinds) = Force::load(&root, 13).unwrap();
+        f.force(stage, kinds);
+        let (at, clock) = (f.force.as_ref().unwrap().melee.actors[0].hips, f.force.as_ref().unwrap().timer);
+        for _ in 0..129 {
+            f.step_force(&[Pad { right: true, ..Pad::default() }]);
+        }
+        let g = f.force.as_mut().unwrap();
+        let now = g.melee.actors[0].hips;
+        assert!(flat2(now[0] - at[0], now[2] - at[2]) < 100.0 * 100.0, "1P walked while held: {at:?} {now:?}");
+        assert!(g.timer + 1 >= clock, "the clock ran while held: {clock} {}", g.timer);
+        // (alone, by the barrier, turned to it)
+        for k in 0..RECORDS {
+            T4Fight::free_record(g, k);
+        }
+        g.free = VecDeque::new();
+        let q = g.stage.objects.iter().find(|o| o.id == 100).unwrap().quads.clone();
+        let b = g.melee.fight.breaks.object(100).unwrap();
+        let (c, n) = q.iter().map(|&q| f.walls[q]).max_by(|a, b| a.1[0].hypot(a.1[2]).total_cmp(&b.1[0].hypot(b.1[2]))).unwrap();
+        let mid = [0, 2].map(|j| c.iter().map(|p| p[j]).sum::<f32>() / 4.0);
+        let kick = |f: &mut T4Fight, frames: usize| {
+            for k in 0..frames {
+                if k % 60 == 0 {
+                    let a = &mut f.force.as_mut().unwrap().melee.actors[0];
+                    a.shift([mid[0] + n[0] * 900.0 - a.hips[0], mid[1] + n[2] * 900.0 - a.hips[2]]);
+                    a.facing = ((-n[0]).atan2(-n[2]) * 65536.0 / std::f32::consts::TAU) as i32 as u16;
+                }
+                f.step_force(&[Pad { buttons: u8::from(k % 60 == 5) << 2, ..Pad::default() }]);
+                let g = f.force.as_ref().unwrap();
+                let a = &g.melee.actors[0];
+                if !g.melee.fight.breaks.fx.is_empty() {
+                    // (a kick's damage comes on its active frames only, 0x1B7AB0 / 0x1B9760)
+                    let act = f.lists[0].word(a.mv, 12).unwrap();
+                    assert!((act & 0xFF..=act >> 8 & 0xFF).contains(&a.frame), "given on frame {} of {act:#x}", a.frame);
+                }
+                if g.melee.fight.breaks.spent(b) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(!kick(&mut f, 1200), "a locked barrier broke");
+        let ev = |kind, id| Event {
+            kind,
+            w: {
+                let mut w = [0; 12];
+                w[0] = id;
+                w
+            },
+            ..Event::default()
+        };
+        let mut g = f.force.take().unwrap();
+        assert!(!f.condition(&mut g, &[5, 0, 0, 100, 0]));
+        f.event(&mut g, &ev(12, 100));
+        f.force = Some(g);
+        let standing = f.force.as_ref().unwrap().melee.fight.breaks.hidden().count();
+        assert!(kick(&mut f, 3000), "the barrier let go did not break");
+        let mut g = f.force.take().unwrap();
+        assert!(f.condition(&mut g, &[5, 0, 0, 100, 0]) && g.melee.fight.breaks.ended(b));
+        assert!(g.melee.fight.breaks.hidden().count() > standing);
+        f.event(&mut g, &ev(24, 100));
+        assert!(!g.melee.fight.breaks.ended(b) && g.melee.fight.breaks.hidden().count() == standing);
     }
 
     /// `OK_T4_PACK=… cargo test --release ending_scene`: the ending's scene on stage 4's arena (0x260970): 1P out and

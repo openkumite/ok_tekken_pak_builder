@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 #[serde(default)]
 pub struct Record {
     pub id: u32,
+    /// The id TEKKEN FORCE's events name its object by, and whether it starts locked (+0x1D: hits do not break it).
+    pub object: Option<i16>,
+    pub locked: bool,
     pub at: [f32; 3],
     pub z: [f32; 3],
     pub keys: Vec<Vec<[u32; 2]>>,
@@ -31,7 +34,12 @@ pub struct Breaks {
     budget: Vec<u32>,
     key: Vec<usize>,
     ended: Vec<bool>,
+    locked: Vec<bool>,
+    /// (+0x1E: the whole script this frame)
+    burst: Vec<bool>,
     shown: BTreeMap<u32, bool>,
+    /// The nodes hidden at the start.
+    start_hidden: Vec<u32>,
     /// The effects this frame's keys started: the record and the effect (under 100 a particles' kind, 0x23CAF8; else
     /// the debris model and its sound, 0x23FA80).
     pub fx: Vec<(usize, u32)>,
@@ -51,7 +59,42 @@ impl Breaks {
         let waits = records.iter().map(|r| r.keys.iter().map(|k| k.first().filter(|c| c[0] == 0).map_or(0, |c| c[1] as i32)).collect()).collect();
         let mut shown: BTreeMap<u32, bool> = records.iter().flat_map(|r| r.keys.iter().flatten()).filter(|c| matches!(c[0], 2 | 3)).map(|c| (c[1], true)).collect();
         shown.extend(hidden.iter().map(|&id| (id, false)));
-        Breaks { records, waits, budget: vec![0; n], key: vec![0; n], ended: vec![false; n], shown, fx: vec![] }
+        let locked = records.iter().map(|r| r.locked).collect();
+        Breaks { records, waits, budget: vec![0; n], key: vec![0; n], ended: vec![false; n], locked, burst: vec![false; n], shown, start_hidden: hidden.to_vec(), fx: vec![] }
+    }
+
+    /// The record of the object TEKKEN FORCE's events name `id` (0x206C58).
+    pub fn object(&self, id: i16) -> Option<usize> {
+        self.records.iter().position(|r| r.object == Some(id))
+    }
+
+    /// Record `k` locked (hits do not break it, event 20) or let free (event 12).
+    pub fn lock(&mut self, k: usize, on: bool) {
+        if let Some(l) = self.locked.get_mut(k) {
+            *l = on;
+        }
+    }
+
+    /// Record `k` breaks whole this frame, locked or not (event 11).
+    pub fn burst(&mut self, k: usize) {
+        if let Some(b) = self.burst.get_mut(k) {
+            *b = true;
+        }
+    }
+
+    /// Record `k`'s script has run out (condition 5: its next key +0x14 none).
+    pub fn spent(&self, k: usize) -> bool {
+        self.records.get(k).zip(self.key.get(k)).is_some_and(|(r, &at)| at >= r.keys.len())
+    }
+
+    /// Record `k`'s object stands again, its nodes as at the start, its script left where it is (event 24: +0x5C & 2,
+    /// 0x206DB0).
+    pub fn rebuild(&mut self, k: usize) {
+        let (Some(e), Some(r)) = (self.ended.get_mut(k), self.records.get(k)) else { return };
+        *e = false;
+        for c in r.keys.iter().flatten().filter(|c| matches!(c[0], 2 | 3)) {
+            self.shown.insert(c[1], !self.start_hidden.contains(&c[1]));
+        }
     }
 
     /// Whether node `id` shows (one no script names: always).
@@ -83,14 +126,22 @@ impl Breaks {
         self.fx.clear();
         for k in 0..self.records.len() {
             let (Some(budget), Some(r), Some(waits), Some(at)) = (self.budget.get_mut(k), self.records.get(k), self.waits.get_mut(k), self.key.get_mut(k)) else { continue };
-            let mut left = std::mem::take(budget) as i32;
+            let all = self.burst.get_mut(k).is_some_and(std::mem::take);
+            let given = std::mem::take(budget) as i32;
+            let mut left = if all {
+                0xFFFF
+            } else if self.locked.get(k) == Some(&true) {
+                0
+            } else {
+                given
+            };
             let mut started: Vec<u32> = vec![];
             while left > 0 {
                 let (Some(key), Some(wait)) = (r.keys.get(*at), waits.get_mut(*at)) else { break };
                 // (the key's first command a wait: its frames, else none)
                 let w = if key.first().is_some_and(|c| c[0] == 0) { *wait } else { 0 };
                 let rest = w - left;
-                left -= w;
+                left -= if all { 0 } else { w };
                 for c in key {
                     match c[0] {
                         0 => *wait = rest,
@@ -138,5 +189,33 @@ mod tests {
         b.step();
         assert_eq!((b.shown(204), b.shown(201), b.ended(0)), (false, false, true));
         assert_eq!(b.waits[0], [-20, -20, -40, -40]);
+    }
+    /// A Force stage 2 barrier (POS record 100, PCSX2 RAM): locked it takes nothing; let free, 100 frames break it, its
+    /// script then run out; built again it stands, its script still out. A stage 4 paper door broken at once whole.
+    #[test]
+    fn barrier_locks_breaks_and_stands_again() {
+        let keys = vec![vec![[0, 100], [1, 21]], vec![[0, 0], [1, 21], [1, 110], [3, 7], [4, 0]]];
+        let mut b = Breaks::new(vec![Record { id: 100, object: Some(100), locked: true, keys, ..Record::default() }], &[]);
+        assert_eq!((b.object(100), b.object(101)), (Some(0), None));
+        b.hit(0, 150);
+        b.step();
+        assert!(!b.ended(0) && !b.spent(0) && b.fx.is_empty());
+        b.lock(0, false);
+        b.step();
+        assert!(!b.ended(0), "the locked hit is not kept");
+        b.hit(0, 150);
+        b.step();
+        assert!(b.ended(0) && b.spent(0) && !b.shown(7));
+        b.rebuild(0);
+        assert!(!b.ended(0) && b.spent(0) && b.shown(7));
+        b.hit(0, 150);
+        b.step();
+        assert!(!b.ended(0));
+        let keys = vec![vec![[0, 20], [1, 21]], vec![[0, 0], [3, 7], [4, 0]]];
+        let mut b = Breaks::new(vec![Record { id: 1, object: Some(11), locked: true, keys, ..Record::default() }], &[]);
+        b.burst(0);
+        b.step();
+        assert!(b.ended(0) && b.spent(0) && !b.shown(7));
+        assert_eq!(b.waits[0], [20 - 0xFFFF, -0xFFFF]);
     }
 }
