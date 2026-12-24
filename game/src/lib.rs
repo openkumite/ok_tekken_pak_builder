@@ -199,6 +199,8 @@ pub struct Scene {
     pub flare: Option<Flare>,
     /// And its weather (stages.json `weather`: smoke, steam, wisps, beacons), a frame on each 60 Hz step.
     pub weather: Option<tekken::weather::Weather>,
+    /// And the wind on the fighters' swaying nodes (stages.json `wind`).
+    pub wind: Option<tekken::weather::Wind>,
     /// The eye as it was last drawn (m, in the arena's axes: what the stage's objects that face the camera turn to),
     /// and its projection of the arena's axes; where the arena was drawn (it follows the fighters).
     pub eye: glam::Vec3,
@@ -215,6 +217,7 @@ pub struct ArenaCopy {
     pub frame: u64,
     pub arena: glam::Vec3,
     pub weather: Option<tekken::weather::Weather>,
+    pub wind: Option<tekken::weather::Wind>,
     pub objects: Option<tekken::arena_motion::ArenaMotion>,
     pub walkers: Vec<tekken::crowd::Walker>,
     pub cloth: Vec<tekken::Cloth>,
@@ -735,7 +738,7 @@ pub(crate) struct Heard {
 
 impl Fight {
     /// Fighter `i`'s swaying nodes in `pose` (Tekken Tag's: [`crate::rules::Cloth`]), moved once a game frame.
-    fn sway(&self, i: usize, pose: &mut [glam::Mat4], place: glam::Mat4) {
+    fn sway(&self, i: usize, pose: &mut [glam::Mat4], place: glam::Mat4, scene: Option<&Scene>) {
         let game = self.cutscene.as_ref().map_or(&self.bout.game, |c| &c.scene.game);
         let mut cloth = self.cloth.borrow_mut();
         if cloth.len() <= i {
@@ -749,7 +752,8 @@ impl Fight {
         }
         if let (Some(c), Some(body)) = (cloth.get_mut(i), game.bodies.get(i)) {
             let walls = game.fight.walls.as_ref().map_or(&[][..], |w| &w.segments[..]);
-            c.apply(&body.character, frame, place, pose, walls);
+            let wind = scene.zip(game.fight.fighters.get(i)).map_or(glam::Vec3::ZERO, |(s, f)| s.wind_at(f.root()));
+            c.apply(&body.character, frame, place, pose, walls, wind);
         }
     }
 
@@ -1244,6 +1248,7 @@ impl Scene {
             people: vec![],
             flare: None,
             weather: None,
+            wind: None,
             eye: glam::Vec3::ZERO,
             view_proj: glam::Mat4::IDENTITY,
             arena: glam::Vec3::ZERO,
@@ -1272,6 +1277,11 @@ impl Scene {
         }
         s.sky.push(r.static_mesh(&v, &i, tile).blended(3));
         s
+    }
+
+    /// The wind on a fighter's swaying nodes at `root` (mm), in the game's own measure (its strength near 1).
+    fn wind_at(&self, root: glam::Vec3) -> glam::Vec3 {
+        self.wind.as_ref().map_or(glam::Vec3::ZERO, |w| w.at(root / tekken::UNITS) * tekken::UNITS)
     }
 
     pub fn step_actors(&mut self, own: bool, fighters: &[glam::Vec3], landings: &[glam::Vec3]) -> Option<Vec<u16>> {
@@ -1989,7 +1999,15 @@ impl App {
         use replay_view::Match as M;
         let arena = self.scene.as_ref().map(|s| {
             let cloth = self.fight.as_ref().map(|f| f.cloth.borrow().clone()).or_else(|| self.tag.as_ref().map(|t| t.cloth.borrow().clone())).unwrap_or_default();
-            Box::new(ArenaCopy { frame: s.frame, arena: s.arena, weather: s.weather.clone(), objects: s.objects.clone(), walkers: s.people.iter().map(|p| p.walker.clone()).collect(), cloth })
+            Box::new(ArenaCopy {
+                frame: s.frame,
+                arena: s.arena,
+                weather: s.weather.clone(),
+                wind: s.wind.clone(),
+                objects: s.objects.clone(),
+                walkers: s.people.iter().map(|p| p.walker.clone()).collect(),
+                cloth,
+            })
         });
         let game = if let Some(t) = self.t4.as_ref() {
             M::T4(Box::new(t.fight.clone()))
@@ -2037,7 +2055,7 @@ impl App {
         }
         if let (Some(a), Some(s)) = (snap.arena, self.scene.as_mut()) {
             let a = *a;
-            (s.frame, s.arena, s.weather, s.objects) = (a.frame, a.arena, a.weather, a.objects);
+            (s.frame, s.arena, s.weather, s.wind, s.objects) = (a.frame, a.arena, a.weather, a.wind, a.objects);
             for (p, w) in s.people.iter_mut().zip(a.walkers) {
                 p.walker = w;
             }
@@ -2281,6 +2299,7 @@ impl SceneSource<'_> {
             scene.people = self.people(r, stage, None);
             scene.flare = self.flare(stage);
             scene.weather = self.stage_json(stage).and_then(|s| tekken::weather::Weather::new(&s["weather"]));
+            scene.wind = self.stage_json(stage).filter(|s| s["wind"].is_object()).map(|s| tekken::weather::Wind::new(&s["wind"]));
         }
         match arcade.unwrap_or_else(|| self.assets.stage(stage)) {
             Ok(st) => {
@@ -2796,18 +2815,21 @@ impl App {
     /// The fighters' swaying nodes and the arena's step (its clock, weather, objects and people), before the match's
     /// (`paused`: the arena held); the thunder it started. What a replay's seek runs too.
     fn step_arena(&mut self, paused: bool) -> Vec<u16> {
+        if let Some(w) = self.scene.as_mut().and_then(|s| s.wind.as_mut()).filter(|_| !paused) {
+            w.step();
+        }
         // (the swaying nodes move each frame, drawn or not: a frame not drawn would hold them)
         if let Some(fight) = self.fight.as_ref() {
             let game = fight.cutscene.as_ref().map_or(&fight.bout.game, |c| &c.scene.game);
             for i in 0..game.bodies.len() {
                 let (mut pose, place) = game.pose(i);
-                fight.sway(i, &mut pose, place);
+                fight.sway(i, &mut pose, place, self.scene.as_ref());
             }
         }
         if let Some(t) = self.tag.as_ref() {
             for i in 0..t.game.bodies.len() {
                 let (mut pose, place) = t.game.pose(i);
-                t.sway(i, &mut pose, place);
+                t.sway(i, &mut pose, place, self.scene.as_ref());
             }
         }
         // (the fighters and the last frame's landings, for the arena's leaves)
@@ -8156,7 +8178,7 @@ impl App {
                 };
                 for (i, model) in gpu_models.iter().enumerate() {
                     let (mut pose, mut place) = game.pose(i);
-                    fight.sway(i, &mut pose, place);
+                    fight.sway(i, &mut pose, place, Some(scene));
                     if !scene.ground.is_empty() {
                         place = game.plant_feet(i, &mut pose, place);
                     }
@@ -8304,7 +8326,7 @@ impl App {
                 let game = &t.game;
                 for (i, model) in scene.models.iter().enumerate().take(4) {
                     let (mut pose, mut place) = game.pose(i);
-                    t.sway(i, &mut pose, place);
+                    t.sway(i, &mut pose, place, Some(scene));
                     if !game.visible[i] {
                         place = glam::Mat4::from_scale(glam::Vec3::ZERO);
                     }
@@ -10549,7 +10571,7 @@ fn log_in_wall(app: &App, step: u64) {
         // (as drawn: the pose, its ease of clips, its swaying nodes, its feet)
         let (mut pose, place) = g.pose(i);
         fight.secondary.borrow_mut()[i].apply(&g.bodies[i].character, g.shown_clip(i), g.fight.frame, &mut pose);
-        fight.sway(i, &mut pose, place);
+        fight.sway(i, &mut pose, place, app.scene.as_ref());
         let place = if g.ground.is_empty() { place } else { g.plant_feet(i, &mut pose, place) };
         let root = g.fight.fighters[i].root() / tekken::UNITS;
         // (a node inside a person of the arena's crowd as drawn: within the ring its skin makes at the node's height)

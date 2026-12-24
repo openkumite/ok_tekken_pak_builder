@@ -2894,6 +2894,34 @@ fn a_tekken_2_tail_stays_on_the_hips_over_a_clip_change() {
     }
 }
 
+/// Tekken 3's hair, tails and skirts (`bone_21` on) do not jump where one clip gives way to another: baked into each clip
+/// apart, they start each from rest (0x80037CBC keeps them swinging across moves).
+#[test]
+fn tekken_3s_hair_does_not_jump_at_a_clip_change() {
+    let Some(a) = assets() else { return };
+    let mut worst = (0.0f32, 0.0f32);
+    for model in [MODEL_71, MODEL_79, 87, 95, 111, 127, 135, 143, 151] {
+        let Ok(g) = Game::load(&a, [model, MODEL_71]) else { continue };
+        let c = &g.bodies[0].character;
+        let hair: Vec<_> = c.nodes.iter().enumerate().filter(|(_, n)| n.name.starts_with("bone_")).filter_map(|(i, n)| Some((i, n.parent?))).collect();
+        // (a joint's way on its parent)
+        let way = |p: &[glam::Mat4], (n, of): (usize, usize)| (p[of].inverse() * p[n]).x_axis.truncate().normalize();
+        for clip in 1..c.clips.len().min(60) {
+            let mut end = c.pose(0, c.clips[0].frames.saturating_sub(1), true);
+            let mut blend = tekken::SecondaryBlend::default();
+            blend.apply(c, Some((0, false)), 1, &mut end);
+            let raw = c.pose(clip, 0, true);
+            let mut shown = raw.clone();
+            blend.apply(c, Some((clip, false)), 2, &mut shown);
+            for &h in &hair {
+                worst = (worst.0.max(way(&raw, h).angle_between(way(&end, h))), worst.1.max(way(&shown, h).angle_between(way(&end, h))));
+            }
+        }
+    }
+    eprintln!("the farthest turn in one frame: {:.2} rad, eased {:.2}", worst.0, worst.1);
+    assert!(worst.0 > 0.3 && worst.1 < 0.1, "{worst:?}");
+}
+
 /// Tekken 2's Roger (model 944): through the K.O. replay his tail swings with the replay's clips, not held where the
 /// fight left it (#437: the app's go-over between clips ran on the fight's frame, which stands from the K.O. on, so
 /// one started by the K.O. never ended). The go-over runs on the bout's frames, the clock the swaying nodes take.

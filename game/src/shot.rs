@@ -569,7 +569,7 @@ fn tell_match(app: &App, frames: u64, size: [u32; 2]) {
         if let Some(s) = app.scene.as_ref().filter(|s| !s.ground.is_empty()) {
             for i in 0..2 {
                 let (mut pose, place) = g.pose(i);
-                fight.sway(i, &mut pose, place);
+                fight.sway(i, &mut pose, place, Some(s));
                 let place = g.plant_feet(i, &mut pose, place);
                 let feet = pose.iter().map(|m| (place * *m).w_axis.y).fold(f32::MAX, f32::min);
                 let ground = ok_pak_assets::ground_at(s.ground.as_chunks::<3>().0, place.w_axis.x, place.w_axis.z, 0.6);
