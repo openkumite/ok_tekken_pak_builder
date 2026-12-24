@@ -80,7 +80,7 @@ pub struct Tables {
 pub struct Combo {
     live: bool,
     throw: bool,
-    hits: u32,
+    pub hits: u32,
     sum: u32,
     pub shown: (u32, u32),
     pub frames: u32,
@@ -752,6 +752,8 @@ pub struct Fighter {
     /// particles and their segments of this frame (0x1CE1E38 + 0x188 x player, up to 16).
     mist: Vec<Mist>,
     mist_segs: Vec<[i32; 6]>,
+    /// No command can take me out of my move now (+0x278): PRACTICE's Freeze Period.
+    pub frozen: bool,
     /// Inside my move's counter-hit window +0x1D..+0x1E (+0x261).
     counter: bool,
     /// The reaction the hit chose (0x1A5F68 -> 0x1A2368: move, class +0x324) for each side +0x88, taken by my move step
@@ -3440,13 +3442,16 @@ impl Fighter {
             // (0x1A65F4: +0x178 = 1)
             (self.pend, self.pend_end, self.by_end) = (Some((l.dest(r), class, self.frame)), None, 1);
         }
+        self.frozen = false;
         if self.pend.is_none() {
             // (0x1A1E08: every entry's window passed, gp-0x5398 from 0x1A0658, breaks the chain)
             let f = self.frame;
             if l.cancels(self.mv).iter().take_while(|e| e[0] != 0x8000).all(|e| e[4] >> 8 & 0xFF < f) {
                 self.say(l, 0);
             }
+            self.frozen = true;
             self.pend = self.walk(l, self.mv, self.frame);
+            self.frozen |= self.by_end == 3;
             // (0x1A1E08: gp-0x5398, no entry of the walk's with its window's end +0x11 still to come) a history break
             let (lm, m) = resolve(l, self.mv);
             if !lm.cancels(m).iter().any(|e| e[0] != 0x8000 && (e[4] >> 8 & 0xFF) >= self.frame) {
@@ -3777,7 +3782,12 @@ impl Fighter {
             if walls && !r.iter().any(|&(c, _)| c == 0x76) {
                 continue;
             }
-            if !(win & 0xFF..=(win >> 8) & 0xFF).contains(&f) || win >> 24 == 0 && !self.input(l, cmd) {
+            if !(win & 0xFF..=(win >> 8) & 0xFF).contains(&f) {
+                continue;
+            }
+            // (0x1A0718)
+            self.frozen &= cmd == 0 && !r.iter().any(|&(c, _)| (0x5A..=0x5C).contains(&c));
+            if win >> 24 == 0 && !self.input(l, cmd) {
                 continue;
             }
             // (testing the break presses 0x5A-0x5C keeps them: +0x179)
@@ -4194,8 +4204,11 @@ pub struct Fight {
     count: u32,
     /// P2 is practice's dummy, its pad its own (0x19F704 -> 0x19E960): it gets up when down.
     pub dummy: bool,
-    /// The dummy's pad is its guard (STAND GUARD 0x19EBC4, GUARD ALL 0x19ECD0): held only over P1's attack.
-    pub dummy_guards: bool,
+    /// What the dummy does (PRACTICE's TRAINING DUMMY, 0x2AFF48): 1 STAND GUARD (0x19EBC4) and 4 GUARD ALL (0x19ECD0) hold
+    /// the pad given over P1's attack alone; 2 crouches; 6, 7 the quick rolls, 8 quick recovery, 9 the backward roll.
+    pub dummy_does: u8,
+    /// PRACTICE's COUNTER ATTACK (0x1AC4B8): a hit from the front, no combo running, counts as one in the attack's start-up.
+    pub counter_hits: bool,
     /// The fight camera ([`Camera`], from practice's restart 62 frames before the start) and whether its screen side
     /// mirrors P1's pad (practice's rows: P1's side's pads, right is forward); else the caller gives each side's pad and
     /// screen side ([`Fighter::right`]) by its own camera.
@@ -4297,7 +4310,8 @@ impl Fight {
             p: [a, b],
             count: 0,
             dummy: false,
-            dummy_guards: false,
+            dummy_does: 0,
+            counter_hits: false,
             cam,
             sides: false,
             cpu: None,
@@ -4457,8 +4471,10 @@ impl Fight {
     /// throw's first move (+0x14C 1 against -1) counts too; else the counts start over.
     /// shortcut: the chain's other ends (move +0x28 bit 20 with shortcuts 7 / 10, +0x15C, +0x178 = 3) and the dummy's
     /// +0x256 / +0x257 / +0x27A are left out; upgrade with their traces.
-    pub fn combo(&self, own: [&MoveList; 2], lent: [&MoveList; 2], c: &mut Combo) {
-        let [a, d] = &self.p;
+    /// Side `by`'s on the other (0x1ACBA0: P1's; 0x1AD268 counts the dummy's the same way, unshown).
+    pub fn combo(&self, by: usize, own: [&MoveList; 2], lent: [&MoveList; 2], c: &mut Combo) {
+        let on = 1 - by;
+        let (a, d) = (&self.p[by], &self.p[on]);
         let list = |k: usize| if self.p[k].borrowed { lent[k] } else { own[k] };
         let flags = |k: usize| {
             let (l, m) = resolve(list(k), self.p[k].mv);
@@ -4467,25 +4483,26 @@ impl Fight {
         if a.new_motion {
             c.throw = a.pair > 0;
         }
-        let ends = [1, 2, 4, 9].map(|k| own[1].alias(k));
-        if flags(0) & 0x10_0000 == 0 && !d.borrowed && ends.contains(&d.mv) {
+        // (0x1A03E8 by the list it plays: its opponent's while it reels by it)
+        let ends = [1, 2, 4, 9].map(|k| list(on).alias(k));
+        if flags(by) & 0x10_0000 == 0 && ends.contains(&d.mv) {
             c.live = false;
         }
         if a.hit {
             c.live = true;
         }
-        let dmg = self.taken[1][0].unsigned_abs();
+        let dmg = self.taken[on][0].unsigned_abs();
         let show = |c: &mut Combo| {
             c.shown = (c.hits.min(99), c.sum.min(999));
             c.frames = 180;
         };
         if c.live {
             if dmg != 0 {
-                if d.pair >= 0 || std::mem::take(&mut c.throw) || flags(1) & 0x100_0000 != 0 {
+                if d.pair >= 0 || std::mem::take(&mut c.throw) || flags(on) & 0x100_0000 != 0 {
                     c.hits += 1;
                 }
                 c.sum += dmg;
-                if c.hits >= 2 || (a.pair != 0 || d.pair != 0) && (flags(0) | flags(1)) & 0x200_0000 == 0 {
+                if c.hits >= 2 || (a.pair != 0 || d.pair != 0) && (flags(by) | flags(on)) & 0x200_0000 == 0 {
                     show(c);
                 } else {
                     c.frames = 0;
@@ -4500,6 +4517,21 @@ impl Fight {
         }
         (c.hits, c.sum) = (c.hits.min(99), c.sum.min(999));
         c.frames = c.frames.saturating_sub(1);
+    }
+
+    /// PRACTICE's refill (0x1ADD70): each side's health is full again once its opponent's combo on it (`on`, by side) is
+    /// over, but not in a throw's held reactions (0x1ADB68); in either it comes back only when it has run out.
+    pub fn refill(&mut self, own: [&MoveList; 2], lent: [&MoveList; 2], on: [Combo; 2]) {
+        let ids = [0, 1].map(|k| {
+            let (l, m) = resolve(if self.p[k].borrowed { lent[k] } else { own[k] }, self.p[k].mv);
+            l.word(m, 5).unwrap_or(0) & 0xFFFF
+        });
+        for k in 0..2 {
+            let held = matches!(ids[k], 0xCF5F | 0xCF60 | 0xCF95 | 0xCF96 | 0xCF6A | 0xCF6C | 0xCFA0 | 0xCFA2) || matches!(ids[1 - k], 0x1C34 | 0x1C37);
+            if on[k].hits == 0 && !held || self.p[k].health <= 0 {
+                self.p[k].health = HEALTH;
+            }
+        }
     }
 
     /// The frames run since the fight started.
@@ -4667,7 +4699,7 @@ impl Fight {
         for i in [0, 1] {
             let [a, b] = &mut self.p;
             let (s, o, ls, lo) = if i == 0 { (a, b, l[0], l[1]) } else { (b, a, l[1], l[0]) };
-            if let Some((d, guarded, raw)) = strike(s, o, 1 - i, ls, lo, self.guard_damage) {
+            if let Some((d, guarded, raw)) = strike(s, o, 1 - i, ls, lo, (self.guard_damage, self.counter_hits)) {
                 dealt[i] = Some((d, guarded));
                 self.taken[1 - i][0] += d as i32;
                 self.taken[1 - i][1] += raw as i32;
@@ -4716,20 +4748,12 @@ impl Fight {
     /// As [`Fight::walks`], with the lists lent ([`Fight::step_lent`]).
     fn walks_lent(&mut self, own: [&MoveList; 2], lent: [&MoveList; 2], mut pads: [u16; 2]) {
         let l = [0, 1].map(|i| if self.p[i].borrowed { lent[i] } else { own[i] });
-        // the practice dummy's pad: down (+0xC8 & 4) it holds up, which gets it up; by default (behaviour 4) only in a
-        // move it entered by its own end destination (+0x15C = move +0x10: it lies there)
         // STAND GUARD / GUARD ALL hold their guard from P1's first active frame - 1 (- 2 for moves +0x14 0x250B, 0x2565,
         // 0x61CC) to its last
-        // shortcut: GUARD ALL's frames 9 / 15 of a move without active frames (back off its side, forward past 2 m) are
-        // left out
         let (a, act) = (&self.p[0], l[0].word(self.p[0].mv, 12).unwrap_or(0));
         let early = u32::from(matches!(l[0].word(a.mv, 5).unwrap_or(0) & 0xFFFF, 0x250B | 0x2565 | 0x61CC));
-        if self.dummy && self.dummy_guards && !(act & 0xFF != 0 && a.frame + 1 + early >= act & 0xFF && a.frame <= act >> 8 & 0xFF) {
+        if self.dummy && matches!(self.dummy_does, 1 | 4) && !(act & 0xFF != 0 && a.frame + 1 + early >= act & 0xFF && a.frame <= act >> 8 & 0xFF) {
             pads[1] = 0;
-        }
-        let b = &self.p[1];
-        if self.dummy && b.state() & 4 != 0 && (b.guard != 0 || b.came == l[1].word(b.mv, 4).unwrap_or(0) & 0xFFFF) {
-            pads[1] = 0x1000;
         }
         // the practice camera's yaw (0x217C20 at 0x218134..0x2182CC): toward the line from the left fighter to the right
         // one, left where it is while that is within 25 degrees of it (x 1 + 2.6 (1 - d / 800) under 800 mm apart) and
@@ -4754,6 +4778,33 @@ impl Fight {
                 }
             }
             (self.p[0].right, self.p[1].right) = (right, !right);
+        }
+        // the practice dummy's own pad, as its fighter reads it whatever its side: down (+0xC8 & 4) it holds up, which gets
+        // it up; by default (behaviour 4) only in a move it entered by its own end destination (+0x15C = move +0x10: it lies
+        // there)
+        let b = &self.p[1];
+        let (up, does) = (self.dummy && b.state() & 4 != 0, if self.dummy { self.dummy_does } else { 0 });
+        // (CROUCH, 0x19E9BC: down while down there or in the stance, down-back in between; the rolls' own buttons new each
+        // frame, 0x19EFB0 and 0x19EF04; quick recovery's forward 0x19F05C, the backward roll's back 0x19F0CC)
+        let falls = b.counter || b.state() & 0x400 != 0;
+        let rolls = falls || l[1].word(b.mv, 10).unwrap_or(0) & 0x40_0000 != 0 && b.by_end != 3;
+        let (pressed, was) = match does {
+            2 if b.c8 & 8 != 0 || b.c8 & 0x101 == 0x101 => (Some(DOWN), None),
+            2 => (Some(DOWN | BACK), None),
+            6 if rolls => (Some(0x60), Some(0x20)),
+            7 if rolls => (Some(0x90), Some(0x10)),
+            8 if falls => (Some(FORWARD), None),
+            9 if falls => (Some(BACK), None),
+            _ => (None, None),
+        };
+        let lies = matches!(does, 1..=4 | 6..=9) || b.guard != 0 || b.came == l[1].word(b.mv, 4).unwrap_or(0) & 0xFFFF;
+        if let Some(pad) = pressed.filter(|_| does != 2 || !up) {
+            pads[1] = pad;
+            if let Some(was) = was {
+                self.p[1].prev = was;
+            }
+        } else if up && lies {
+            pads[1] = UP;
         }
         let order = if self.count & 1 == 1 { [0, 1] } else { [1, 0] };
         // (as each struck: in a trade the first walk's reaction has changed its own by the second's)
@@ -5863,7 +5914,7 @@ fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList;
 
 /// Attacker `s`'s hit test on `o` (0x1A6F80 -> 0x1A5C08), the hit record (0x1A4458), the damage (0x1A4A18) and the
 /// reaction (0x1A2368): the damage dealt, whether it was guarded and the undiluted damage (+0x24).
-fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveList, guard_damage: bool) -> Option<(u32, bool, u32)> {
+fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveList, (guard_damage, counter_hits): (bool, bool)) -> Option<(u32, bool, u32)> {
     let id = Some(oi as u8);
     // (up to three defenders a move)
     let open = !s.done.contains(&id);
@@ -5914,13 +5965,14 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     // 0x400 takes 80 % (+0x2E), 40 % after a class 0x2000 entry (+0x15A); the 1.5 of +0x2D is never set by
     // 0x1A48F8; guarded: the chip only with +0x2A; the strong side (+0x2C -> +0x25A: the defender in its attack's
     // start-up, or either one's +0x2C8) deals d x 12 / 10 plus 3 / 10 of the defender's own damage, that x 3 / 10
-    // by its frame over its first active one (or the frame past it) without a +0x2C8 (DIV1 at 0x1A4B64)
+    // by its frame over its first active one (or the frame past it) without a +0x2C8 (DIV1 at 0x1A4B64); PRACTICE's
+    // COUNTER ATTACK sets it too (0x1A49C8)
     let d = damage & 0x3FFF;
     let act = lo.word(o.mv, 12).unwrap_or(0) & 0xFF;
     let own = o.dmg;
     // (the attacker's read as one word with its +0x2CA)
     let power = s.nog > 0 || s.charged > 0;
-    let strong = !guarded && (own != 0 && o.frame < act || o.nog > 0 || power);
+    let strong = !guarded && (own != 0 && o.frame < act || o.nog > 0 || power || counter_hits && o.side == 0);
     let d = if strong {
         let fr = if act == 0 || act < o.frame { o.frame } else { act };
         let b = own * 3 / 10;

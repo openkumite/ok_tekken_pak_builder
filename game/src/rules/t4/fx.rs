@@ -132,8 +132,10 @@ struct Particle {
     depth: f32,
     age: u32,
     life: u32,
-    /// Below where it started it ends (the slots 0xE, 0xF, 0x14, 0x1C started above y 0: 0x23C5A0).
+    /// Below where it started it ends (the slots 0xE, 0xF, 0x14, 0x1C sent with a yaw over 0: 0x23C5CC).
     floor: bool,
+    /// Its picture mirrored, turned upside down (0x23BE50).
+    turned: [bool; 2],
     /// An attacker's own (types 0 / 1): its side, its slot and its record in the batch (+0x6C).
     attack: Option<(usize, usize, u32)>,
     /// Type 2's speed: its least, its range, the phase and its step (0x238170..0x2381C0); the direction's sines.
@@ -195,6 +197,8 @@ pub struct Effects {
     pub attacks: [Option<Attack>; 2],
     /// The arena's floor mist ([`Mist`]).
     pub mist: Option<Mist>,
+    /// The camera's right (0x1CCBE30's first column), by [`Effects::watch`].
+    right: Vec3,
 }
 
 /// A layer of an arena's floor mist (a record of 0x70 bytes, ok_tekken4_converter `effects::mist`).
@@ -459,7 +463,7 @@ impl Effects {
     /// 0x23CAF8(kind, at): the strike's direction `dir` (0: none) to a pitch and a yaw (the guard's kinds 5 / 6 back
     /// toward the attacker; a flat kind's (flags 0x40) yaw the record's +0x18, `turn`), then the kind's particles
     /// (0x23C3F0).
-    /// shortcut: flag 1's count by the picture, the picture's mirroring (flags 0x8000000 / 0x10000000) and blends 2 / 3 (taken off, multiplied) are left out.
+    /// (No kind of the game's 67 has its count by the picture (flag 1) or takes blend 3.)
     pub fn spawn(&mut self, kind: usize, at: Vec3, dir: [i32; 3], turn: f32) {
         let Some(mut row) = self.data.as_ref().and_then(|d| d.kinds.get(kind)).cloned() else { return };
         // (the row's rest is read with flag 2 only: 0x23C6A8; the pool's objects start cleared)
@@ -490,8 +494,12 @@ impl Effects {
         let (pitch, yaw) = if row.flags & 0x40 != 0 { (0.0, turn) } else { ((back * dy).atan2(dx.hypot(dz)), (back * dx).atan2(back * dz)) };
         let var = |e: &mut Self, v: f32| v * ((e.rand() - 0.5) * f32::from(row.size_var) * 0.02 + 1.0);
         let slot = row.slot;
-        let in_air = matches!(slot, 0xE | 0xF | 0x14 | 0x1C) && at.y > 0.0;
-        for _ in 0..row.count.max(0) {
+        // (0x23C510: the slots 0, 2, 4 mirrored when sent to the screen's right; 0xE, 0xF, 0x14, 0x1C each by its number
+        // against its place in the pool, 0xC0 bytes each, >> 8)
+        let to_right = matches!(slot, 0 | 2 | 4) && yaw.sin() * self.right.x + yaw.cos() * self.right.z > 0.0;
+        let spray = matches!(slot, 0xE | 0xF | 0x14 | 0x1C);
+        for n in 0..row.count.max(0) as usize {
+            let bits = n ^ (self.live.len() * 3 / 4);
             let size = var(self, f32::from(row.size));
             let size_to = var(self, f32::from(row.size_to));
             let depth = f32::from(row.depth) * if row.flags & 0x10 != 0 && frames == 1 { 2.0 } else { 1.0 };
@@ -504,7 +512,8 @@ impl Effects {
                 size,
                 depth: depth.max(1.0),
                 life: row.life.max(0) as u32,
-                floor: in_air,
+                floor: spray && yaw > 0.0,
+                turned: if spray { [bits & 1 != 0, bits & 2 != 0] } else { [to_right, false] },
                 ..Particle::default()
             };
             match row.kind {
@@ -523,6 +532,11 @@ impl Effects {
             p.age = 1;
             self.live.push(p);
         }
+    }
+
+    /// The camera the next effects are seen by (its eye and look-at).
+    pub fn watch(&mut self, eye: Vec3, at: Vec3) {
+        self.right = (at - eye).cross(Vec3::Y).normalize_or_zero();
     }
 
     /// The arena's script starting kind `kind` at `at` (mm) along `out` (0x20D9E8: 0x23CAF8 at the record's place along
@@ -918,11 +932,12 @@ impl Effects {
                 let nearer = 4.0 * f32::from(row.z) * w * w / 1.31203e7 / tekken::UNITS;
                 (half > 0.0).then(|| Sprite {
                     pos,
-                    size: 2.0 * half / tekken::UNITS,
+                    // (upside down: half a turn, mirrored back)
+                    size: 2.0 * half / tekken::UNITS * if p.turned[1] { -1.0 } else { 1.0 },
                     cell: slot.cell + frame,
                     color,
                     blend,
-                    mirror: false,
+                    mirror: p.turned[0] != p.turned[1],
                     nearer,
                     sheet,
                     flat: (row.flags & 0x40 != 0).then_some(p.yaw),
@@ -935,6 +950,31 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hit's burst sent to the screen's right is mirrored, to its left not; the sprays' pictures differ in a batch.
+    #[test]
+    fn a_burst_is_mirrored_by_its_side() {
+        let burst = Kind { kind: 4, blend: 1, flags: 2, scale: [50; 3], alpha: 255, depth: 400, size: 295, size_to: 295, count: 1, life: 20, ..Kind::default() };
+        let spray = Kind { slot: 1, count: 4, ..burst.clone() };
+        let slot = |cell| Slot { cell, frames: 1 };
+        let mut slots = vec![slot(0); 15];
+        slots[14] = slot(1);
+        let mut e = Effects::new(Some(Data { slots, kinds: vec![burst, Kind { slot: 14, ..spray }], ..Data::default() }));
+        let eye = Vec3::new(0.0, 1.0, 8.0);
+        e.watch(eye, Vec3::Y);
+        for (dir, mirrored) in [([10000, 0, 0], true), ([-10000, 0, 0], false)] {
+            e.live.clear();
+            e.spawn(0, Vec3::ZERO, dir, 0.0);
+            assert_eq!(e.sprites(eye, 0.5)[0].mirror, mirrored, "{dir:?}");
+        }
+        e.live.clear();
+        e.spawn(1, Vec3::ZERO, [10000, 0, 0], 0.0);
+        let looks: std::collections::BTreeSet<_> = e.live.iter().map(|p| p.turned).collect();
+        assert!(looks.len() > 1 && e.live.iter().all(|p| p.floor), "{looks:?}");
+        e.live.clear();
+        e.spawn(1, Vec3::Y, [-10000, 0, 0], 0.0);
+        assert!(!e.live[0].floor, "a yaw under 0");
+    }
 
     /// Mall's fountains (type 6): the spray rises, orange at the foot and bluish above, and is not drawn within 2.5 m of
     /// the camera.

@@ -341,6 +341,7 @@ pub struct Ground {
 #[derive(Clone, Copy, Debug)]
 pub struct Sprite {
     pub pos: Vec3,
+    /// Under 0: turned by half a turn.
     pub size: f32,
     pub cell: u32,
     pub color: [f32; 4],

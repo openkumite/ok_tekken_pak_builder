@@ -576,7 +576,7 @@ impl Melee {
                     let now = (self.fight.count % 0xFFFF) as u16;
                     let (sf, of) = self.two(s, o);
                     let was = sf.done;
-                    let hit = strike(sf, of, o, ls, lo, gd);
+                    let hit = strike(sf, of, o, ls, lo, (gd, false));
                     if sf.done != was {
                         of.blow = now;
                     }
@@ -605,7 +605,7 @@ impl Melee {
                 }
                 let (sf, of) = self.two(s, o);
                 let was = sf.done;
-                let hit = strike(sf, of, o, l[s], l[o], gd);
+                let hit = strike(sf, of, o, l[s], l[o], (gd, false));
                 if sf.done != was {
                     of.blow = sf.blow;
                     self.chained += 1;
