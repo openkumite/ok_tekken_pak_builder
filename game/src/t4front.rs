@@ -1193,8 +1193,8 @@ const ROSTER: [&str; 24] = [
 /// 0x310060), then RANDOM, where it starts: the names in turn till picked (PCSX2, VS: PARKING AREA, later MALL). The last
 /// two are to be earned ([`Progress::stages`]).
 const STAGES: [(usize, i32, f32); 12] =
-    [(0, 63, 0.0), (1, 65, 8.0), (2, 66, -16.0), (3, 67, 0.0), (4, 68, 8.0), (5, 69, 0.0), (6, 70, 0.0), (7, 71, 0.0), (8, 72, 0.0), (9, 73, 0.0), (STATUE, 74, -8.0), (FINAL_STAGE, 76, 0.0)];
-/// STATUE, opened by Steve's STORY BATTLE; HON-MARU ([`FINAL_STAGE`]) by TEKKEN FORCE's clear (0x1BE42C).
+    [(0, 63, 0.0), (1, 65, 8.0), (2, 66, -16.0), (3, 67, 0.0), (4, 68, 8.0), (5, 69, 0.0), (6, 70, 0.0), (7, 71, 0.0), (8, 72, 0.0), (9, 73, 0.0), (STATUE, 74, -8.0), (HON_MARU, 76, 0.0)];
+/// STATUE, opened by Steve's STORY BATTLE; [`HON_MARU`] by TEKKEN FORCE's clear (0x1BE42C).
 const STATUE: usize = 10;
 /// The first of [`STAGES`], open from the start.
 const OPEN_STAGES: usize = 10;
@@ -1203,10 +1203,10 @@ const RANDOM_STAGE: usize = STAGES.len();
 /// record below the count at random (0x1E5480 -> 0x20E888; 0x1A7760 reads record +0x34 + 0xD0 k), VS its picker's.
 const AREAS: [usize; 17] = [3, 3, 3, 1, 3, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1];
 /// ARCADE's ladder (PAL 0x310250, NTSC 0x30F2D0; 0x1E7240): for match m < 7 a stage not played yet from its list, the
-/// eighth against the boss (block 13, Heihachi) on stage 11.
-/// shortcut: stage 11 (Stage L) is not in the pack: its Hon-Maru (16) stands in; upgrade when the converter writes it.
+/// eighth against the boss (block 13, Heihachi) on [`FINAL_STAGE`].
 const LADDER: [&[usize]; 7] = [&[0, 2, 5], &[3, 4], &[3, 4, 8], &[0, 2, 5], &[1, 6], &[3, 8, 7], &[1, 6]];
-const FINAL_STAGE: usize = 16;
+const FINAL_STAGE: usize = 11;
+const HON_MARU: usize = 16;
 const BOSS: usize = 5;
 /// The continue's count (0x1E0220 / 0x1E8878): 990 down, the digit counter / 110 + 1; GAME OVER for 180 frames.
 const CONTINUE: u32 = 990;
@@ -2098,6 +2098,8 @@ pub struct Front {
     save_now: bool,
     /// The ARCADE run under way.
     ladder: Option<Ladder>,
+    /// The ladders' last arena: [`FINAL_STAGE`]; Hon-Maru over a pak made before it was in.
+    last_stage: usize,
     /// TEKKEN FORCE's run in play.
     pub force: Option<ForceRun>,
     /// TEAM BATTLE's select's team.
@@ -2366,6 +2368,7 @@ impl Front {
             disk: progress.cloned().unwrap_or_default(),
             save_now: false,
             ladder: None,
+            last_stage: if kumite_fs::exists(&root.join(format!("t4/stage_{FINAL_STAGE:02}.glb"))) { FINAL_STAGE } else { HON_MARU },
             force: None,
             team_pick: [None, None],
             costume_notice: None,
@@ -2456,7 +2459,7 @@ impl Front {
     }
 
     /// SOUND OPTIONS' BGM and SE VOLUME (0..1) and SPEAKER OUTPUT's MONO.
-    /// shortcut: the volumes are linear in the 0..10 steps; upgrade from the sound driver's table
+    /// (The driver's own steps are even: 0x31DC40 to 0x68, 0x31DC70 to 0x80.)
     pub fn volumes(&self) -> (f32, f32, bool) {
         let o = &self.progress.options;
         (o.bgm.min(10) as f32 / 10.0, o.se.min(10) as f32 / 10.0, o.mono)
@@ -3792,7 +3795,7 @@ impl Front {
             fights.push((opp, st));
         }
         let boss = if self.fighters.get(BOSS).copied().flatten().is_some() { BOSS } else { player };
-        fights.push((boss, FINAL_STAGE));
+        fights.push((boss, self.last_stage));
         if mode == Mode::Survival {
             fights = vec![self.survival_fight(&[])];
         }
@@ -3855,16 +3858,14 @@ impl Front {
                 }
             };
             let stage = match fixed("stages", f) {
-                Some(e) => num(&e[1]).unwrap_or(FINAL_STAGE),
-                None if last => FINAL_STAGE,
+                Some(e) => num(&e[1]).filter(|&s| s != FINAL_STAGE).unwrap_or(self.last_stage),
+                None if last => self.last_stage,
                 None => {
                     let list = LADDER.get(f % LADDER.len()).copied().unwrap_or(&[0]);
                     let open: Vec<usize> = list.iter().copied().filter(|st| !fights.iter().any(|x: &(usize, usize)| x.1 == *st)).collect();
                     open.get(self.rand(open.len())).copied().unwrap_or(list[0])
                 }
             };
-            // (Stage L, 11, is not in the pack: Hon-Maru stands in as for ARCADE)
-            let stage = if stage == 11 { FINAL_STAGE } else { stage };
             fights.push((opp.unwrap_or(player), stage));
         }
         let story = Story { scripts, pages: list("pages").iter().filter_map(num).collect(), movies: list("movies").iter().filter_map(num).collect(), step: 0 };
@@ -4905,7 +4906,7 @@ impl Front {
                         Some(r) => {
                             let (player, score) = (r.player, r.score);
                             let place = self.progress.force_record(player, score).then(|| self.force_place(player)).flatten();
-                            self.progress.stages |= 1 << FINAL_STAGE;
+                            self.progress.stages |= 1 << HON_MARU;
                             self.saved = Some(self.progress.clone());
                             self.screen = Screen::ForceAll { place, frame: 0 };
                         }

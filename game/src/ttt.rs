@@ -348,6 +348,8 @@ pub fn t4_arenas(root: &std::path::Path) -> Vec<(usize, String)> {
         .as_array()
         .into_iter()
         .flatten()
+        // (ARCADE's last is in no select)
+        .filter(|s| s["select"] != false)
         .filter_map(|s| {
             let id = T4_ARENA + s["id"].as_u64().filter(|&n| (n as usize) < T4_ARENAS)? as usize;
             kumite_fs::exists(&root.join(t4_file(id)?)).then(|| (id, s["name"].as_str().unwrap_or("TEKKEN 4").to_uppercase()))

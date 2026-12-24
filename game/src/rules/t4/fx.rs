@@ -459,8 +459,7 @@ impl Effects {
     /// 0x23CAF8(kind, at): the strike's direction `dir` (0: none) to a pitch and a yaw (the guard's kinds 5 / 6 back
     /// toward the attacker; a flat kind's (flags 0x40) yaw the record's +0x18, `turn`), then the kind's particles
     /// (0x23C3F0).
-    /// shortcut: type 6 (0x239690, Mall's kind 28), flag 1's count by the picture, the picture's mirroring (flags
-    /// 0x8000000 / 0x10000000) and blends 2 / 3 (taken off, multiplied) are left out.
+    /// shortcut: flag 1's count by the picture, the picture's mirroring (flags 0x8000000 / 0x10000000) and blends 2 / 3 (taken off, multiplied) are left out.
     pub fn spawn(&mut self, kind: usize, at: Vec3, dir: [i32; 3], turn: f32) {
         let Some(mut row) = self.data.as_ref().and_then(|d| d.kinds.get(kind)).cloned() else { return };
         // (the row's rest is read with flag 2 only: 0x23C6A8; the pool's objects start cleared)
@@ -482,7 +481,7 @@ impl Effects {
             };
         }
         let frames = self.data.as_ref().and_then(|d| d.slots.get(row.slot.max(0) as usize)).map_or(1, |s| s.frames.max(1));
-        if !matches!(row.kind, 2..=5 | 7) {
+        if !matches!(row.kind, 2..=7) {
             return;
         }
         log::debug!(target: "t4fx", "kind {kind} (type {}, slot {}) at {at} along {dir:?}", row.kind, row.slot);
@@ -518,7 +517,7 @@ impl Effects {
                     self.live.push(p);
                     continue;
                 }
-                // (type 7: type 4's first call, 0x238D28)
+                // (type 7: type 4's first call, 0x238D28; type 6's, Mall's fountains, is the same: 0x239690)
                 _ => self.general(&mut p, &row, pitch, frames, size_to),
             }
             p.age = 1;
@@ -880,11 +879,14 @@ impl Effects {
                         (row, d.slots.get(row.slot.max(0) as usize)?.clone(), 0)
                     }
                 };
-                // (type 7 at its start within 5 m of the camera (x / z): faded to none at 1.7 m, 0x239354)
+                // (type 7 at its start within 5 m of the camera (x / z): faded to none at 1.7 m, 0x239354; type 6 at 2.5 m,
+                // 0x239CBC)
                 let near = (p.at - eye * tekken::UNITS).with_y(0.0).length_squared();
                 let alpha = match row.kind {
                     7 if near < 2.89e6 => return None,
                     7 if near < 2.5e7 => p.alpha * (near.sqrt() - 1700.0) / 3300.0,
+                    6 if near < 6.25e6 => return None,
+                    6 if near < 2.5e7 => p.alpha * (near.sqrt() - 2500.0) / 2500.0,
                     _ => p.alpha,
                 };
                 let (s, c) = p.yaw.sin_cos();
@@ -895,7 +897,15 @@ impl Effects {
                 let half = if row.flags & 0x40 != 0 { p.size * p.k } else { (p.size * p.k * z_times_w(w) / (64.0 * p.depth)).min(4096.0 / 16.0 * w) / 224.0 * tan };
                 // (the GS: the picture x the colour, 128 = 1, on the frame's bytes; added x FIX = alpha, or blended
                 // by the picture's alpha x the alpha)
-                let [r, g, b, _] = row.rgba.map(|v| f32::from(v) / 128.0);
+                let mut rgb = [row.rgba[0], row.rgba[1], row.rgba[2]].map(f32::from);
+                if row.kind == 6 {
+                    // (0x239D44: lit orange at the foot, less far up the farther out, to bluish half a metre over that;
+                    // gp-0x5878, -0x5870)
+                    let k = ((p.off.y - (150.0 - p.off.x.hypot(p.off.z)) * 3.333_333_3) * 0.002).clamp(0.0, 1.0);
+                    let [low, high] = [[255.0, 170.0, 115.0], [220.0, 225.0, 255.0]];
+                    rgb = std::array::from_fn(|i| low[i] + (high[i] - low[i]) * k);
+                }
+                let [r, g, b] = rgb.map(|v| v / 128.0);
                 let color = [r, g, b, alpha / 128.0];
                 let blend = match row.blend {
                     1 => Blend::Add,
@@ -925,6 +935,23 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mall's fountains (type 6): the spray rises, orange at the foot and bluish above, and is not drawn within 2.5 m of
+    /// the camera.
+    #[test]
+    fn a_fountains_spray_is_coloured_by_its_height() {
+        let spray = Kind { kind: 6, blend: 1, flags: 42, scale: [200; 3], alpha: 255, depth: 200, size: 40, count: 1, life: 45, gravity: 70, size_to: 170, speed: 200, tilt: -50, ..Kind::default() };
+        let mut e = Effects::new(Some(Data { slots: vec![Slot { cell: 0, frames: 1 }], kinds: vec![spray], ..Data::default() }));
+        e.spawn(0, Vec3::ZERO, [0, 0, 10000], 0.0);
+        let look = |e: &Effects, z: f32| e.sprites(Vec3::new(0.0, 1.0, z), 0.5).first().map(|s| s.color);
+        assert_eq!(look(&e, 8.0).map(|c| [c[0], c[2]]), Some([255.0 / 128.0, 115.0 / 128.0]), "the foot");
+        (0..20).for_each(|_| e.step());
+        assert!((500.0..600.0).contains(&e.live[0].off.y), "up: {:?}", e.live[0].off);
+        e.live[0].off = Vec3::new(150.0, 500.0, 0.0);
+        assert_eq!(look(&e, 8.0).map(|c| [c[0], c[2]]), Some([220.0 / 128.0, 255.0 / 128.0]), "above");
+        assert!(look(&e, 2.0).is_none(), "at the camera");
+        assert!(look(&e, 3.0).unwrap()[3] < look(&e, 8.0).unwrap()[3], "near it");
+    }
 
     /// The hit's burst (kind 0: type 4, 20 frames over its 20) moves along the strike at 10 x 0.5 mm a frame and fades
     /// from 255 to 64; its sparks (kind 1: type 2) leave the point and shrink to none.
