@@ -333,6 +333,8 @@ pub struct T4Fight {
     pub aspect: f32,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
     pub solo: bool,
+    /// That player's side (0x2A9878 +0x29).
+    pub player: usize,
     /// VS and TEAM BATTLE (0x2A9878 +8): a draw that takes both to the match is a drawn match, else the match is one's.
     pub even: bool,
     /// The side that won the last VS match (0x35A460).
@@ -713,6 +715,7 @@ impl T4Fight {
             show_loser: false,
             aspect: 4.0 / 3.0,
             solo: false,
+            player: 0,
             even: true,
             last_winner: 0,
             draws: 0,
@@ -2064,7 +2067,7 @@ impl T4Fight {
                 let percent = health.map(|h| h * 100 / self.max_health.max(1));
                 let ko = |w: usize| match percent[w] {
                     100.. => 3,
-                    ..5 if w == 0 || !self.solo => 4,
+                    ..5 if w == self.player || !self.solo => 4,
                     _ => 0,
                 };
                 match (health[0] <= 0, health[1] <= 0) {
@@ -2130,7 +2133,7 @@ impl T4Fight {
                     // (0x1BD6xx: the match going on case 6, won 7 (0x1BD120), SURVIVAL's won fight too: PCSX2 t4eng31 sv1, shot 6,
                     // then the win pose's own camera)
                     let case = if won.is_some() { 7 } else { 6 };
-                    self.result_cam = tekken_sim::t4::ResultCamera::pick(case, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, self.solo.then_some(0), w);
+                    self.result_cam = tekken_sim::t4::ResultCamera::pick(case, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, self.solo.then_some(self.player), w);
                 }
                 // (the winner's roster row: its short name, name voice, the frames to the "wins" sound)
                 // (a TTT fighter's: its own name, no name voice)
@@ -2141,7 +2144,7 @@ impl T4Fight {
                     // LOSE by the player's side +0x29, SE 0xC6 / 0xC7, no name: PCSX2 story, t4eng11 and t4eng15's arc)
                     let res = self.ui["banners"]["result"].clone();
                     let line = match w {
-                        Some(0) if self.solo => Some(("YOU WIN", res["palette_win"].as_u64(), 0xC6)),
+                        Some(w) if self.solo && w == self.player => Some(("YOU WIN", res["palette_win"].as_u64(), 0xC6)),
                         Some(_) if self.solo => Some(("YOU LOSE", res["palette_lose"].as_u64(), 0xC7)),
                         None => Some(("DRAW", res["palette_draw"].as_u64(), 0xD2)),
                         Some(_) => None,
@@ -2198,7 +2201,7 @@ impl T4Fight {
         match self.wins[0].cmp(&self.wins[1]) {
             std::cmp::Ordering::Greater => 0,
             std::cmp::Ordering::Less => 1,
-            std::cmp::Ordering::Equal if self.solo => 1,
+            std::cmp::Ordering::Equal if self.solo => 1 - self.player,
             std::cmp::Ordering::Equal => self.last_winner,
         }
     }

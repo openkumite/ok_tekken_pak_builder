@@ -374,7 +374,7 @@ struct T4Run {
     start_held: bool,
     /// SELECT held on the pause menu's frame before.
     select_held: bool,
-    p2_start_held: bool,
+    join_held: bool,
     /// The frames each of its rounds was fought (TIME ATTACK's clock: 0x1E8FC8 sums each match's).
     rounds: Vec<u32>,
     /// The effects' atlas (`t4/effects/effects.png`), then each side's own effect's (`t4/effects/attack_<k>.png`), by
@@ -3193,7 +3193,7 @@ impl App {
         }
         // Tekken 4's front end (no fight): its pads from the scripts, else the players'
         if self.t4front.is_some() && self.t4.as_ref().is_none_or(|r| r.fight.show_loser) {
-            let p2_joined = self.t4front.as_ref().is_some_and(t4front::Front::brawl_p2);
+            let p2_joined = self.t4front.as_ref().is_some_and(|f| f.brawl_p2() || f.p2_plays());
             let pads = self.player_pads(p2_joined, true);
             self.tapped.clear();
             let human = p2_joined || self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
@@ -3220,6 +3220,7 @@ impl App {
                 f.controls = self.records.controls.clone();
                 f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
                 f.more = more;
+                f.p2_pad = held[1].is_some();
                 f.step([p1, p2], cpu);
                 f.take()
             });
@@ -3310,7 +3311,9 @@ impl App {
         }
         if self.t4.is_some() {
             let two = self.t4front.as_ref().is_some_and(|f| f.two_players());
-            let pads = self.player_pads(two, true);
+            // (the run's player: P2 once a challenger has taken ARCADE over)
+            let side = self.t4front.as_ref().map_or(0, |f| f.side);
+            let pads = self.player_pads(two || side == 1, true);
             self.tapped.clear();
             // (the scripts run on through the fights as through the front end: a pad a step)
             let sp1 = (!self.script.is_empty()).then(|| self.script.remove(0));
@@ -3388,19 +3391,26 @@ impl App {
             let mode = self.t4.as_ref().and_then(|r| r.choice.as_ref()).map_or(if self.t4_practice { t4front::Mode::Practice } else { t4front::Mode::Vs }, |c| c.mode);
             let practice = matches!(mode, t4front::Mode::Practice | t4front::Mode::Training);
             let held_select = self.select_held();
-            // (P2: its script, else a second pad's player, else the CPU; ARCADE, TIME ATTACK: P2 the CPU; a challenger's
-            // TEAM BATTLE: P2's pad)
+            // (P2: its script, else a second pad's player, else the CPU; ARCADE, TIME ATTACK: the other side the CPU; a
+            // challenger's match: P2's pad)
             let human = two || !mode.ladder() && self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
-            let cpu = if demo || self.t4_cpu.is_some() { [true; 2] } else { [false, sp2.is_none() && !practice && !human] };
+            let cpu = match () {
+                _ if demo || self.t4_cpu.is_some() => [true; 2],
+                _ if mode.ladder() && !two => [side == 1, side == 0],
+                _ => [false, sp2.is_none() && !practice && !human],
+            };
             let p1 = sp1.unwrap_or(pads[0]);
+            let p2_pad = sp2.unwrap_or(pads[1]);
+            // (the pads of the run's player and of the side that may join)
+            let (lead, joiner) = if side == 1 { (p2_pad, p1) } else { (p1, p2_pad) };
             // (0x1A92C0: any human's START; the menu is 1P's pad)
-            let start = p1.start || !practice && !cpu[1] && sp2.unwrap_or(pads[1]).start;
+            let start = lead.start || !practice && !cpu[0] && !cpu[1] && joiner.start;
             if self.t4.as_ref().is_some_and(|r| r.demo.is_some()) {
                 self.step_t4_demo(Pad { start, ..p1 }, held_select);
                 return;
             }
             if self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
-                let action = self.step_t4_pause([Pad { start, ..p1 }, pads[1]]);
+                let action = self.step_t4_pause([Pad { start, ..lead }, if side == 1 { p1 } else { pads[1] }]);
                 if let Some(run) = self.t4.as_mut() {
                     run.frame += 1;
                     run.start_held = start;
@@ -3434,15 +3444,15 @@ impl App {
             if start && open {
                 let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| {
                     // (an EXTRA FIGHTERS P1: its Tekken Tag Tournament command list, no T4 face or plate)
-                    if let Some(x) = &r.fight.extra[0] {
+                    if let Some(x) = &r.fight.extra[side] {
                         let body = x.game.fight.fighters[0].character.unwrap_or(0).max(0) as usize;
                         let moves = self.roster.ttt.as_ref().map(|d| d.commands(body)).unwrap_or_default();
                         (moves.into_iter().map(|(name, text)| (name, ttt_command(&text))).collect(), None)
                     } else {
-                        (t4_command_rows(&r.fight.lists[0], practice, false).0, r.fight.lists[0].roster)
+                        (t4_command_rows(&r.fight.lists[side], practice, false).0, r.fight.lists[side].roster)
                     }
                 });
-                self.open_t4_pause(rows, roster, mode, cpu[1]);
+                self.open_t4_pause(rows, roster, mode, cpu[1 - side]);
                 let kept = self.t4front.as_ref().map(|f| f.combos().to_vec()).unwrap_or_default();
                 if let (Some(run), Some(p)) = (self.t4.as_ref(), self.t4front.as_mut().and_then(|f| f.pause.as_mut()).filter(|_| practice)) {
                     let l = &run.fight.lists[1];
@@ -3462,13 +3472,16 @@ impl App {
                 }
                 return;
             }
-            // TEAM BATTLE against the CPU: P2's START (PRESS P2 START) brings A NEW CHALLENGER!! over the battle
-            let p2_start = sp2.unwrap_or(pads[1]).start;
+            // ARCADE and TEAM BATTLE against the CPU: the other side's START (PRESS P2 START) brings A NEW CHALLENGER!! over
+            // the battle
             if let (Some(run), Some(f)) = (self.t4.as_mut(), self.t4front.as_mut()) {
-                let pressed = p2_start && !run.p2_start_held;
-                run.p2_start_held = p2_start;
+                let pressed = joiner.start && !run.join_held;
+                run.join_held = joiner.start;
                 if pressed && run.fight.phase == tekken::t4::Phase::Fight && f.challenger() {
                     run.fight.show_loser = true;
+                    if let Some(a) = self.audio.as_mut() {
+                        f.sounds.iter().for_each(|s| a.sound(s));
+                    }
                     return;
                 }
             }
@@ -3513,7 +3526,7 @@ impl App {
                             10 => pads[1],
                             _ => Pad::default(),
                         }
-                    } else if human {
+                    } else if human || side == 1 {
                         pads[1]
                     } else {
                         Pad::default()
@@ -5740,7 +5753,12 @@ impl App {
             // (EXTRA FIGHTERS: a Tekken Tag Tournament fighter's side stands in on a T4 fighter's data, the other side's or the
             // pack's first)
             let ttt = ids.map(|id| id.checked_sub(tekken::t4::TTT));
-            let donor = |k: usize| if ttt[k].is_some() { ttt[1 - k].map_or(ids[1 - k], |_| 0) } else { ids[k] };
+            // (P1's never the other side's: the same fighter twice would change P2's costume)
+            let donor = |k: usize| match (ttt[k], ttt[1 - k]) {
+                (None, _) => ids[k],
+                (Some(_), None) if k == 1 => ids[0],
+                _ => usize::from(k == 0 && ids[1] == 0),
+            };
             let mut fight = tekken::t4::T4Fight::load(&self.assets.root, [donor(0), donor(1)], buttons, scene.floor.clone(), scene.ground.clone())?;
             fight.set_walls(scene.t4_quads.clone());
             for &(kind, at, out) in &scene.t4_emitters {
@@ -5772,7 +5790,10 @@ impl App {
             }
             // (one player against the CPU, 0x2A9878 +0x27 = 1: YOU WIN / YOU LOSE; a challenger's TEAM BATTLE names the winner)
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder()) && !self.t4front.as_ref().is_some_and(|f| f.two_players());
-            fight.last_winner = self.t4front.as_ref().map_or(0, |f| f.streak.0);
+            fight.player = self.t4front.as_ref().map_or(0, |f| f.side);
+            // (0x197BD8: a challenger's match, the run's player)
+            let two = self.t4front.as_ref().is_some_and(|f| f.two_players());
+            fight.last_winner = self.t4front.as_ref().map_or(0, |f| if two { f.side } else { f.streak.0 });
             fight.even = choice.as_ref().is_none_or(|c| !c.mode.ladder() || c.mode == t4front::Mode::Team);
             // (the mode's rounds and full health, the carried health: SURVIVAL's P1's, TEAM BATTLE's winner's)
             if let Some(c) = &choice {
@@ -5819,7 +5840,7 @@ impl App {
                 choice,
                 start_held: true,
                 select_held: true,
-                p2_start_held: true,
+                join_held: true,
                 rounds: Vec::new(),
                 effects,
                 practice_hud,
@@ -8968,13 +8989,15 @@ impl App {
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
                 // (a second pad plugged: PCSX2 t4eng28's TEAM BATTLE shows PRESS P2 START on its side)
                 let t4_p2_pad = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
-                // (a challenger's TEAM BATTLE: nothing on P2's side, PCSX2 t4eng28 k5)
+                // (the side the run's player is not on)
+                let t4_other = 1 - self.t4front.as_ref().map_or(0, |f| f.side);
+                // (a challenger's match: nothing on P2's side, PCSX2 t4eng28 k5)
                 let t4_challenging = self.t4front.as_ref().is_some_and(|f| f.challenging());
                 let t4_two = self.t4_online.is_some() || t4_challenging || self.t4front.as_ref().is_some_and(|f| f.two_players());
-                // TEAM BATTLE's and ARCADE's labels: the frame, whether P1 lost this battle, TEAM BATTLE's
+                // TEAM BATTLE's and ARCADE's labels: the frame, whether the run's player lost this battle, TEAM BATTLE's
                 let t4_team = self.t4.as_ref().and_then(|r| Some((r, r.choice.as_ref().map(|c| c.mode).filter(|m| matches!(m, t4front::Mode::Team | t4front::Mode::Arcade))?))).map(|(r, m)| {
                     use crate::rules::t4::Phase;
-                    let lost = matches!(r.fight.phase, Phase::Over(Some(1), ..) | Phase::Replay(Some(1), _) | Phase::Result(Some(1), _) | Phase::Won(1));
+                    let lost = matches!(r.fight.phase, Phase::Over(Some(w), ..) | Phase::Replay(Some(w), _) | Phase::Result(Some(w), _) | Phase::Won(w) if w == t4_other);
                     (r.frame as u32, lost, m == t4front::Mode::Team)
                 });
                 // SURVIVAL's wins (this fight's from its result on) and whether the round is between its K.O. and the next fight
@@ -9128,7 +9151,8 @@ impl App {
                             let clock = format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60);
                             let stage = [(format!("STAGE  {st}"), 22.0, [58, 255, 255]), (clock, 22.0 + 10.0 * adv, [110, 255, 210])].into_iter().filter(|_| *shown);
                             for (text, x, rgb) in stage.chain(label.map(|l| (l.to_string(), 405.0, [255, 255, 255]))) {
-                                let mid = x + text.chars().count() as f32 * adv / 2.0;
+                                // (0x1EB2A0: over the player's side, 340 a side)
+                                let mid = x + 340.0 * (1 - t4_other) as f32 + text.chars().count() as f32 * adv / 2.0;
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &text, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
                             }
                         }
@@ -9179,26 +9203,26 @@ impl App {
                         }
                         // (PCSX2 t4eng27: TEAM BATTLE over P1's bar; P2's side, ARCADE's too, the prompt in turn with the credits,
                         // PLEASE WAIT once P1's member is beaten)
-                        if let Some((t, lost, team)) = t4_team.filter(|_| *labels || t4_challenging) {
+                        if let Some((t, lost, team)) = t4_team.filter(|_| (*labels || t4_challenging) && t4_wait.is_none()) {
                             let v = art::Screen::fit(ctx.content_rect());
                             if team {
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
                             }
-                            let right = if t4_two {
+                            let line = if t4_two {
                                 None
                             } else if lost {
                                 Some("PLEASE WAIT")
                             } else {
-                                t4front::p2_prompt(t, t4_p2_pad)
+                                t4front::join_prompt(t, t4_other == 0 || t4_p2_pad, t4_other)
                             };
-                            if let Some(text) = right {
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(486.0), 11.0), 0.52, egui::Color32::WHITE);
+                            if let Some(text) = line {
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(t4front::JOIN_X[t4_other]), 11.0), 0.52, egui::Color32::WHITE);
                             }
                         }
                         // (PCSX2: CONTINUE? and GAME OVER with PLEASE WAIT, or STORY BATTLE, on P2's side)
                         if let Some(text) = t4_wait {
                             let v = art::Screen::fit(ctx.content_rect());
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(482.0), 11.0), 0.5, egui::Color32::WHITE);
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some([142.0, 482.0][t4_other]), 11.0), 0.5, egui::Color32::WHITE);
                         }
                         if let Some(t) = t4_demo {
                             let v = art::Screen::fit(ctx.content_rect());
