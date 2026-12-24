@@ -986,6 +986,69 @@ pub struct T4Hud {
     pub force: Option<T4Force>,
     /// A side with no name plate (a Tekken Tag Tournament fighter, EXTRA FIGHTERS): its name in the glyph font there.
     pub names: [Option<String>; 2],
+    /// TEAM BATTLE: `wins` and `rounds` are its battles won and members, in marks of their own.
+    pub team: bool,
+    pub trail: T4Trail,
+}
+
+/// What the bars show of the frames before: the health lost, and the marker of a round just won. By the bars' rows and
+/// sides.
+#[derive(Clone, Default)]
+pub struct T4Trail {
+    frame: usize,
+    health: [[i32; 2]; 2],
+    wins: [[u32; 2]; 2],
+    /// The bar as it was before a blow and its age (0x1F1690, stepped by 0x1F1818).
+    lost: Vec<([usize; 2], i32, u32)>,
+    /// The frames since a round was won, up to [`Self::FLARE`] (0x1F1380, stepped by 0x1F13A8).
+    won: [[Option<u32>; 2]; 2],
+}
+
+impl T4Trail {
+    /// A bar's lost part stands 15 frames, then fades over 30.
+    const HOLD: u32 = 15;
+    const LOST: u32 = 45;
+    /// A won round's marker lights after 30 frames, its flare over the next 30.
+    const LIT: u32 = 30;
+    const FLARE: u32 = 60;
+
+    /// On to the fight's `frame` (`stopped`: under the pause menu) with the bars' health and rounds won now.
+    pub fn step(&mut self, frame: usize, stopped: bool, max: i32, health: [[i32; 2]; 2], wins: [[u32; 2]; 2]) {
+        let on = if stopped { 0 } else { frame.saturating_sub(self.frame) as u32 };
+        self.frame = frame;
+        self.lost.iter_mut().for_each(|l| l.2 += on);
+        self.lost.retain(|l| l.2 < Self::LOST);
+        // (0x1BB820's per cent: a loss under one leaves none)
+        let share = |hp: i32| hp.max(0) * 100 / max.max(1);
+        for (at, (row, side)) in [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(r, p)| ([r, p], (r, p))) {
+            let (was, now) = (self.health[row][side], health[row][side]);
+            if share(now) < share(was) {
+                self.lost.push((at, was, 0));
+            } else if now > was {
+                self.lost.retain(|l| l.0 != at);
+            }
+            let won = &mut self.won[row][side];
+            *won = won.map(|n| n + on).filter(|&n| n < Self::FLARE);
+            match wins[row][side].cmp(&self.wins[row][side]) {
+                std::cmp::Ordering::Greater => *won = Some(0),
+                std::cmp::Ordering::Less => *won = None,
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        (self.health, self.wins) = (health, wins);
+    }
+
+    /// Is the round just won there still to light?
+    fn unlit(&self, [row, side]: [usize; 2]) -> bool {
+        self.won[row][side].is_some_and(|n| n < Self::LIT)
+    }
+
+    /// The flare on the round just won there: its strength (the sine from an eighth of a turn to half a one).
+    fn flare(&self, [row, side]: [usize; 2]) -> Option<f32> {
+        use std::f32::consts::FRAC_PI_4;
+        let n = self.won[row][side]?.checked_sub(Self::LIT)?;
+        Some((FRAC_PI_4 + 3.0 * FRAC_PI_4 * n as f32 / (Self::FLARE - Self::LIT) as f32).sin())
+    }
 }
 
 /// TEKKEN FORCE's HUD this frame: the score, players' health and roster slots, the soldiers felled (FM+0x79C), the CHAIN line while
@@ -1019,7 +1082,6 @@ pub struct T4Brawl {
 /// the bars' frames, the timer's digits, the bars' backs, the round markers, the health strips, the name plates; the
 /// game's places in 1/16 px of its 640x448 screen. `doc` is the pack's `t4/ui/hud.json` (paths under `root`), `plates`
 /// each side's name plate.
-/// shortcut: no damage trail (the old fill fading over 45 frames) or the marker's flare; upgrade as the gallery does.
 pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, plates: [Option<usize>; 2], h: &T4Hud) {
     use egui::{epaint::Vertex, Mesh, Pos2, Rect};
     // (the PS2's 640x448 on the 368x480 the views map)
@@ -1045,12 +1107,13 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
         }
     };
     // 0x24F450: the whole picture centred at (x, y), half extent (w * 16 - 8) / 32; flags 8 flip u
-    let sprite = |p: Option<(egui::TextureHandle, [f32; 2])>, flags: u32, x16: f32, y16: f32| {
+    let faint = |p: Option<(egui::TextureHandle, [f32; 2])>, flags: u32, x16: f32, y16: f32, alpha: f32| {
         let Some((tex, [w, ht])) = p else { return };
         let (hx, hy) = ((w * 16.0 - 8.0) / 2.0, (ht * 16.0 - 8.0) / 2.0);
         let uv = if flags & 8 != 0 { Rect::from_min_max(Pos2::new(1.0, 0.0), Pos2::new(0.0, 1.0)) } else { Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)) };
-        painter.image(tex.id(), rect_at(x16, [x16 - hx, y16 - hy, x16 + hx, y16 + hy]), uv, tint(flags, 1.0));
+        painter.image(tex.id(), rect_at(x16, [x16 - hx, y16 - hy, x16 + hx, y16 + hy]), uv, tint(flags, alpha));
     };
+    let sprite = |p: Option<(egui::TextureHandle, [f32; 2])>, flags: u32, x16: f32, y16: f32| faint(p, flags, x16, y16, 1.0);
     // 0x24FA88: cell `idx` of a cw x ch strip, centred
     let cell = |p: Option<(egui::TextureHandle, [f32; 2])>, x16: f32, y16: f32, idx: f32, cw: f32, ch: f32| {
         let Some((tex, [w, ht])) = p else { return };
@@ -1058,11 +1121,11 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
         painter.image(tex.id(), rect_at(x16, [x16 - cw * 8.0, y16 - ch * 8.0, x16 + cw * 8.0, y16 + ch * 8.0]), uv, Color32::WHITE);
     };
     // 0x250048: a 4-vertex strip (top left, top right, bottom left, bottom right), places and uv in 1/16
-    let strip = |p: Option<(egui::TextureHandle, [f32; 2])>, xy: [[f32; 2]; 4], uv: [[f32; 2]; 4]| {
+    let strip = |p: Option<(egui::TextureHandle, [f32; 2])>, xy: [[f32; 2]; 4], uv: [[f32; 2]; 4], alpha: f32| {
         let Some((tex, [w, ht])) = p else { return };
         let mut m = Mesh::with_texture(tex.id());
         for (q, t) in xy.iter().zip(uv) {
-            m.vertices.push(Vertex { pos: at(q[0], q[1]), uv: Pos2::new(t[0] / 16.0 / w, t[1] / 16.0 / ht), color: Color32::WHITE });
+            m.vertices.push(Vertex { pos: at(q[0], q[1]), uv: Pos2::new(t[0] / 16.0 / w, t[1] / 16.0 / ht), color: tint(0, alpha) });
         }
         m.indices.extend([0, 1, 2, 1, 3, 2]);
         painter.add(m);
@@ -1144,25 +1207,47 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
         }
         // the round markers (0x1F0B50): P1's from x 255 leftwards, P2's from 382 rightwards, a pixel higher each
         for (p, won) in wins.into_iter().flat_map(|w| w.into_iter().enumerate()) {
-            let (mut x, mut y) = ([255.0, 382.0][p], 59.0 + dy);
+            // (0x1F0F80: TEAM BATTLE's, game mode 4, are marks of their own on a line)
+            let ([x1, x2], y, out, up) = if h.team { ([263.0, 374.0], 62.0, 16.0, 0.0) } else { ([255.0, 382.0], 59.0, 23.0, 1.0) };
+            let ((x, y), out) = (([x1, x2][p], y + dy), [-out, out][p]);
+            let place = |i: u32| ((x + out * i as f32) * 16.0, (y - up * i as f32) * 16.0);
             let (lit, add) = if p == 0 { (9, 0xA) } else { (1, 2) };
+            let at = [usize::from(dy > 0.0), p];
+            let shown = won - u32::from(won > 0 && h.trail.unlit(at));
             // (practice: none, PCSX2)
             for i in 0..if h.practice { 0 } else { h.rounds } {
-                if i < won {
-                    sprite(pic("atlas", 7), lit, x * 16.0, y * 16.0);
-                    sprite(pic("atlas", 9), add, x * 16.0, y * 16.0);
-                } else {
-                    sprite(pic("atlas", 6), add, x * 16.0, y * 16.0);
+                let (x, y) = place(i);
+                match (h.team, i < shown) {
+                    (false, true) => {
+                        sprite(pic("atlas", 7), lit, x, y);
+                        sprite(pic("atlas", 9), add, x, y);
+                    }
+                    (false, false) => sprite(pic("atlas", 6), add, x, y),
+                    // (their pictures are half see-through and drawn at twice their alpha: over again)
+                    (true, true) => {
+                        (0..4).for_each(|_| sprite(pic("atlas", 16), lit, x, y));
+                        (0..2).for_each(|_| sprite(pic("atlas", 18), add, x, y));
+                    }
+                    (true, false) => (0..2).for_each(|_| sprite(pic("atlas", 15), add, x, y)),
                 }
-                x += [-23.0, 23.0][p];
-                y -= 1.0;
             }
+            if let (Some(a), Some(i), false) = (h.trail.flare(at), won.checked_sub(1), h.practice) {
+                let (x, y) = place(i);
+                let (k, a, aside) = if h.team { (17, 0.7 * a, [-48.0, 48.0][p]) } else { (8, a, [48.0, -48.0][p]) };
+                faint(pic("atlas", k), 2, x + aside, y, a);
+            }
+        }
+        // (the health lost behind what is left, fading)
+        for &([_, p], hp, age) in h.trail.lost.iter().filter(|l| l.0[0] == usize::from(dy > 0.0)) {
+            let (xy, uv) = bar(p, fill(hp), dy * 16.0);
+            let faded = age.saturating_sub(T4Trail::HOLD) as f32 / (T4Trail::LOST - T4Trail::HOLD) as f32;
+            strip(pic("atlas", 3), xy, uv, 1.0 - faded);
         }
         for (p, &hp) in health.iter().enumerate() {
             let a3 = fill(hp);
             if a3 > 0.0 {
                 let (xy, uv) = bar(p, a3, dy * 16.0);
-                strip(pic("atlas", 4), xy, uv);
+                strip(pic("atlas", 4), xy, uv, 1.0);
             }
         }
         for (p, x) in [(0, 1376.0), (1, 8912.0)] {
@@ -1390,6 +1475,25 @@ pub fn t4_banners_tinted(painter: &egui::Painter, v: &View, art: &Art, root: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A blow's lost health stands 15 frames and is gone after 45, not while paused; a round won lights after 30 with
+    /// its flare; a new round's full bar leaves nothing behind.
+    #[test]
+    fn t4_bars_trail_the_health_lost_and_light_a_round_won() {
+        let mut t = T4Trail::default();
+        let mut go = |frame, stopped, hp, won| {
+            t.step(frame, stopped, 165, [[165, hp], [0; 2]], [[won, 0], [0; 2]]);
+            (t.lost.clone(), t.unlit([0, 0]), t.flare([0, 0]).is_some())
+        };
+        assert_eq!(go(1, false, 165, 0), (vec![], false, false));
+        assert_eq!(go(2, false, 140, 0).0, [([0, 1], 165, 0)]);
+        assert_eq!(go(12, true, 140, 0).0, [([0, 1], 165, 0)], "paused");
+        assert_eq!(go(20, false, 100, 0).0, [([0, 1], 165, 8), ([0, 1], 140, 0)]);
+        assert_eq!(go(57, false, 0, 1), (vec![([0, 1], 140, 37), ([0, 1], 100, 0)], true, false));
+        assert_eq!(go(87, false, 0, 1), (vec![([0, 1], 100, 30)], false, true));
+        assert_eq!(go(88, false, 165, 1), (vec![], false, true));
+        assert_eq!(go(117, false, 165, 1), (vec![], false, false));
+    }
 
     #[test]
     fn force_rows_leave_space_for_names_and_popups() {

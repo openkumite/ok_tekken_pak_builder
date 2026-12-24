@@ -404,6 +404,8 @@ struct T4Run {
     force_seats: [usize; 4],
     /// The Tekken Tag fighters' swaying nodes as last drawn ([`tekken::t4::T4Fight::sway`]).
     cloth: [tekken::Cloth; 4],
+    /// The health bars' trails, as last drawn.
+    trail: std::cell::RefCell<hud::T4Trail>,
 }
 
 /// A COMMAND LIST row's demonstration (0x1AB580): the list fades out, the demonstration in, and back at its end.
@@ -5877,6 +5879,7 @@ impl App {
                 force_start: [false; 4],
                 force_seats: self.t4front.as_ref().and_then(|f| f.force.as_ref()).map_or([0, 1, 2, 3], |r| r.seats),
                 cloth: Default::default(),
+                trail: Default::default(),
             });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| tekken::sound::Track::plain(&self.assets.root.join(f), true));
@@ -8947,7 +8950,10 @@ impl App {
                     // (a personal combo recording: its 30 s run down, 0x1F0C80)
                     let recording = r.demo.as_ref().is_some_and(|d| d.combo.is_some());
                     // (TEAM BATTLE: a mark a member, lit for each battle won)
-                    let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).or_else(|| self.t4_online.as_ref()?.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
+                    // (the battle just won too, which the ladder counts after its result)
+                    let team = self.t4front.as_ref().and_then(|f| f.team_marks()).or_else(|| self.t4_online.as_ref()?.team_marks());
+                    let battle = |k: usize| u32::from(f.wins[k] >= f.rounds_to_win && matches!(f.phase, tekken::t4::Phase::Over(..)));
+                    let (wins, rounds) = team.map_or((f.wins, f.rounds_to_win), |(won, n)| ([0, 1].map(|k| (won[k] + battle(k)).min(n)), n));
                     let mut h = hud::T4Hud {
                         health: [0, 1].map(|k| f.fight.p[k].health.max(0)),
                         max: f.max_health,
@@ -8959,6 +8965,8 @@ impl App {
                         brawl: None,
                         force: None,
                         names: r.names.clone(),
+                        team: team.is_some(),
+                        trail: hud::T4Trail::default(),
                     };
                     if let Some(fo) = &f.force {
                         let players = fo
@@ -9016,6 +9024,12 @@ impl App {
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     // (A NEW CHALLENGER!!: the bars gone, TEAM BATTLE kept: PCSX2 t4eng28 j1)
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some() || f.challenging());
+                    if h.force.is_none() {
+                        let mut trail = r.trail.borrow_mut();
+                        let second = h.brawl.as_ref().map_or(([0; 2], [0; 2]), |b| (b.health, b.wins.unwrap_or_default()));
+                        trail.step(r.frame, paused, h.max, [h.health, second.0], [h.wins, second.1]);
+                        h.trail = trail.clone();
+                    }
                     // (the mode's labels over the bars stay through the K.O., its replay and the result: 0x1EB938 draws them each
                     // frame of the fight's scene, PCSX2 t4eng30's TEAM BATTLE win)
                     let labels = !demo && !paused;
