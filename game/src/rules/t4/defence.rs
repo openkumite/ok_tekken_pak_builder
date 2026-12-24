@@ -84,11 +84,7 @@ impl Defence {
             return Pad { left: away && seen.left, right: away && !seen.left, ..Pad::default() };
         };
         self.at += 1;
-        let on = |b: u16| bits & b != 0;
-        let (back, forward) = (on(0x8000), on(0x2000));
-        let (left, right) = if seen.left { (back, forward) } else { (forward, back) };
-        let buttons = [0x80, 0x10, 0x40, 0x20].iter().enumerate().map(|(k, &b)| u8::from(on(b)) << k).sum();
-        Pad { up: on(0x1000), down: on(0x4000), left, right, buttons, ..Pad::default() }
+        pad(bits, !seen.left)
     }
 
     fn start(&mut self, picked: &[&Row], rand: &mut Rand) {
@@ -100,6 +96,15 @@ impl Defence {
         self.play = row.play(k).to_vec();
         (self.at, self.frames, self.ended) = (0, 0, false);
     }
+}
+
+/// The game's pad `bits` (0x8000 back, 0x2000 forward) as the pad of a player on the screen's left, or `right`.
+pub(super) fn pad(bits: u16, on_right: bool) -> Pad {
+    let on = |b: u16| bits & b != 0;
+    let (back, forward) = (on(0x8000), on(0x2000));
+    let (left, right) = if on_right { (forward, back) } else { (back, forward) };
+    let buttons = [0x80, 0x10, 0x40, 0x20].iter().enumerate().map(|(k, &b)| u8::from(on(b)) << k).sum();
+    Pad { up: on(0x1000), down: on(0x4000), left, right, buttons, ..Pad::default() }
 }
 
 #[cfg(test)]
