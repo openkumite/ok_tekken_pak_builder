@@ -4519,11 +4519,12 @@ impl Fight {
             (self.p[0].right, self.p[1].right) = (right, !right);
         }
         let order = if self.count & 1 == 1 { [0, 1] } else { [1, 0] };
+        // (as each struck: in a trade the first walk's reaction has changed its own by the second's)
+        let struck = [1, 0].map(|k: usize| self.p[k].borrowed);
         for i in order {
             let [a, b] = &mut self.p;
             let (s, o) = if i == 0 { (a, b) } else { (b, a) };
-            let lent_o = o.borrowed;
-            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0), lent_o);
+            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0), struck[i]);
         }
     }
 }
@@ -5601,7 +5602,7 @@ fn move_step(f: &mut Fighter, o: &Fighter, [lf, lo]: [&MoveList; 2], own: &MoveL
 }
 
 /// Side `s`'s walk (0x1A6970's per side, 0x1A6508 / 0x1A5660) against `o` with its pad: `own` / `lent` its lists then
-/// the opponent's; `lent_o`: `o` played my list as it struck (its +borrowed now in a fight of two).
+/// the opponent's; `lent_o`: `o` played my list as it struck.
 fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList; 2], pad: u16, lent_o: bool) {
     // (0x1A6508: the throw damage's kind +0x26C cleared, so the walk's entries set next frame's)
     s.throw_dmg = (0, 0);
