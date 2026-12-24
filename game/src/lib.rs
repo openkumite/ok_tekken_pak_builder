@@ -3187,7 +3187,7 @@ impl App {
                     };
                     if let Some(c) = &run.choice {
                         // (0x1E8FC8: the match's time to the run's)
-                        f.add_time(&std::mem::take(&mut run.rounds), winner, run.fight.ended, run.fight.max_health);
+                        f.add_time(&std::mem::take(&mut run.rounds), winner, run.fight.ended);
                         f.count_usage(c.mode, winner.filter(|_| !run.fight.drawn()), c.rosters);
                         // (0x1E91B8: a drawn VS match is nobody's)
                         f.after_match(c.mode, winner.filter(|_| c.mode != t4front::Mode::Vs || !run.fight.drawn()), c.rosters);

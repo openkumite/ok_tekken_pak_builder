@@ -9,8 +9,8 @@
 //! K.O.'s replay, the winner's pose with "<NAME> WINS", the match's win and loss poses; each move's sounds and voice
 //! lines (commands 0xB9-0xBC: a hit's sound is the reaction move's own).
 //!
-//! shortcut: a round result's camera (its round moves have none) is ours, the replay the last [`REPLAY_FRAMES`] at
-//! half speed. Upgrade with Tekken 4's result camera and replay length (PLAN.md phase 9).
+//! shortcut: the replay is the last [`REPLAY_FRAMES`] at half speed. Upgrade with Tekken 4's replay length (PLAN.md
+//! phase 9).
 //!
 //! The CPU is Tekken 4's own ([`tekken_sim::t4::cpu`], set by [`T4Fight::set_cpu`]): it plays its sides from inside
 //! the rules' frame like a pad.
@@ -1649,7 +1649,9 @@ impl T4Fight {
     /// 0x700C, 0x700D, 0x700F by the damage (+0x152: by a hand gp-0x5BD8.. 0xC or 0x26 under 13, 0xD under 23, 0xE
     /// to 32, 0x10 above; else 0xF, 0x12, 0x11, 0x13), the others as written. A hand: the attack's end bone (+0x2C)
     /// 0 in table 0x2C16C8 (0x2009F0).
-    /// shortcut: +0xEF4 / +0xEFC's cases (gp-0x5C08, -0x5C00, -0x5BF8..) are left out.
+    /// (+0xEF4's bit 8, rosters 5, 7, 8, 10, 21: gp-0x5BF8.. names the same SEs)
+    /// shortcut: roster 0x13's own sounds when struck, for a player who held a button at the load (+0xEFC, 0x226160:
+    /// gp-0x5C08, -0x5C00), are left out; upgrade when the converter writes SE 0x256..0x25B.
     fn hit_sounds(&mut self, hits: [Option<(u32, bool)>; 2]) {
         for (k, hit) in hits.into_iter().enumerate() {
             let Some((damage, guarded)) = hit else { continue };
@@ -2139,7 +2141,7 @@ impl T4Fight {
     }
 
     /// A camera behind side `k`'s fighter (by its facing), aimed past its hips (following them as it gets up).
-    /// shortcut: placed by eye on PCSX2's stills; upgrade with Tekken 4's result camera.
+    /// By eye on PCSX2's stills, for when the game's result camera (`result_cam`) is not there.
     fn behind(&self, k: usize) -> (Vec3, Vec3) {
         let p = &self.fight.p[k];
         let a = f32::from(p.facing) * std::f32::consts::TAU / 65536.0;
