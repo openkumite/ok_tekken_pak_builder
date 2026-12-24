@@ -623,12 +623,13 @@ impl T4Fight {
     }
 
     /// A TTT fighter's hair, belts and skirts in its drawn `pose`, moved by its own game's rule ([`tekken::Cloth`]) once a
-    /// drawn game `frame`, over the floor it stands on and before the arena's walls.
+    /// drawn game `frame`, over the floor it stands on, before the arena's walls and in its wind.
     pub fn sway(&self, k: usize, cloth: &mut tekken::Cloth, frame: u64, pose: &mut [Mat4], place: Mat4) {
         let Some(x) = self.extra.get(k).and_then(Option::as_ref) else { return };
         let floor = Mat4::from_translation(Vec3::NEG_Y * self.floor_y(k) / tekken::UNITS);
         let walls = x.game.fight.walls.as_ref().map_or(&[][..], |w| &w.segments[..]);
-        cloth.apply(&x.game.bodies[0].character, frame, floor * place, pose, walls);
+        let [at_x, at_z] = self.shown().p[k].anchor;
+        cloth.apply(&x.game.bodies[0].character, frame, floor * place, pose, walls, self.wind.at(at_x, at_z, 1.0));
     }
 
     /// Side `k`'s TTT fighter's pose and placement (m) at [`TTT_SCALE`] about its feet.
@@ -681,6 +682,16 @@ mod tests {
             let mut pose = still.clone();
             f.sway(0, &mut cloth, frame, &mut pose, place);
             assert!(pose.iter().all(|m| m.is_finite()));
+            // (format 90: the last piece of her dress that held each one is at its distance)
+            let ch = f.character(0);
+            for (k, c) in ch.cloth.iter().enumerate().filter(|_| frame > 0) {
+                let Some(b) = c.bodies.last().and_then(|&b| ch.cloth_bodies.get(b)).filter(|b| b.kind == 2) else { continue };
+                if ch.cloth.iter().skip(k).all(|n| n.node != b.node) && c.limits == [0.0; 4] {
+                    let tip = pose[c.node].w_axis.truncate() + pose[c.node].x_axis.truncate().normalize() * c.length;
+                    let off = tip.distance((pose[b.node] * b.matrix).w_axis.truncate());
+                    assert!(off > 0.7 * b.radii.z, "frame {frame}: node {} {off} m from its neighbour, held at {}", c.node, b.radii.z);
+                }
+            }
             (f.character(0).cloth.iter()).map(|c| pose[c.node].transform_point3(Vec3::X * c.length).distance(still[c.node].transform_point3(Vec3::X * c.length))).fold(0.0, f32::max)
         };
         let mut most = 0.0f32;

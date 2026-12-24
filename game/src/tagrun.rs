@@ -725,13 +725,14 @@ impl TagRun {
     }
 
     /// Actor `i`'s swaying nodes in `pose`, moved once a game frame (as a fight's, `Fight::sway`).
-    pub fn sway(&self, i: usize, pose: &mut [glam::Mat4], place: glam::Mat4) {
+    pub fn sway(&self, i: usize, pose: &mut [glam::Mat4], place: glam::Mat4, scene: Option<&crate::Scene>) {
         let mut cloth = self.cloth.borrow_mut();
         if cloth.len() <= i {
             cloth.resize_with(i + 1, Default::default);
         }
         if let (Some(c), Some(body)) = (cloth.get_mut(i), self.game.bodies.get(i)) {
-            c.apply(&body.character, self.game.melee.fight.frame, place, pose, &[]);
+            let wind = scene.zip(self.game.melee.actors.get(i)).map_or(glam::Vec3::ZERO, |(s, f)| s.wind_at(f.root()));
+            c.apply(&body.character, self.game.melee.fight.frame, place, pose, &[], wind);
         }
     }
 

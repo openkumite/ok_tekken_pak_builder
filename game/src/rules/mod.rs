@@ -255,8 +255,8 @@ pub struct Snapshot {
 /// Frames a secondary joint takes to go over from the last clip's pose to the new one.
 pub const SECONDARY_BLEND: u32 = 8;
 
-/// The joints that hang or flap (the extra fighters' chains `chain*` and wing vertices `wing*`) carry their motion
-/// baked into each clip, where the game keeps swinging them across moves. When the clip changes they go over from the
+/// The joints that hang or flap (Tekken 3's hair, tails and skirts `bone_*`, the extra fighters' chains `chain*` and
+/// wing vertices `wing*`) carry their motion baked into each clip, where the game keeps swinging them across moves. When the clip changes they go over from the
 /// pose last shown to the new clip's over [`SECONDARY_BLEND`] frames (drawing only), each on its parent as the clip
 /// poses it (Tekken 2's links hang from their bone's world matrix, 0x800811C4: the tail stays on the hips).
 #[derive(Clone, Debug, Default)]
@@ -273,14 +273,14 @@ impl SecondaryBlend {
     /// `pose`: the character's node matrices for the clip shown at game frame `frame` (changed in place).
     pub fn apply(&mut self, character: &ok_pak_assets::Character, clip: Option<(usize, bool)>, frame: u64, pose: &mut [Mat4]) {
         let nodes = &character.nodes;
-        let mut joints: Vec<usize> = nodes.iter().enumerate().filter(|(_, n)| n.name.starts_with("chain") || n.name.starts_with("wing")).map(|(i, _)| i).collect();
+        let mut joints: Vec<usize> = nodes.iter().enumerate().filter(|(_, n)| ["bone_", "chain", "wing"].iter().any(|k| n.name.starts_with(k))).map(|(i, _)| i).collect();
         if joints.is_empty() {
             return;
         }
         // (parents first: a link's world is its blended parent's times its own)
         joints.sort_by_key(|&j| std::iter::successors(Some(j), |&n| nodes.get(n).and_then(|n| n.parent)).take(nodes.len() + 1).count());
         let parent = |pose: &[Mat4], j: usize| nodes.get(j).and_then(|n| n.parent).and_then(|p| pose.get(p).copied()).unwrap_or(Mat4::IDENTITY);
-        let mut local: Vec<(usize, Mat4)> = joints.iter().filter_map(|&j| Some((j, parent(pose, j).inverse() * *pose.get(j)?))).filter(|(_, m)| m.is_finite()).collect();
+        let mut local: Vec<(usize, Mat4)> = joints.iter().filter_map(|&j| Some((j, parent(pose, j).inverse() * *pose.get(j)?))).filter(|(_, m)| m.is_finite() && m.determinant() != 0.0).collect();
         if frame != self.frame {
             self.frame = frame;
             if clip != self.clip {
@@ -311,10 +311,8 @@ impl SecondaryBlend {
 /// Tekken Tag's swaying nodes (belts, hair, cloth, tails: [`ok_pak_assets::ClothNode`]) as 0x34D258 moves them each
 /// drawn frame (drawing only). A node's tip (its length along its x) is averaged over its `frames` from where last
 /// frame's matrix put it; the node turns towards `keep` x that tip's direction + `gravity` x down + the rest x its bind
-/// direction (in its bind axes: about z, then y, each within its limits; bit 2, about y, then z), then a tip under the
-/// floor is laid on it.
-/// shortcut: no collision with the body's capsules (pack part 9) nor the arena's wind (0x34E018), upgrade when a
-/// belt through a leg shows
+/// direction, the arena's wind mixed in, pushed off the body and held by its neighbours ([`body_push`]), within its limits
+/// (in its bind axes: about z, then y; bit 2, about y, then z), then a tip under the floor is laid on it.
 #[derive(Clone, Debug, Default)]
 pub struct Cloth {
     frame: Option<u64>,
@@ -325,8 +323,9 @@ pub struct Cloth {
 impl Cloth {
     /// `pose`: the character's node matrices (character space) for game frame `frame`, `place` its world matrix;
     /// the swaying nodes changed in place. A frame shown again keeps its matrices (a pause holds them). `walls`: a
-    /// Tekken 4 arena's ([`tekken_sim::Walls::segments`]), a tip behind one laid on it.
-    pub fn apply(&mut self, character: &Character, frame: u64, place: Mat4, pose: &mut [Mat4], walls: &[[f32; 6]]) {
+    /// Tekken 4 arena's ([`tekken_sim::Walls::segments`]), a tip behind one laid on it. `wind`: the arena's where the
+    /// fighter stands (0x34E018).
+    pub fn apply(&mut self, character: &Character, frame: u64, place: Mat4, pose: &mut [Mat4], walls: &[[f32; 6]], wind: Vec3) {
         let cloth = &character.cloth;
         let to_char = place.inverse();
         if cloth.is_empty() || !to_char.is_finite() {
@@ -346,7 +345,17 @@ impl Cloth {
             self.last = vec![(Vec3::ZERO, Mat4::IDENTITY); cloth.len()];
         }
         let nodes = &character.nodes;
-        for (c, last) in cloth.iter().zip(self.last.iter_mut()) {
+        // (a Tekken Tag fighter in Tekken 4 is drawn larger)
+        let size = place.x_axis.truncate().length();
+        for (k, c) in cloth.iter().enumerate() {
+            // where a body is: a swaying node not moved yet this frame is where the last one left it
+            let body = |b: usize, last: &[(Vec3, Mat4)]| {
+                let b = character.cloth_bodies.get(b)?;
+                let later = cloth.iter().skip(k).position(|n| n.node == b.node).and_then(|j| last.get(k + j));
+                Some((b, later.map_or(pose.get(b.node).copied(), |l| Some(to_char * l.1))? * b.matrix))
+            };
+            let bodies: Vec<_> = if first { vec![] } else { c.bodies.iter().filter_map(|&b| body(b, &self.last)).collect() };
+            let Some(last) = self.last.get_mut(k) else { continue };
             let (Some(n), Some(parent)) = (nodes.get(c.node), nodes.get(c.node).and_then(|n| n.parent).and_then(|p| pose.get(p).copied())) else { continue };
             let rest = place * parent * Mat4::from_rotation_translation(n.rotation, n.translation);
             let tip = Vec3::X * c.length;
@@ -356,10 +365,22 @@ impl Cloth {
             } else {
                 let frames = c.frames.max(1) as f32;
                 last.0 = (last.0 * (frames - 1.0) + last.1.transform_point3(tip)) / frames;
-                let back = Mat3::from_mat4(rest).inverse();
+                let back = Mat3::from_mat4(rest).inverse() * size;
                 let towards = (back * (last.0 - rest.w_axis.truncate())).normalize_or_zero();
-                let v = towards * c.keep + back * Vec3::NEG_Y * c.gravity + Vec3::X * (1.0 - c.keep - c.gravity);
+                let mut v = towards * c.keep + back * Vec3::NEG_Y * c.gravity + Vec3::X * (1.0 - c.keep - c.gravity);
+                let blown = c.wind * wind.length();
+                v = v * (1.0 - blown) + back * wind * blown;
+                if !bodies.is_empty() {
+                    let bind = to_char * rest;
+                    let pivot = bind.w_axis.truncate();
+                    let end = bind.transform_point3(v.normalize_or(Vec3::X) * c.length);
+                    let end = bodies.iter().fold(end, |end, (b, at)| body_push(b, *at, pivot, end, c.length));
+                    v = Mat3::from_mat4(bind).inverse() * (end - pivot);
+                }
                 world = rest * cloth_turn(c, v, true);
+                // (0x34DCA4: longer or shorter by how far up or down it points)
+                let up = world.x_axis.truncate().normalize_or_zero().y;
+                world *= Mat4::from_scale(Vec3::new(1.0 + up.abs() * c.stretch[usize::from(up <= 0.0)], 1.0, 1.0));
                 // a tip under the floor: laid on it, as far out as its length reaches
                 let (pivot, end) = (rest.w_axis.truncate(), world.transform_point3(tip));
                 if end.y < 0.0 {
@@ -395,6 +416,110 @@ impl Cloth {
                 *p = to_char * world;
             }
         }
+    }
+}
+
+/// The tip `tip` of a swaying node at `pivot`, `length` long, off the body `b` at `at` (0x34D7F8; all in one space, m).
+/// A point holds it at its distance, giving way when nearer. An ellipsoid (0x34BDD8) or an upright cylinder (0x34B4E8)
+/// the node goes into turns it to where its way through comes out sideways.
+fn body_push(b: &ok_pak_assets::ClothBody, at: Mat4, pivot: Vec3, tip: Vec3, length: f32) -> Vec3 {
+    let turned = |to: Vec3| pivot + (to - pivot).normalize_or_zero() * length;
+    if b.kind == 2 {
+        let (from, r) = (at.w_axis.truncate(), b.radii.z);
+        let d = tip.distance(from);
+        let r = if d < r { d * 0.8 + r * 0.2 } else { r };
+        return turned(from + (tip - from).normalize_or_zero() * r);
+    }
+    if b.radii.min_element() <= 0.0 || b.kind > 2 {
+        return tip;
+    }
+    let (inv, column) = (at.inverse(), b.kind == 1);
+    let (p, t) = (inv.transform_point3(pivot), inv.transform_point3(tip));
+    let t = p + (t - p).normalize_or_zero() * length;
+    match body_surface(b.radii, column, p, t, length) {
+        Some(to) if to.is_finite() => turned(at.transform_point3(to)),
+        _ => tip,
+    }
+}
+
+/// Where the node `p`-`t` (`length` long) is pushed to on the ellipsoid of `radii`, or on the `column`; None if it misses.
+fn body_surface(radii: Vec3, column: bool, p: Vec3, t: Vec3, length: f32) -> Option<Vec3> {
+    let across = |v: Vec3| if column { v.with_y(0.0) } else { v };
+    let unit = |v: Vec3| across(v / radii);
+    let reach = across(t - p).length();
+    // the surface towards `v` (unit space), turned about `p` to the node's length, and out to the surface again
+    let onto = |v: Vec3| {
+        let n = across(v).normalize_or_zero() * radii;
+        let end = across(n - p).normalize_or_zero() * reach + p;
+        let to = unit(end).normalize_or_zero() * radii;
+        if column {
+            to.with_y(t.y)
+        } else {
+            to
+        }
+    };
+    let inside = |v: Vec3| unit(v).length_squared() <= 1.05;
+    if inside(p) && !(column && p.y.abs() > radii.y) {
+        return inside(t).then(|| onto(unit(t)));
+    }
+    let way = (t - p).normalize_or_zero();
+    let (d, o) = (unit(way), unit(p));
+    let (a, half, c) = (d.length_squared(), d.dot(o), o.length_squared() - 1.0);
+    let under = half * half - a * c;
+    if a <= 0.0 || under <= 0.0 {
+        return None;
+    }
+    let mut ends = [(-half - under.sqrt()) / a, (-half + under.sqrt()) / a];
+    if ends[1] < 0.0 || ends[0] > length {
+        return None;
+    }
+    if column {
+        let y = ends.map(|k| p.y + way.y * k);
+        if y.iter().all(|y| *y > radii.y) || y.iter().all(|y| *y < -radii.y) {
+            return None;
+        }
+        for (k, y) in ends.iter_mut().zip(y) {
+            if y.abs() > radii.y {
+                *k = (radii.y.copysign(y) - p.y) / way.y;
+            }
+        }
+    }
+    let ends = ends.map(|k| p + way * k).map(|e| if across(e - p).length() > reach { t } else { e });
+    Some(onto(unit(ends[0] + ends[1])))
+}
+
+#[cfg(test)]
+mod cloth_tests {
+    use super::*;
+
+    /// Each kind of body on a node 1 long hanging from the origin (0x34D7F8): held at a point's distance; off a ball it
+    /// goes through or stands in; past the end of an upright cylinder it hangs free, beside it it is turned out.
+    #[test]
+    fn bodies_push_a_swaying_nodes_tip() {
+        let body = |kind, radii| ok_pak_assets::ClothBody { node: 0, matrix: Mat4::IDENTITY, kind, radii };
+        let push = |b: &ok_pak_assets::ClothBody, at: Vec3| {
+            let to = body_push(b, Mat4::from_translation(at), Vec3::ZERO, Vec3::NEG_Y, 1.0);
+            assert!((to.length() - 1.0).abs() < 1e-4, "its length kept: {to}");
+            to
+        };
+        // a point 0.5 beside the tip that wants it 0.6 away: 0.52 off, then at its length again; one far off pulls it
+        let hold = body(2, Vec3::splat(0.6));
+        assert!((push(&hold, Vec3::new(0.5, -1.0, 0.0)) - Vec3::new(-0.02, -1.0, 0.0).normalize()).length() < 1e-4);
+        assert!((push(&hold, Vec3::new(1.0, -1.0, 0.0)) - Vec3::new(0.4, -1.0, 0.0).normalize()).length() < 1e-4);
+        // a ball the node goes through: turned to its side the node was on; one it misses leaves it
+        let ball = body(0, Vec3::splat(0.4));
+        let out = push(&ball, Vec3::new(0.1, -0.8, 0.0));
+        assert!(out.x < -0.2 && out.distance(Vec3::new(0.1, -0.8, 0.0)) > 0.39, "{out}");
+        assert_eq!(push(&ball, Vec3::new(0.9, -0.8, 0.0)), Vec3::NEG_Y);
+        // hung inside a ball larger than it: turned the way out of it
+        let big = Vec3::new(0.3, -0.2, 0.0);
+        assert!(push(&body(0, Vec3::splat(1.2)), big).distance(big) > Vec3::NEG_Y.distance(big) + 0.03);
+        // a cylinder below the tip, and one beside the node's end
+        let post = body(1, Vec3::new(0.3, 0.5, 0.3));
+        assert_eq!(push(&post, Vec3::new(0.0, -1.6, 0.0)), Vec3::NEG_Y);
+        let at = Vec3::new(0.35, -0.8, 0.0);
+        let lean = body_push(&post, Mat4::from_translation(at), Vec3::ZERO, Vec3::new(0.3, -0.9, 0.0).normalize(), 1.0);
+        assert!((lean.x - at.x).abs() > 0.25, "{lean}");
     }
 }
 
