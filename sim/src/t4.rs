@@ -976,6 +976,8 @@ pub struct Fighter {
     pub drop: f32,
     /// In TEKKEN FORCE (0x25CB18: mode 9 and 0x1979A0 4).
     pub force: bool,
+    /// In TEKKEN FORCE's helicopter scene (gp-0x5340 17).
+    leaping: bool,
     /// +0x6D0. Round input phase, used by the wall transitions.
     pub input_phase: u32,
     /// +0x19D: the game plays it (TEKKEN FORCE's soldiers, its boss, a CPU's seat), as TEKKEN FORCE's requirements read it.
@@ -1541,7 +1543,8 @@ impl Fighter {
             // halfway a frame; falling, at 6.53 mm a frame faster (f0c+0x5C, gp-0x6D4C) to it at most)
             // shortcut: 0x1A9130's frozen frame (the height kept) and 0x197EC8 (set at once) are not read, false in a
             // stage's play as PCSX2 shows; upgrade when a frozen frame's soldier is traced.
-            let fl = base.max(0.0);
+            // (in the helicopter's scene the floor is not read, 0x25AFB8: the height it was placed at stays)
+            let fl = if self.leaping { self.ground.map_or(0.0, |g| g[0]) } else { base.max(0.0) };
             // (placed at its point's y + the floor there, 0x25AB28; the stages' points have y 0)
             // shortcut: 0x25A980's placing at 0 (by f0c+0x4C) is not read, none of stage 1's soldiers (PCSX2); upgrade with it.
             let g = self.ground.get_or_insert([fl, 0.0]);
@@ -2641,6 +2644,11 @@ impl Fighter {
             self.play(l, to);
         }
         self.blend.mode = 0;
+    }
+
+    /// A TEKKEN FORCE soldier about to leap from the helicopter, standing `height` mm up (before [`Self::place_in`]).
+    pub fn leap(&mut self, height: f32) {
+        (self.force, self.leaping, self.ground) = (true, true, Some([height, 0.0]));
     }
 
     /// Moved by `d` (x, z, mm): its root, hips and bones.
@@ -3842,12 +3850,12 @@ impl Fighter {
             0x7B => me == p,
             0x7C => me != p,
             // (0x1B6698) my +0x19D == p, the game's mode (0x1979A0, 4 in TEKKEN FORCE) and the round's state (gp-0x5340,
-            // 18 while TEKKEN FORCE plays [V PCSX2 t4force3 #14]): the boss's intro 0x8000 picks its waiting move by them
+            // 18 while TEKKEN FORCE plays [V PCSX2 t4force3 #14], 17 in its helicopter's scene): the boss's intro 0x8000 picks its waiting move by them
             // (Heihachi's 1017 -> 1019 [V PCSX2 boss.p2s: motion 0x9FFC at placing])
             0x7F => p == u16::from(self.cpu),
             0xEA => self.input_phase == u32::from(p),
             0xC4 => self.force && p == 4,
-            0xC5 => self.force && p == 18,
+            0xC5 => self.force && p == if self.leaping { 17 } else { 18 },
             0xC6 | 0xC7 => p == 0,
             0x8A..=0x90 => v(c - 0x8A) >= p,
             0x91..=0x97 => v(c - 0x91) <= p,
@@ -4900,8 +4908,10 @@ impl ResultCamera {
     /// area (0x1A7430): ids 3 / 4 by side, 5, 6, and for 8 / 0x15 on an arena whose word +4 of 0x31ABB0 has the area's
     /// bit, the player's win pose found in 0x31C400 (by its move +0x14): its index % 9 picks shot 8 + that, else 7;
     /// `winner` the side whose +0x90 is 1.
-    /// shortcut: the other cases (0x11, 0x12 / 0x14, 0x16; the round start's 4 / 5 are [`Self::ready`]) are left out; upgrade
-    /// with their scene states.
+    /// 0x12 / 0x14 (TEKKEN FORCE's stage start and ending) the swing 0x11 (PCSX2: stages 1, 3 and 4 open on it, 2 after
+    /// its helicopter); the round start's 4 / 5 are [`Self::ready`].
+    /// shortcut: 0x16 (mode 8's scene restart: `player`'s side shot) is left out, no screen of ours restarts so; upgrade
+    /// with one that does.
     pub fn pick(case: u8, f: &Fight, l: [&MoveList; 2], stage: usize, area: usize, player: Option<usize>, won: Option<usize>) -> Option<Self> {
         let r = &f.camera_events.result;
         if r.keys.len() < 9 || r.offsets.len() < 5 {
@@ -4912,6 +4922,7 @@ impl ResultCamera {
             3 => 4,
             6 => 5,
             7 => 6,
+            0x12 | 0x14 => 0x11,
             8 | 0x15 => {
                 let bit = r.stages.get(stage).is_some_and(|&b| b >> area.min(15) & 1 != 0);
                 match player.filter(|_| bit) {
@@ -4966,6 +4977,7 @@ impl ResultCamera {
                 Some(w) => (Some(w), 5, (len(w) * 300.0 / 250.0) as u32),
                 None => (Some(0), 5, 300),
             },
+            0x11 => (Some(0), 5, 60),
             _ => (Some(won.unwrap_or(1)), if matches!(id, 9 | 0xA | 0xF | 0x10) { 8 } else { 7 }, 1500),
         };
         let at_by = if id <= 2 || id == 5 && won.is_none() { None } else { turn_by };
@@ -5006,7 +5018,8 @@ impl ResultCamera {
         if self.frames == 0
             && let Some(s) = self.turn_by
         {
-            self.turn = (f.p[s].turn20 * 65536.0 / TAU) as i32 as u16;
+            // (a stage's opening: the fighter just placed, its body not turned by a motion yet)
+            self.turn = if self.id == 0x11 { f.p[s].facing } else { (f.p[s].turn20 * 65536.0 / TAU) as i32 as u16 };
         }
         let mut base = match self.at_by {
             Some(s) => pts[s],
