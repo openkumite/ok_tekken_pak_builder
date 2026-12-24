@@ -21,6 +21,8 @@ use tekken_sim::detmath::DetMath;
 use tekken_sim::t4::melee::Melee;
 use tekken_sim::t4::{Fighter, ResultCamera};
 
+/// The soldiers' types (a spawn's +0xC), the last without a move list of its own.
+pub const KINDS: usize = 6;
 /// The ending's soldiers' kneel, soldier list 0's move 806 (a 250-frame loop), then 807 (200 frames) and 808 (120) up
 /// to their CPU (PCSX2 job t4force3).
 const KNEEL: u32 = 806;
@@ -234,7 +236,7 @@ pub struct Popup {
 #[derive(Clone)]
 pub struct Force {
     pub stage: Arc<Stage>,
-    /// The five soldier types' models and lists.
+    /// The soldier types' models and lists.
     kinds: Vec<(Arc<Character>, Arc<MoveList>)>,
     /// A type's model with another's list (type, list, the list on the model's skeleton and size), made at a placing.
     mixed: Vec<(usize, usize, Arc<MoveList>)>,
@@ -481,8 +483,13 @@ impl Force {
     pub fn load(root: &Path, arena: usize) -> Result<(Stage, Vec<(Arc<Character>, Arc<MoveList>)>)> {
         let stage: Stage = tekken_sim::data::load(&root.join(format!("t4/force/stage_{arena:02}.json")))?;
         let mut kinds = vec![];
-        for k in 0..5 {
-            let ch = Character::load(&root.join(format!("t4/force/soldier_{k}.glb")))?;
+        for k in 0..KINDS {
+            let file = root.join(format!("t4/force/soldier_{k}.glb"));
+            // (the last, stage 3's alone, is not in an older pack: the one before stands in)
+            if k + 1 == KINDS && !kumite_fs::exists(&file) {
+                break;
+            }
+            let ch = Character::load(&file)?;
             let mut list = MoveList::load(&root.join(format!("t4/force/soldier_{k}.json"))).with_context(|| format!("Tekken 4's soldier {k}"))?;
             let mut ch = ch;
             ch.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * tekken::UNITS));

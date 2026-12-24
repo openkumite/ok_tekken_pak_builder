@@ -650,8 +650,11 @@ pub(crate) fn room_data(root: &Path) -> Result<(String, Costumes)> {
     for i in 0..NAMES.len() {
         feed(&format!("fighters/{i:02}.json"), Some(i))?;
     }
-    for i in 0..5 {
-        feed(&format!("force/soldier_{i}.json"), None)?;
+    for i in 0..tekken::t4::force::KINDS {
+        // (the last is not in an older pack)
+        if i + 1 < tekken::t4::force::KINDS || kumite_fs::exists(&root.join(format!("t4/force/soldier_{i}.json"))) {
+            feed(&format!("force/soldier_{i}.json"), None)?;
+        }
     }
     for (id, _) in t4front::FORCE_STAGES {
         feed(&format!("force/stage_{id:02}.json"), None)?;
