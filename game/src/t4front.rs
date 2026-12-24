@@ -80,9 +80,8 @@ struct Assets {
     frame: Layout,
     mode: Layout,
     select: Layout,
-    /// ARCADE's select (Europe's file 1392) and PRACTICE's (1396): VS BATTLE's nodes, a picture more before the cells.
-    /// shortcut: PCSX2 (t4eng8) shows ARCADE's select as scene 6's 3D one (CHOOSE YOUR FIGHTER, the 30 s timer, the
-    /// portrait and name bar, the IPU background), not this layout; upgrade by porting t4conv's `select.js`.
+    /// ARCADE's flat select (Europe's file 1392; [`Front::draw_select3d`] is its other one) and PRACTICE's (1396): VS
+    /// BATTLE's nodes, a picture more before the cells.
     arcade: Layout,
     practice: Layout,
     /// SURVIVAL's select and its RESULTS page (Europe's file 1395).
@@ -1136,15 +1135,18 @@ pub fn rank_label(place: usize) -> String {
 /// The line over the side no one plays (0x1E9F10 by the frame count gp-0x6460): none 16 frames of every 64, else 64
 /// frames each the prompt (0x1EA0A8: PRESS P2 START with a pad in its port, INSERT COIN without) and the credits
 /// (0x1E9E70: FREE PLAY with the pad, CREDIT 0 without; PCSX2 t4eng31 ARCADE, t4eng27 TEAM BATTLE).
-pub fn p2_prompt(t: u32, pad: bool) -> Option<&'static str> {
+pub fn join_prompt(t: u32, pad: bool, side: usize) -> Option<&'static str> {
     match (t & 0x30 != 0, t & 0x40 != 0, pad) {
         (false, ..) => None,
         (true, true, true) => Some("FREE PLAY"),
         (true, true, false) => Some("CREDIT 0"),
-        (true, false, true) => Some("PRESS P2 START"),
+        (true, false, true) => Some(["PRESS P1 START", "PRESS P2 START"][side]),
         (true, false, false) => Some("INSERT COIN"),
     }
 }
+
+/// The prompt's middle over each side.
+pub const JOIN_X: [f32; 2] = [146.0, 486.0];
 
 /// The VS select's cells (4 x 5, nodes 120 + k with pictures 3 + k): the roster index each shows (8: RANDOM).
 const CELL_ROSTER: [Option<usize>; 20] =
@@ -1375,6 +1377,8 @@ struct Ladder {
     /// TEAM BATTLE: P1's team (`player` its member now; the CPU's in `fights`, `at` its beaten), P1's beaten and each
     /// battle's (P1's, the CPU's, the winner).
     team: Option<Team>,
+    /// ARCADE: the challenger the next match is against, in the ladder opponent's place.
+    rival: Option<LocalPick>,
 }
 
 struct Team {
@@ -1391,6 +1395,21 @@ struct TeamPick {
     count: usize,
     counted: bool,
     picks: Vec<LocalPick>,
+}
+
+impl TeamPick {
+    fn new() -> Self {
+        Self { count: 4, counted: false, picks: Vec::new() }
+    }
+}
+
+/// The sides a player chooses on, on `mode`'s select: a run's player's, the challenger's too once in; else both.
+fn choosing(mode: Mode, seats: [bool; 2], team: &[Option<TeamPick>; 2]) -> [bool; 2] {
+    match mode {
+        Mode::Team => [true, team[1].is_some()],
+        m if m.solo() => seats,
+        _ => [true; 2],
+    }
 }
 
 struct Story {
@@ -2191,6 +2210,12 @@ pub struct Front {
     /// TEAM BATTLE's select's team.
     /// TEAM BATTLE's select: P1's side, P2's too after A NEW CHALLENGER!!
     team_pick: [Option<TeamPick>; 2],
+    /// The run's player's side: P2's once a challenger has taken ARCADE over (0x2A9878 +0x29).
+    pub side: usize,
+    /// The sides a player chooses on, on a run's select ([`choosing`]).
+    seats: [bool; 2],
+    /// A pad in P2's port (the prompt's words).
+    pub p2_pad: bool,
     /// A blocked pick remains editable. Show which slot needs another outfit.
     costume_notice: Option<(usize, u32)>,
     /// No one at P2's pads (the last step's).
@@ -2532,6 +2557,9 @@ impl Front {
             last_stage: if kumite_fs::exists(&root.join(format!("t4/stage_{FINAL_STAGE:02}.glb"))) { FINAL_STAGE } else { HON_MARU },
             force: None,
             team_pick: [None, None],
+            side: 0,
+            seats: [true, false],
+            p2_pad: false,
             costume_notice: None,
             cpu: false,
             seed: 0x1234_5678,
@@ -2779,13 +2807,14 @@ impl Front {
 
     fn mode_select_at(&mut self, cursor: usize) {
         // (0x1E1390: a mode entered from here starts a new streak)
-        self.streak = (0, 0);
+        (self.streak, self.side) = ((0, 0), 0);
         self.screen = Screen::Mode { cursor, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(cursor, 2, 0)], diff: None };
         (self.music, self.music_new, self.bg) = (None, true, None);
     }
 
     /// The title, its movie looping (none where the pack has no IPU movies: the pictures on black).
     fn title(&mut self) {
+        self.side = 0;
         self.screen = Screen::Title { frame: 0 };
         self.bg = crate::movie::Movie::load(&self.a.root.join("t4/front"), TITLE_MOVIE).map_err(|e| log::warn!("Tekken 4's title: {e:#}")).ok();
         if let Some(m) = self.bg.as_mut() {
@@ -2881,14 +2910,25 @@ impl Front {
             return self.arcade_vs();
         }
         if mode.ladder() {
+            // a challenger's match (0x1E8DD8): the run's player wins, the ladder goes on where it was; the challenger does,
+            // a new one on their side
+            if let Some(r) = self.ladder.as_mut().and_then(|l| l.rival.take()) {
+                if winner == Some(1 - self.side) {
+                    self.side = 1 - self.side;
+                    let mut ladder = self.new_ladder(mode, r.roster);
+                    ladder.player_button = r.button;
+                    self.ladder = Some(ladder);
+                }
+                return self.arcade_vs();
+            }
             match self.ladder.as_mut() {
-                Some(l) if winner == Some(0) && l.at + 1 < l.fights.len() => {
+                Some(l) if winner == Some(self.side) && l.at + 1 < l.fights.len() => {
                     l.at += 1;
                     self.arcade_vs();
                 }
                 // the ladder cleared (0x1E8E98 / 0x1E8FC8): the character's first clear opens the next fighter
                 // and TIME ATTACK shows its RESULTS, ARCADE its champion (scene 9), the records scene after both
-                Some(l) if winner == Some(0) => {
+                Some(l) if winner == Some(self.side) => {
                     let (player, time, timed) = (l.player, l.time, l.mode == Mode::TimeAttack);
                     let rows: Vec<_> = l.fights.iter().zip(std::mem::take(&mut l.splits)).map(|(f, (rounds, again))| StageTime { opponent: f.0, rounds, again }).collect();
                     self.ladder = None;
@@ -3859,12 +3899,13 @@ impl Front {
     /// won; the health carried over: SURVIVAL's P1's, TEAM BATTLE's winner's by [`team_carry`], the loser's
     /// next member full.
     pub fn add_time(&mut self, rounds: &[u32], winner: Option<usize>, health: [i32; 2]) {
-        let Some(l) = self.ladder.as_mut() else { return };
+        // (a challenger's match counts for no one's run)
+        let Some(l) = self.ladder.as_mut().filter(|l| l.rival.is_none()) else { return };
         let frames: u32 = rounds.iter().sum();
         match l.mode {
             // (SURVIVAL: the lost fight's too, PCSX2 t4eng27: TOTAL 00:00:29 after a 6 s win and a 24 s loss)
             Mode::Survival | Mode::Team => l.time += frames,
-            Mode::Arcade | Mode::TimeAttack if winner == Some(0) => {
+            Mode::Arcade | Mode::TimeAttack if winner == Some(self.side) => {
                 let mut split = rounds.to_vec();
                 if let Some(first) = split.first_mut() {
                     *first += l.lost;
@@ -3996,16 +4037,25 @@ impl Front {
             level: None,
             story: None,
             team: Some(team),
+            rival: None,
         }
     }
 
-    /// TEAM BATTLE against the CPU: P2's START in a battle (PCSX2 t4eng28 j0-j1: A NEW CHALLENGER!! over it, then both
-    /// sides' TEAM select, each team's size P1's so far); false elsewhere.
+    /// ARCADE and TEAM BATTLE against the CPU (0x2A987D): the other side's START in a fight (PCSX2 t4eng28 j0-j1: A NEW
+    /// CHALLENGER!! over it, then both sides' select, each TEAM's size P1's so far); false elsewhere.
     pub fn challenger(&mut self) -> bool {
+        self.sounds.clear();
+        if self.ladder.as_ref().is_some_and(|l| l.mode == Mode::Arcade && l.rival.is_none()) {
+            self.seats = [true; 2];
+            self.screen = Screen::Challenger { frame: 0 };
+            self.se(10);
+            return true;
+        }
         let Some(n) = self.ladder.as_ref().and_then(|l| l.team.as_ref()).filter(|t| !t.two).map(|t| t.members.len()) else { return false };
         self.ladder = None;
         self.screen = Screen::Challenger { frame: 0 };
         self.team_pick = [0, 1].map(|_| Some(TeamPick { count: n, counted: false, picks: Vec::new() }));
+        self.se(10);
         true
     }
 
@@ -4023,9 +4073,14 @@ impl Front {
         }
     }
 
-    /// TEAM BATTLE between two players (P2 a player's pad, not the CPU).
+    /// A challenger's match: ARCADE's or TEAM BATTLE's between two players.
     pub fn two_players(&self) -> bool {
-        self.ladder.as_ref().and_then(|l| l.team.as_ref()).is_some_and(|t| t.two)
+        self.ladder.as_ref().is_some_and(|l| l.rival.is_some() || l.team.as_ref().is_some_and(|t| t.two))
+    }
+
+    /// Does a player hold P2's pad here (a run on P2's side, a challenger's match or its select)?
+    pub fn p2_plays(&self) -> bool {
+        self.side == 1 || self.two_players() || matches!(&self.screen, Screen::Select { mode, .. } if mode.ladder() && choosing(*mode, self.seats, &self.team_pick)[1])
     }
 
     /// TEAM BATTLE's CPU for the battle now (0x1E9420, one human: +0x44 = the difficulty + 2 + rand(4), one more for the
@@ -4052,11 +4107,12 @@ impl Front {
         let label = |m: Mode| match m {
             Mode::TimeAttack => Some(Some("TIME ATTACK")),
             Mode::Story => Some(Some("STORY BATTLE")),
-            // (ARCADE: P2's side the prompt, [`p2_prompt`])
+            // (ARCADE: P2's side the prompt, [`join_prompt`])
             Mode::Arcade => Some(None),
             _ => None,
         };
-        self.ladder.as_ref().and_then(|l| Some((l.at + 1, l.time + l.lost, label(l.mode)?)))
+        // (0x1EB6B8: with two players neither side's)
+        self.ladder.as_ref().filter(|l| l.rival.is_none()).and_then(|l| Some((l.at + 1, l.time + l.lost, label(l.mode)?)))
     }
 
     /// The line over P2's side during CONTINUE? (PCSX2: PLEASE WAIT in ARCADE, the mode's name in STORY BATTLE).
@@ -4088,20 +4144,27 @@ impl Front {
         if mode == Mode::Survival {
             fights = vec![self.survival_fight(&[])];
         }
-        Ladder { mode, player, player_button: button_of(player), fights, at: 0, time: 0, lost: 0, splits: Vec::new(), carry: [None; 2], level: None, story: None, team: None }
+        Ladder { mode, player, player_button: button_of(player), fights, at: 0, time: 0, lost: 0, splits: Vec::new(), carry: [None; 2], level: None, story: None, team: None, rival: None }
     }
 
     /// The VS screen of the ladder's match now (STAGE n, FINAL STAGE).
     fn arcade_vs(&mut self) {
         let Some(l) = self.ladder.as_ref() else { return self.mode_select() };
         let Some(&(opp, st)) = l.fights.get(l.at) else { return self.mode_select() };
-        let rosters = [l.player, opp];
-        let fighters = rosters.map(|r| self.fighter_of(r));
+        // (a challenger's match on the arena the ladder is at)
+        // shortcut: its area is drawn anew as each fight's (the original's not traced); upgrade by keeping the last one's
+        let (opp, opp_button) = l.rival.map_or_else(|| (opp, button_of(opp)), |r| (r.roster, r.button));
+        let mut rosters = [l.player, opp];
         let mode = l.mode;
-        let buttons = match &l.team {
+        let mut buttons = match &l.team {
             Some(t) => [t.buttons[0].get(t.beaten).copied().unwrap_or_else(|| button_of(l.player)), t.buttons[1].get(l.at).copied().unwrap_or_else(|| button_of(opp))],
-            None => [l.player_button, button_of(opp)],
+            None => [l.player_button, opp_button],
         };
+        if self.side == 1 {
+            rosters.swap(0, 1);
+            buttons.swap(0, 1);
+        }
+        let fighters = rosters.map(|r| self.fighter_of(r));
         let area = Some(self.rand(AREAS.get(st).copied().unwrap_or(1)));
         self.picked = Some(Choice { mode, rosters, fighters, buttons, stage: 200 + st, area });
         self.screen = Screen::Vs { rosters, frame: 0, leave: None };
@@ -4158,7 +4221,21 @@ impl Front {
             fights.push((opp.unwrap_or(player), stage));
         }
         let story = Story { scripts, pages: list("pages").iter().filter_map(num).collect(), movies: list("movies").iter().filter_map(num).collect(), step: 0 };
-        Ladder { mode: Mode::Story, player, player_button: button_of(player), fights, at: 0, time: 0, lost: 0, splits: Vec::new(), carry: [None; 2], level: None, story: Some(story), team: None }
+        Ladder {
+            mode: Mode::Story,
+            player,
+            player_button: button_of(player),
+            fights,
+            at: 0,
+            time: 0,
+            lost: 0,
+            splits: Vec::new(),
+            carry: [None; 2],
+            level: None,
+            story: Some(story),
+            team: None,
+            rival: None,
+        }
     }
 
     /// STORY BATTLE's next step (0x1E5xxx's script): a page set, the VS screen and the fight, a movie; past this fight's
@@ -4328,7 +4405,8 @@ impl Front {
             _ => 0x118,
         });
         self.screen = Screen::Select { mode, sides: Box::new(cells.map(|cell| Side { cell, ..Side::default() })), stage: None, frame: 0, exit: None };
-        self.team_pick = [(mode == Mode::Team).then_some(TeamPick { count: 4, counted: false, picks: Vec::new() }), None];
+        self.team_pick = [(mode == Mode::Team).then(TeamPick::new), None];
+        self.seats = [self.side == 0, self.side == 1];
         // (the 3D select's sky: file 246's IPU movie)
         self.bg = (!self.flat_select(mode)).then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok()).flatten();
         if let Some(m) = self.bg.as_mut() {
@@ -4367,6 +4445,13 @@ impl Front {
         self.cpu = cpu;
         self.sounds.clear();
         self.music_new = false;
+        // (a run on P2's side: P2's pad leads its screens, the select's sides keep their own)
+        let raw = pads;
+        let mut pads = pads;
+        if self.side == 1 && !matches!(self.screen, Screen::Select { .. }) {
+            pads.swap(0, 1);
+            self.prev.swap(0, 1);
+        }
         self.costume_notice = self.costume_notice.and_then(|(p, n)| n.checked_sub(1).map(|n| (p, n)));
         let hit = |k: usize, f: fn(&Pad) -> bool| f(&pads[k]) && !f(&self.prev[k]);
         let ok = [0, 1].map(|k| hit(k, |p| p.buttons & 1 != 0 || p.start));
@@ -4377,7 +4462,8 @@ impl Front {
         let left = [0, 1].map(|k| hit(k, |p| p.left));
         let right = [0, 1].map(|k| hit(k, |p| p.right));
         let back = [0, 1].map(|k| hit(k, |p| p.buttons & 4 != 0));
-        let start = hit(0, |p| p.start);
+        let starts = [0, 1].map(|k| hit(k, |p| p.start));
+        let start = starts[0];
         let face = hit(0, |p| p.buttons & 0xF != 0);
         // (the PS2's own buttons where a page names them: square 1, triangle 2, cross 4, circle 8)
         let (square, triangle, cross, circle) = (hit(0, |p| p.buttons & 1 != 0), hit(0, |p| p.buttons & 2 != 0), hit(0, |p| p.buttons & 4 != 0), hit(0, |p| p.buttons & 8 != 0));
@@ -4390,7 +4476,7 @@ impl Front {
         let pressed = [8u8, 4, 1, 2].iter().position(|&b| pads[0].buttons & b != 0 && self.prev[0].buttons & b == 0);
         self.seed = self.seed.wrapping_add(1);
         let ok = if cpu { [ok[0], ok[0]] } else { ok };
-        self.prev = pads;
+        self.prev = raw;
         // (the boot's namco logo, then the opening)
         if self.boot < BOOT {
             self.boot += 1;
@@ -4624,8 +4710,9 @@ impl Front {
                     *n += 1;
                     if *n >= 47 && mode.ladder() {
                         // (a continue keeps the ladder's place with the new pick)
-                        let Some(pick) = sides[0].pick else { return };
+                        let Some(pick) = sides[self.side].pick else { return };
                         let (mode, player) = (*mode, pick.roster);
+                        let rival = sides[1 - self.side].pick.filter(|_| mode == Mode::Arcade);
                         match self.ladder.as_mut() {
                             Some(l) => (l.player, l.player_button) = (player, pick.button),
                             None if mode == Mode::Team => {
@@ -4656,6 +4743,9 @@ impl Front {
                                 }
                             }
                         }
+                        if let Some(l) = self.ladder.as_mut() {
+                            l.rival = rival;
+                        }
                         self.arcade_vs();
                         return;
                     }
@@ -4677,11 +4767,22 @@ impl Front {
                     }
                     return;
                 }
+                let on = choosing(*mode, self.seats, &self.team_pick);
+                // (0x1E4984: the other side's START joins ARCADE's and TEAM BATTLE's select, choosing from the next frame)
+                if let Some(k) = (0..2).find(|&k| matches!(mode, Mode::Arcade | Mode::Team) && !on[k] && starts[k] && *frame > 36) {
+                    self.seats[k] = true;
+                    if *mode == Mode::Team {
+                        self.team_pick[k] = Some(TeamPick::new());
+                    }
+                    let cell = self.progress.cells.filter(|_| self.progress.options.cursor_hold).map(|c| c[k]).filter(|&c| c < 20).unwrap_or([9, 10][k]);
+                    sides[k] = Side { cell, ..Side::default() };
+                    se.extend([10, 8]);
+                }
                 // TEAM BATTLE (PCSX2 t4eng27; both sides after A NEW CHALLENGER!!, t4eng28 j2-j6): left / right the team's
                 // size, a button sets it; then each member in turn, its slot lit, till the team is whole
-                let two = self.team_pick[1].is_some();
+                let two = on == [true; 2];
                 let mut held = [false; 2];
-                for k in 0..2 {
+                for k in (0..2).filter(|&k| on[k]) {
                     let Some(t) = self.team_pick[k].as_mut().filter(|_| *mode == Mode::Team) else { continue };
                     if !t.counted {
                         held[k] = true;
@@ -4706,8 +4807,7 @@ impl Front {
                         se.push(9);
                     }
                 }
-                // (ARCADE: P1's side alone; ARCADE and PRACTICE: no handicap, no session's wins)
-                let sides_on = if mode.solo() && !two { 1 } else { 2 };
+                // (ARCADE and PRACTICE: no handicap, no session's wins)
                 let after_pick = if *mode == Mode::Vs { 1 } else { 2 };
                 // PRACTICE / TRAINING (one path at 0x1E44B8 for modes 7 / 8; PCSX2 t4eng28 shots t0 / t1): P1 picks the CPU's too, once its own is
                 // set, the CPU's cursor starting on P1's pick
@@ -4715,7 +4815,7 @@ impl Front {
                 let extras = if extras_on(&self.progress, *mode) { self.extras.len() } else { 0 };
                 let p1 = |a: [bool; 2]| if by_p1 { [a[0]; 2] } else { a };
                 let (up, down, left, right, ok, alt, rk, back) = (p1(up), p1(down), p1(left), p1(right), p1(ok), p1(alt), p1(rk), p1(back));
-                for k in (0..sides_on).filter(|&k| !held[k]) {
+                for k in (0..2).filter(|&k| on[k] && !held[k]) {
                     if k == 1 && by_p1 && (sides[0].phase < 2 || sides[0].since == 0) {
                         sides[1] = Side { cell: sides[0].cell, ..Side::default() };
                         continue;
@@ -4814,14 +4914,14 @@ impl Front {
                         _ => {}
                     }
                 }
-                let on = if by_p1 && sides[0].phase < 2 { 1 } else { sides_on };
-                for s in &mut sides[..on] {
+                let looks = [on[0], on[1] && !(by_p1 && sides[0].phase < 2)];
+                for (_, s) in sides.iter_mut().enumerate().filter(|(k, _)| looks[*k]) {
                     let roster = s.pick.map_or_else(|| roster_of(&self.fighters, self.open, s.cell, *frame), |p| p.roster);
                     s.look.step(*frame, roster, s.cell == RANDOM_CELL, s.pick.is_some());
                 }
                 // (the PS2 leaves once the fighters are read from the disc, 0x202E10: the 3D select's flash is over by then)
                 let flash = if *mode == Mode::Team || self.progress.options.quick { 0 } else { 60 };
-                if mode.solo() && sides[..sides_on].iter().all(|s| s.phase == 2 && s.since >= flash) && exit.is_none() {
+                if mode.solo() && sides.iter().zip(on).all(|(s, on)| !on || s.phase == 2 && s.since >= flash) && exit.is_none() {
                     *exit = Some(0);
                 }
                 // both done: the VS session's last loser (else P1; 0x197BF8) picks the stage (left / right) and its area (up
@@ -5130,9 +5230,14 @@ impl Front {
             Screen::Challenger { frame } => {
                 *frame += 1;
                 if *frame >= 150 {
-                    let picks = std::mem::take(&mut self.team_pick);
-                    self.select(Mode::Team, self.first_cells());
-                    self.team_pick = picks;
+                    let (picks, seats, mut cells) = (std::mem::take(&mut self.team_pick), self.seats, self.first_cells());
+                    let run = self.ladder.as_ref().map(|l| l.player);
+                    // (0x1E52F8: the run's player's cursor on its fighter)
+                    if let Some(c) = run.filter(|_| seats == [true; 2]).and_then(|r| CELL_ROSTER.iter().position(|&c| c == Some(r))) {
+                        cells[self.side] = c;
+                    }
+                    self.select(if run.is_some() { Mode::Arcade } else { Mode::Team }, cells);
+                    (self.team_pick, self.seats) = (picks, seats);
                 }
             }
             // (0x2649E8's states: 1 / 2 the camera's 66 and 20 frames, 3 STAGE n CLEAR 32, 4.. 10 a count a frame of the
@@ -5295,7 +5400,16 @@ impl Front {
                     se.push(10);
                     let cell = |r: usize| CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9);
                     let (mode, player) = self.ladder.as_ref().map_or((Mode::Arcade, 0), |l| (l.mode, l.player));
-                    self.select(mode, [cell(player), 10]);
+                    let mut cells = [9, 10];
+                    cells[self.side] = cell(player);
+                    self.select(mode, cells);
+                }
+                // (0x1DE570: the other side's START during ARCADE's count: the ladder goes on as theirs, the loser out)
+                None if starts[1] && self.ladder.as_ref().is_some_and(|l| l.mode == Mode::Arcade) => {
+                    se.push(10);
+                    self.side = 1 - self.side;
+                    self.seats = [self.side == 0, self.side == 1];
+                    self.screen = Screen::Challenger { frame: 0 };
                 }
                 None => {
                     // (a face button skips a second once at or below 769)
@@ -6778,7 +6892,8 @@ impl Front {
         // (the pictures' numbers past the title: VS BATTLE's, ARCADE's and PRACTICE's one more)
         let o = l.nodes.get(&120).map_or(3, |n| n.image) - 3;
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { image: look.image.map(|i| i + o), ..look });
-        let sides = &sides[..if mode.solo() && self.team_pick[1].is_none() { 1 } else { 2 }];
+        let on = choosing(*mode, self.seats, &self.team_pick);
+        let shown = || sides.iter().enumerate().filter(|(k, _)| on[*k]);
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
         let [smoke, bar, _] = mode.scheme();
         fr(0, Look { color: Some(smoke), wide: self.wide, ..Look::default() });
@@ -6798,10 +6913,10 @@ impl Front {
         // the grid: frames (additive) and pictures, a cell under a choosing cursor lighter (EXTRA FIGHTERS: the page of
         // the first side still choosing, cells 20 on its second's, their faces)
         // shortcut: one page shown, the other side's cursor hidden while on the other; upgrade to a grid a side
-        let page = sides.iter().find(|sd| sd.phase == 0).unwrap_or(&sides[0]).cell / 20 * 20;
+        let page = shown().find(|(_, sd)| sd.phase == 0).map_or(&sides[0], |(_, sd)| sd).cell / 20 * 20;
         for k in 0..20 {
             s(100 + k, Look::default());
-            let lit = sides.iter().any(|sd| sd.cell == page + k as usize && sd.phase == 0);
+            let lit = shown().any(|(_, sd)| sd.cell == page + k as usize && sd.phase == 0);
             let c = if lit { 0.66 } else { 0.5 };
             if page > 0 {
                 if let Some(e) = self.extras.get(k as usize) {
@@ -6814,7 +6929,7 @@ impl Front {
         }
         let cell_at = |id: i32| l.nodes.get(&id).map(|n| [n.m[3][0], n.m[3][1]]).unwrap_or_default();
         // (TEAM BATTLE: the member picked last, its name and SELECTED till the next pick; while its size is set, neither)
-        for (k, sd) in sides.iter().enumerate() {
+        for (k, sd) in shown() {
             let team = self.team_pick[k].as_ref().filter(|_| *mode == Mode::Team);
             let (picked, counting) = (team.and_then(|t| t.picks.last().map(|p| p.roster)), team.is_some_and(|t| !t.counted));
             let image = 3 + sd.cell as i32;
@@ -6885,6 +7000,7 @@ impl Front {
             }
             s(402 + o, Look::default());
         }
+        self.draw_join(painter, v, art, *mode, *frame);
         if let Some(n) = exit.filter(|_| *mode != Mode::Vs) {
             fill(painter, v, [0, 0, 0], n as f32 / 47.0);
         }
@@ -6915,6 +7031,16 @@ impl Front {
         }
         if let Some(n) = exit {
             fill(painter, v, [0, 0, 0], *n as f32 / 47.0);
+        }
+    }
+
+    /// ARCADE's and TEAM BATTLE's selects over the side no one chooses on (0x1E9F10 at x 140 + 340 a side, y 4; PCSX2
+    /// t4eng8 a0-a3): [`join_prompt`].
+    fn draw_join(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, mode: Mode, frame: u32) {
+        let on = choosing(mode, self.seats, &self.team_pick);
+        let Some(k) = (0..2).find(|&k| matches!(mode, Mode::Arcade | Mode::Team) && !on[k] && frame > 36) else { return };
+        if let Some(text) = join_prompt(frame, k == 0 || self.p2_pad, k) {
+            glyphs(painter, v, art, &self.a.root, &self.hud, text, 23, (Some(JOIN_X[k]), 11.0), 0.52, Color32::WHITE);
         }
     }
 
@@ -6978,7 +7104,9 @@ impl Front {
         painter.add(g);
         draw("t4/front/f239_05.png".into(), rect(left, 294.0 + drop, right, 448.0 + drop), None, grey, 1.0, false);
         // (PRACTICE / TRAINING: the CPU's side once P1's own is set)
-        let n_sides = if mode.solo() || matches!(mode, Mode::Practice | Mode::Training) && sides[0].phase < 2 { 1 } else { 2 };
+        let mut on = choosing(mode, self.seats, &self.team_pick);
+        on[1] &= !matches!(mode, Mode::Practice | Mode::Training) || sides[0].phase == 2;
+        let shown = || sides.iter().enumerate().filter(|(k, _)| on[*k]);
         // the portraits (244 x 306 at z 750, turned): sliding in over the first 30 frames, out on the exit; ARCADE's
         // other side its frame alone (PCSX2)
         for (k, sd) in sides.iter().enumerate() {
@@ -6996,7 +7124,7 @@ impl Front {
             let (now, was, n) = sd.look.portrait;
             let new = ease(n as f32, 12.0);
             for (r, a) in [(was, 1.0 - new), (now, if was.is_some() || n < 12 { new } else { 1.0 })] {
-                let Some(r) = r.filter(|_| k < n_sides && a > 0.0) else { continue };
+                let Some(r) = r.filter(|_| on[k] && a > 0.0) else { continue };
                 // (EXTRA FIGHTERS: its own portrait, plain)
                 if let Some(e) = r.checked_sub(EXTRA_ROSTER).and_then(|i| self.extras.get(i)) {
                     draw(e.portrait.clone(), q, None, grey, a, false);
@@ -7016,19 +7144,19 @@ impl Front {
             if now.is_some_and(|r| r >= EXTRA_ROSTER) {
                 continue;
             }
-            let tint = now.filter(|_| k < n_sides).and_then(|r| SELECT_TINT.get(*ROSTER_IMG.get(r)?)).copied().unwrap_or([128.0; 3]);
+            let tint = now.filter(|_| on[k]).and_then(|r| SELECT_TINT.get(*ROSTER_IMG.get(r)?)).copied().unwrap_or([128.0; 3]);
             draw("t4/front/portraits_27.png".into(), q, Some([0.5, 0.5, 244.0, 306.0]), tint, ease(fe + 1.0, 30.0), true);
         }
+        let page = shown().next().map_or(0, |(_, sd)| sd.cell / 20 * 20);
         // the grid's tiles (the frame 112:26 additive, the picture), scaled in from twice their size from frame 20
         let tk = fe - 20.0;
         if tk >= 0.0 {
             let (scale, alpha) = (2.0 - ease(tk, 16.0), ease(tk, 16.0) * fade_out);
-            // (EXTRA FIGHTERS' page: P1's cursor's)
-            let page = sides[0].cell / 20 * 20;
+            // (EXTRA FIGHTERS' page: the first side's cursor's)
             for c in 0..20 {
                 draw("t4/front/f241_26.png".into(), tile(c, 54.0 * scale, 56.0 * scale), Some([0.5, 0.5, 54.0, 56.0]), grey, alpha, true);
-                let lit = sides.iter().take(n_sides).any(|sd| sd.cell == page + c && sd.phase == 0);
-                let flash = (sides.iter().take(n_sides).filter(|sd| sd.cell == page + c)).filter_map(|sd| sd.look.flash.filter(|&n| n < 60)).min();
+                let lit = shown().any(|(_, sd)| sd.cell == page + c && sd.phase == 0);
+                let flash = shown().filter(|(_, sd)| sd.cell == page + c).filter_map(|(_, sd)| sd.look.flash.filter(|&n| n < 60)).min();
                 let col = flash.map_or(if lit { 168.0 } else { 128.0 }, |n| 192.0 + 64.0 * (3.0 * n as f32).to_radians().cos());
                 let face = |file: String, uv: Option<[f32; 4]>| draw(file, tile(c, 48.0 * scale, 50.0 * scale), uv, [col; 3], alpha, false);
                 if page > 0 {
@@ -7047,20 +7175,24 @@ impl Front {
         }
         // the cursors' rings (72 breathing by 4, turning 5.625 degrees a frame) and their 1P / CPU marks
         let rings = f >= 36 && exit.is_none();
-        for (k, sd) in sides.iter().take(n_sides).enumerate().filter(|(_, sd)| rings && sd.phase == 0 && sd.cell / 20 == sides[0].cell / 20) {
+        for (k, sd) in shown().filter(|(_, sd)| rings && sd.phase == 0 && sd.cell / 20 * 20 == page) {
             let size = 72.0 + 4.0 * ((fe * 7.5).to_radians().sin() - 1.0);
             let spin = (fe * 5.625 + 60.0 * k as f32).to_radians();
             let [cx, cy] = cell_pos(sd.cell % 20);
             let m = mul4(&obj_zyx([0.0, 0.0, spin], [cx, cy, 0.0]), &grid());
             draw("t4/front/f239_00.png".into(), quad3(size, size).map(|p| project(xf(&m, p))), Some([0.5, 0.5, 72.0, 72.0]), RING_COL[k], 1.0, true);
             let c = project(xf(&mul4(&translate([cx, cy, 0.0]), &grid()), [0.0; 3]));
-            let (mark, dy) = if k == 0 { (8, -22.0) } else { (14, 22.0) };
-            draw(format!("t4/front/f239_{mark:02}.png"), rect(c[0] - 20.0, c[1] + dy - 9.5, c[0] + 20.0, c[1] + dy + 9.5), Some([0.0, 0.0, 40.0, 19.0]), grey, 1.0, false);
+            let (mark, dy, w) = match k {
+                0 => (8, -22.0, 40.0),
+                _ if matches!(mode, Mode::Practice | Mode::Training) => (14, 22.0, 56.0),
+                _ => (9, 22.0, 40.0),
+            };
+            draw(format!("t4/front/f239_{mark:02}.png"), rect(c[0] - w / 2.0, c[1] + dy - 9.5, c[0] + w / 2.0, c[1] + dy + 9.5), Some([0.0, 0.0, w, 19.0]), grey, 1.0, false);
         }
         // the name bars: 3D boxes turned 22.5 degrees, their gloss and shadow, then the name plates (file 240)
         if f >= 24 {
             let turn = 30.0f32.to_radians();
-            let bars = sides.iter().take(n_sides).enumerate().flat_map(|(k, sd)| {
+            let bars = shown().flat_map(|(k, sd)| {
                 let (now, was, n) = sd.look.bar;
                 let e = ease(n as f32, 12.0);
                 [(k, was.filter(|_| n < 12), BAR_YAW + turn * e, 1.0 - e), (k, now, BAR_YAW - turn * (1.0 - e), e)]
@@ -7098,6 +7230,7 @@ impl Front {
             draw("t4/front/f239_07.png".into(), rect(116.0, 0.5, 524.0, 55.5), None, grey, hud, true);
             draw("t4/front/f239_06.png".into(), rect(left, 0.0, right, 56.0), None, grey, hud, true);
         }
+        self.draw_join(painter, v, art, mode, f);
         // the timer: its shadow growing in, the seconds in the glyph font, mirrored faintly under
         let ps = ease(fe, 30.0);
         if ps > 0.0 {
@@ -7336,6 +7469,8 @@ impl Front {
                     let n = l.team.as_ref().map_or(0, |t| t.battles.len()) + 1;
                     vec![line("BATTLE".into(), 6, 2, 44.0), line(n.to_string(), 6, 3, 70.0)]
                 }
+                // (0x1DF6E4: no title over a challenger's match)
+                (Some(Mode::Arcade), Some(l)) if l.rival.is_some() => Vec::new(),
                 (Some(m), Some(l)) if m.ladder() && l.at + 1 == l.fights.len() => vec![line("FINAL STAGE".into(), 6, 2, 44.0)],
                 (Some(m), Some(l)) if m.ladder() => vec![line(format!("STAGE {}", l.at + 1), 6, 2, 44.0)],
                 _ => vec![line("VS BATTLE".into(), 6, 2, 44.0), line((self.wins.iter().sum::<u32>() + 1).to_string(), 6, 3, 70.0)],
@@ -7860,6 +7995,83 @@ mod tests {
         assert_eq!(after(&[Some(0), Some(0), Some(1)]), (1, 1));
         assert_eq!(after(&[Some(1), None]).1, 0);
         assert_eq!(streak((1, 999), Some(1)), (1, 999));
+    }
+
+    /// ARCADE's challenger (0x1DE650, 0x1E8DD8): both choose, then a match in the ladder opponent's place; the run's player
+    /// wins, the ladder goes on where it was; the challenger does, a new one on their side; CONTINUE?'s taken over goes on.
+    #[test]
+    fn a_challenger_in_arcade_takes_the_run_by_winning() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        f.boot = BOOT;
+        let (none, start) = (Pad::default(), Pad { start: true, ..Pad::default() });
+        // (the sides `picks` press their button once the select takes it, till the VS screen's match)
+        fn play(f: &mut Front, picks: [bool; 2]) -> ([usize; 2], usize) {
+            for n in 0..1200 {
+                let pads = picks.map(|p| Pad { buttons: u32::from(p && n % 40 == 39) as _, ..Pad::default() });
+                f.step(pads, false);
+                if matches!(f.screen, Screen::Vs { .. }) {
+                    return f.picked.as_ref().map(|c| (c.rosters, c.stage)).expect("the match");
+                }
+            }
+            panic!("no match")
+        }
+        f.select(Mode::Arcade, [9, 10]);
+        let first = play(&mut f, [true, false]);
+        let me = first.0[0];
+        assert!(!f.two_players() && f.time_attack().is_some());
+        f.after_match(Mode::Arcade, Some(0), [0; 2]);
+        let next = f.ladder.as_ref().map(|l| l.fights[1]).expect("the ladder");
+        // in a fight
+        assert!(f.challenger() && f.challenging() && !f.sounds.is_empty());
+        (0..150).for_each(|_| f.step([none; 2], false));
+        assert!(matches!(f.screen, Screen::Select { mode: Mode::Arcade, .. }) && f.p2_plays());
+        let versus = play(&mut f, [true, true]);
+        assert_eq!((versus.0[0], versus.1), (me, 200 + next.1));
+        assert!(f.two_players() && !f.challenger() && f.banners().is_empty() && f.time_attack().is_none());
+        // the run's player wins
+        f.add_time(&[600], Some(0), [100, 0]);
+        f.after_match(Mode::Arcade, Some(0), [0; 2]);
+        assert_eq!((f.side, f.ladder.as_ref().map(|l| (l.at, l.fights[1], l.time))), (0, Some((1, next, 0))));
+        assert_eq!(f.picked.as_ref().map(|c| c.rosters), Some([me, next.0]));
+        // the challenger does
+        assert!(f.challenger());
+        (0..150).for_each(|_| f.step([none; 2], false));
+        let them = play(&mut f, [true, true]).0[1];
+        f.after_match(Mode::Arcade, Some(1), [0; 2]);
+        assert_eq!((f.side, f.ladder.as_ref().map(|l| (l.at, l.player))), (1, Some((0, them))));
+        assert_eq!(f.picked.as_ref().map(|c| c.rosters[1]), Some(them));
+        // their wins and losses are side 2's
+        f.after_match(Mode::Arcade, Some(1), [0; 2]);
+        assert_eq!(f.ladder.as_ref().map(|l| l.at), Some(1));
+        f.after_match(Mode::Arcade, Some(0), [0; 2]);
+        assert!(matches!(f.screen, Screen::Continue { .. }));
+        // the other side's START in the count takes the ladder over
+        f.step([start, none], false);
+        assert!(f.challenging() && f.side == 0);
+        (0..150).for_each(|_| f.step([none; 2], false));
+        let over = play(&mut f, [true, false]);
+        assert_eq!((f.side, f.two_players(), f.ladder.as_ref().map(|l| (l.at, l.player))), (0, false, Some((1, over.0[0]))));
+        f.mode_select();
+        assert_eq!(f.side, 0);
+    }
+
+    #[test]
+    fn the_other_sides_start_joins_arcades_and_team_battles_select() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        f.boot = BOOT;
+        let start = Pad { start: true, ..Pad::default() };
+        for (mode, joins) in [(Mode::Arcade, true), (Mode::Team, true), (Mode::TimeAttack, false), (Mode::Survival, false)] {
+            f.select(mode, [9, 10]);
+            (0..60).for_each(|_| f.step([Pad::default(); 2], false));
+            assert!(!f.p2_plays());
+            f.step([Pad::default(), start], false);
+            assert_eq!(f.p2_plays(), joins, "{mode:?}");
+            // (the press that joins picks nothing)
+            f.step([Pad::default(), start], false);
+            assert!(matches!(&f.screen, Screen::Select { sides, .. } if sides[1].pick.is_none()));
+        }
     }
 
     #[test]
@@ -8471,9 +8683,10 @@ mod tests {
     }
 
     #[test]
-    fn p2_prompt_turns_every_64_frames() {
-        assert_eq!([0, 16, 64, 80].map(|t| p2_prompt(t, true)), [None, Some("PRESS P2 START"), None, Some("FREE PLAY")]);
-        assert_eq!([16, 80].map(|t| p2_prompt(t, false)), [Some("INSERT COIN"), Some("CREDIT 0")]);
+    fn join_prompt_turns_every_64_frames() {
+        assert_eq!([0, 16, 64, 80].map(|t| join_prompt(t, true, 1)), [None, Some("PRESS P2 START"), None, Some("FREE PLAY")]);
+        assert_eq!(join_prompt(16, true, 0), Some("PRESS P1 START"));
+        assert_eq!([16, 80].map(|t| join_prompt(t, false, 1)), [Some("INSERT COIN"), Some("CREDIT 0")]);
     }
 
     #[test]
