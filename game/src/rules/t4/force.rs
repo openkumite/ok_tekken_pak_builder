@@ -2281,8 +2281,8 @@ mod tests {
         let video = "f,n*2,f*30,1,n*4,2,n*16,1+2,n*25";
         // (PCSX2's measurement t4ai2_s/ps/m.py: walking in two of four rounds of seven presses 7 frames apart)
         let mash = [true, true, false, false].map(|walk| ["1", "1", "2", "3", "4", "1", "2"].map(|b| if walk { format!("f+{b}*7,f*7") } else { format!("{b}*7,n*7") }).join(",")).join(",");
-        // PCSX2 (stage 1, MEDIUM; t4ai2_s/ps): stands of 250 frames at most idle (few runs: ours go from 210 to 650 by
-        // rand()'s seed, so the middle of nine is held to 400), 1090 mashing; lies of 111 frames at
+        // PCSX2 (stage 1, MEDIUM; t4ai2_s/ps): stands of 250 frames at most idle (one seed: ours go from 210 to 670 by
+        // rand()'s, still 56..74 % of the time against its 65 %, so the middle of nine is held to 400), 1090 mashing; lies of 111 frames at
         // most (the wake-up 0x1D1678 by 180); 3 soldiers at once attacking in 1.2 % of the frames mashing, 0 idle (the
         // PS2's Force has one player: the crowd is measured alone)
         let mut idle: Vec<u32> = (1..=9).map(|k| soldiers(&root, 1, 60 * 60, "n", k * 7919).0).collect();

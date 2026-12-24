@@ -373,8 +373,8 @@ impl<'a> Run<'a> {
         let own = l.moves.moves.len();
         if d & 0x8000 != 0 {
             let a = l.alias(u32::from(d & 0x7FFF));
-            // (TEKKEN FORCE [V PCSX2 walk 361]; VS keeps the lent list's, unproven against PCSX2's VS)
-            MOVE | (a & !super::OWN) as i32 | if a & super::OWN != 0 && self.force.is_some() { HOME } else { e.1 }
+            // (0x1A0420: a move of its own list +0x54, whatever list it plays from)
+            MOVE | (a & !super::OWN) as i32 | if a & super::OWN != 0 { HOME } else { e.1 }
         } else if usize::from(d) < own || self.ol.moves.moves.len() < own {
             MOVE | e.1 | i32::from(d)
         } else {
@@ -788,9 +788,8 @@ impl Run<'_> {
         self.s.set(0xE4, self.s.w(0xE0));
         self.s.set(0xD8, 0);
         self.s.set(0xE0, 0);
-        // (TEKKEN FORCE reads its full health +0x6C0; VS and TAG BRAWL keep main's constant, unproven against PCSX2's VS)
-        let full = if self.force.is_some() { self.op.max_health } else { super::HEALTH };
-        if (full << 16) / 10 >= self.op.health << 16 {
+        // (its full health +0x6C0, 0x1C65F0)
+        if (self.op.max_health << 16) / 10 >= self.op.health << 16 {
             for o in [0x35C, 0x352, 0x354, 0x35A] {
                 self.s.seth(o, 0);
             }
@@ -884,12 +883,8 @@ impl Run<'_> {
         } else {
             self.s.add(0x2A0, 1);
         }
-        // (0x1C6BD0: recovering counts as coming too [V PCSX2 Force walk]; VS keeps its rule, unproven against PCSX2's VS)
-        let coming = if self.force.is_some() {
-            self.s.w(0x2A0) > 0 || o.u8(0x30) != 0 && op_f <= i32::from(o.u8(0x31)) + 1
-        } else {
-            self.s.w(0x2A0) <= 0 && o.u8(0x30) != 0 && op_f <= i32::from(o.u8(0x31)) + 1
-        };
+        // (0x1C6BD0: recovering counts as coming too, in every mode)
+        let coming = self.s.w(0x2A0) > 0 || o.u8(0x30) != 0 && op_f <= i32::from(o.u8(0x31)) + 1;
         self.s.set(0x29C, coming as i32);
         if coming && op_f < i32::from(o.u8(0x30)) - 3 {
             self.s.add(0xB8, 1);
