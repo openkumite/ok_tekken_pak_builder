@@ -2261,7 +2261,7 @@ const FORCE_PAUSE: [usize; 5] = [1, 12, 2, 10, 9];
 const FIGHT_LOOK: [(usize, i32, usize); 6] = [(1, 3, 0), (2, 4, 1), (11, 5, 2), (10, 6, 7), (9, 7, 8), (12, 8, 9)];
 /// DIFFICULTY LEVEL's pictures, EASY to ULTRA HARD.
 const DIFFICULTY_PICS: [i32; 5] = [11, 10, 12, 13, 14];
-/// The pause's intro (0x273578): the bars grow over 6 frames, the rows come by 16, no input before its end.
+/// The pause's intro (0x273578, FREESTYLE's 0x2700C8): the bars grow over 6 frames, the rows come by 16, no input before its end.
 const PAUSE_INTRO: u32 = 17;
 /// RETURN TO MODE SELECT's square, YES / NO not picked.
 const GREY: [f32; 3] = [0.314; 3];
@@ -3004,9 +3004,7 @@ impl Front {
         };
         // (0x1A9610: the row kept but for the last one; FREESTYLE's is MODE SELECT)
         let at = if mode == Mode::Practice || self.pause_at + 1 >= shown.len() { 0 } else { self.pause_at };
-        // shortcut: FREESTYLE's menu has no intro; upgrade from 0x26E0D0
-        let intro = if mode == Mode::Practice { PAUSE_INTRO } else { 0 };
-        self.pause = Some(Pause { cursor: shown[at], frame: 0, rows, roster, list: None, shown, setup: None, mode, intro, ask: None, how: false });
+        self.pause = Some(Pause { cursor: shown[at], frame: 0, rows, roster, list: None, shown, setup: None, mode, intro: 0, ask: None, how: false });
         // (the START that opened it is held)
         self.prev = [Pad { start: true, ..Pad::default() }; 2];
         self.sounds.clear();
@@ -3149,7 +3147,7 @@ impl Front {
                 let (exit, sound) = setup_step(&mut self.controls, &self.held, setup, pads, prev);
                 se = sound;
                 if exit {
-                    (p.setup, p.intro) = (None, if p.shown == ALL_ROWS { PAUSE_INTRO } else { 0 });
+                    (p.setup, p.intro) = (None, 0);
                 }
             } else if p.how {
                 if face {
@@ -3173,7 +3171,7 @@ impl Front {
                             };
                             se = Some(11);
                         } else if ok || back {
-                            (p.list, p.intro) = (None, if p.shown == ALL_ROWS { PAUSE_INTRO } else { 0 });
+                            (p.list, p.intro) = (None, 0);
                             se = Some(8);
                         }
                     }
@@ -3268,8 +3266,19 @@ impl Front {
             return self.draw_fight_pause(painter, v, art, p, grown);
         }
         let l = &a.freestyle;
-        s(l, 5, Look::default());
-        s(l, 7, Look::default());
+        // (0x2700C8: the title in from x -204 and the help's box grown over 8 frames, a row a frame from the 6th, its line
+        // from the bottom up, the rest at the end)
+        let come = p.intro.min(8) as f32 / 8.0;
+        let dx = (-204.0 - l.nodes.get(&5).map_or(0.0, |n| n.m[3][0])) * (1.0 - come);
+        s(l, 5, Look { dx, ..Look::default() });
+        s(l, 7, Look { sy: Some(come), ..Look::default() });
+        if p.intro < PAUSE_INTRO {
+            for i in 0..PAUSE_ROWS.min(p.intro.saturating_sub(6) as usize) {
+                s(l, 109 - i as i32, Look::default());
+                s(l, 200 + i as i32, Look { color: Some(NORM), ..Look::default() });
+            }
+            return;
+        }
         let pulse = ((p.frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
         let sep_y = |r: usize| l.nodes.get(&(100 + r as i32)).map_or(0.0, |n| n.m[3][1]);
         if let Some(hl) = l.nodes.get(&110) {
@@ -7247,14 +7256,21 @@ mod tests {
             out.or_else(|| f.step_pause([none; 2]))
         };
         let row = |f: &Front| f.pause.as_ref().map(|p| p.cursor);
-        for (mode, cpu, rows) in
-            [(Mode::Arcade, true, &FIGHT_ROWS[..]), (Mode::Story, true, &FIGHT_ROWS), (Mode::Vs, false, &TRAINING_ROWS), (Mode::Survival, true, &TRAINING_ROWS), (Mode::Force, true, &FORCE_PAUSE)]
-        {
+        for (mode, cpu, rows) in [
+            (Mode::Arcade, true, &FIGHT_ROWS[..]),
+            (Mode::Practice, true, &ALL_ROWS),
+            (Mode::Story, true, &FIGHT_ROWS),
+            (Mode::Vs, false, &TRAINING_ROWS),
+            (Mode::Survival, true, &TRAINING_ROWS),
+            (Mode::Force, true, &FORCE_PAUSE),
+        ] {
             open(&mut f, mode, cpu);
             assert_eq!(f.pause.as_ref().map(|p| p.shown), Some(rows));
             assert_eq!(press(&mut f, start), Some(PauseAction::Resume));
         }
         // no input in the intro
+        f.open_pause(Vec::new(), None, Mode::Practice, true);
+        assert_eq!((press(&mut f, down), row(&f)), (None, Some(0)));
         f.open_pause(Vec::new(), None, Mode::Arcade, true);
         assert_eq!((press(&mut f, down), row(&f)), (None, Some(1)));
         (0..PAUSE_INTRO).for_each(|_| assert_eq!(f.step_pause([none; 2]), None));
