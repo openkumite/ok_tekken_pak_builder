@@ -28,7 +28,7 @@ fn tekken4_fighters_stand_on_the_ground() {
     });
     for ((v, frames), log) in runs.iter().zip(&logs) {
         // (its wall reactions up to this moment: the round's last moment has them all)
-        let seen: Vec<String> = log.lines().filter_map(|l| l.split_once("ttt: wall ")).map(|(_, w)| w.split(':').next().unwrap_or_default().to_string()).collect();
+        let seen: Vec<String> = log.lines().filter_map(|l| l.split_once(": wall ")).map(|(_, w)| w.split(':').next().unwrap_or_default().to_string()).collect();
         walls.insert(v, seen);
         // ("I foot_X: Y ground G gap D own C at X Z")
         let num = |f: &str, k: usize| f.split_whitespace().nth(k).and_then(|d| d.parse::<f32>().ok()).unwrap();

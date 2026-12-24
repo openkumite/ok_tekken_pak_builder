@@ -27,7 +27,7 @@ fn tekken4_fighters_stay_out_of_the_walls() {
         if !log.contains("after 3600 frames") {
             return eprintln!("skipping: no fight drawn (a GPU?):\n{log}");
         }
-        walls += log.matches("ttt: wall ").count();
+        walls += log.matches(": wall ").count();
         bad.extend(log.lines().filter_map(|l| l.split_once("inwall ")).map(|(_, l)| format!("arena {v} {fighters:?}: {l}")).take(5));
     }
     eprintln!("{walls} wall reactions");

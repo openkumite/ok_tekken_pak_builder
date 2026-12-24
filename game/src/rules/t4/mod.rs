@@ -2008,6 +2008,12 @@ impl T4Fight {
         self.wins.iter().all(|&n| n >= self.rounds_to_win)
     }
 
+    /// The match's winner (Some(None): drawn), None while rounds are left.
+    pub fn decided(&self) -> Option<Option<usize>> {
+        let won = (0..2).find(|&k| self.wins[k] >= self.rounds_to_win)?;
+        Some((!self.drawn()).then_some(won))
+    }
+
     /// Whose result it is: the round's winner, or who took the match by a drawn round.
     fn taken(&self, w: Option<usize>) -> Option<usize> {
         w.or_else(|| (0..2).find(|&k| self.wins[k] >= self.rounds_to_win && !self.drawn()))

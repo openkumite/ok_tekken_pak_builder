@@ -205,6 +205,16 @@ fn quad(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, file: 
     painter.add(m);
 }
 
+/// The VS session's streak after a match `winner` won (None: drawn, 0x1DEA30): one more, at most 999, or the other side's
+/// first (0x1DEA68).
+pub fn streak((side, n): (usize, u32), winner: Option<usize>) -> (usize, u32) {
+    match winner {
+        Some(w) if w == side => (w, (n + 1).min(999)),
+        Some(w) => (w, 1),
+        None => (side, 0),
+    }
+}
+
 /// A rectangle of the screen in one colour (fades).
 /// A line of the glyph font (hud.json's `banners.glyphs`: type 2's 30 x 30 glyphs 27 apart, at `scale`) in palette
 /// `palette` times `tint`, its middle at (`x`, `y`) (`x` None: the screen's).
@@ -1742,6 +1752,8 @@ pub struct Front {
     seed: u32,
     /// The wins of the VS session (P1, P2, draws).
     wins: [u32; 3],
+    /// The side that won the VS session's last match and its wins in a row (0x35A460, gp-0x5310).
+    pub streak: (usize, u32),
     /// The fight UI's document (`t4/ui/hud.json`: the banners' font for the VS screen's title).
     pub hud: Value,
     /// A movie to play now (`t4/video/NN`; taken by the app), then this front end again.
@@ -1997,6 +2009,7 @@ impl Front {
             music: None,
             music_new: false,
             wins: [0; 3],
+            streak: (0, 0),
             hud: tekken_sim::data::load(&root.join("t4/ui/hud.json")).unwrap_or_default(),
             movie: None,
             bg: None,
@@ -2212,6 +2225,8 @@ impl Front {
     }
 
     fn mode_select_at(&mut self, cursor: usize) {
+        // (0x1E1390: a mode entered from here starts a new streak)
+        self.streak = (0, 0);
         self.screen = Screen::Mode { cursor, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(cursor, 2, 0)], diff: None };
         (self.music, self.music_new, self.bg) = (None, true, None);
     }
@@ -2341,7 +2356,13 @@ impl Front {
         }
         if mode == Mode::Vs {
             self.wins[winner.unwrap_or(2)] += 1;
+            self.streak = streak(self.streak, winner);
         }
+        self.select_again(mode, last);
+    }
+
+    /// The select with the last match's fighters under the cursors.
+    pub fn select_again(&mut self, mode: Mode, last: [usize; 2]) {
         let cell = |r: usize| r.checked_sub(EXTRA_ROSTER).map_or_else(|| CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9), |i| 20 + i);
         self.select(mode, [cell(last[0]), cell(last[1])]);
     }
@@ -6368,6 +6389,15 @@ mod tests {
         f.after_match(Mode::Team, Some(1), [18, 0]);
         let Screen::TeamResults { battles, .. } = &f.screen else { panic!("RESULTS") };
         assert_eq!(battles.iter().map(|b| b.2).collect::<Vec<_>>(), [Some(0), Some(1), Some(1)]);
+    }
+
+    #[test]
+    fn a_streak_is_the_last_winners_and_a_draw_ends_it() {
+        let after = |w: &[Option<usize>]| w.iter().fold((0, 0), |s, &w| streak(s, w));
+        assert_eq!(after(&[Some(0), Some(0)]), (0, 2));
+        assert_eq!(after(&[Some(0), Some(0), Some(1)]), (1, 1));
+        assert_eq!(after(&[Some(1), None]).1, 0);
+        assert_eq!(streak((1, 999), Some(1)), (1, 999));
     }
 
     #[test]
