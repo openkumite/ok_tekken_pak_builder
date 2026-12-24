@@ -368,6 +368,31 @@ pub struct T4Fight {
     paired: extra::Paired,
 }
 
+/// The aim of a camera at `eye` on `at` with its shake (0x2174F8): the look's pitch up by the first, turned by the second.
+fn shaken(eye: Vec3, at: Vec3, [pitch, yaw]: [f32; 2]) -> Vec3 {
+    let d = at - eye;
+    let flat = d.x.hypot(d.z);
+    if flat == 0.0 || pitch == 0.0 && yaw == 0.0 {
+        return at;
+    }
+    let d = Vec3::new(d.x, flat * ((d.y / flat).atan() + pitch).tan(), d.z);
+    eye + glam::Quat::from_rotation_y(-yaw) * d
+}
+
+/// Each arena's own ground (0x31F700 +0x10, by its number), where its floor's polygons name none.
+const GROUNDS: [u8; 18] = [1, 1, 1, 0, 1, 0, 1, 1, 1, 2, 1, 2, 2, 0, 1, 5, 5, 5];
+
+/// The steps' SEs by the ground, the light fighters' second (0x31F924).
+const STEPS: [[&[u16]; 2]; 7] = [
+    [&[0x5C, 0x5D, 0x5E, 0x5F, 0x60, 0x61, 0x62, 0x63]; 2],
+    [&[0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x5B], &[0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53]],
+    [&[0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B], &[0x6C, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x72, 0x73]],
+    [&[0x7C, 0x7D, 0x7E, 0x7F, 0x81, 0x83], &[0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90]],
+    [&[0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E]; 2],
+    [&[0x9F, 0xA0, 0xA1]; 2],
+    [&[0xA2, 0xA3, 0xA4]; 2],
+];
+
 /// The floor under the fight camera's eye `p` over the lower one under `f`'s fighters (the camera's frame: its view is
 /// put back over that, [`T4Fight::camera`]; the PS2's are both the arena's), `was` kept where there is none.
 fn eye_floor<'a>(floor: Option<&'a tekken_sim::Floor>, f: &Fight) -> impl Fn([f32; 3], f32) -> f32 + 'a {
@@ -1624,29 +1649,24 @@ impl T4Fight {
             self.heard[k] = (f.mv, f.frame);
             let random_attack = f.voice_attack(self.list(k));
             self.voice_wait[k] = self.voice_wait[k].saturating_sub(1);
-            // the sound list's (0x226318): kinds 2 / 3 at frame 1 a line of mine (bank 2 / 3; while I stand), kind 6
-            // at the first active frame (+0x30) its SE
-            // kind 6: SE id or id - 1 (PCSX2); random attack commands follow
-            // the explicit list (0x22697c), with the native half-rate gate.
+            // the sound list's (0x226318): kinds 2 / 3 at frame 1 a line of mine (bank 2 / 3; while I stand), 0x8000 no
+            // body sounds in this move (+0xF04), 0x8002 no random line (+0xF00), kind 6 nothing (its swing is the body's);
+            // the random attack line follows (0x22697c), with the native half-rate gate
             let (mv, frame, alive) = (f.mv, f.frame, f.health > 0);
-            let first = self.list(k).word(mv, 12).unwrap_or(0) & 0xFF;
             let list = self.list(k).sound_list(mv).to_vec();
             // (a listed line is the move's one: PCSX2 says Steve's 1 + 2's line 2 / 7 once, at frame 1, not again at its
             // command's frame 3)
             let voiced = list.iter().any(|v| matches!(v >> 12, 2 | 3));
+            let (quiet, still) = (list.contains(&0x8002), list.contains(&0x8000));
             for v in list {
-                match (v >> 12, v & 0xFFF) {
-                    (2 | 3, i) if frame == 1 && alive => self.line(k, v >> 12, i),
-                    (6, id) if frame == first => {
-                        let r = self.random();
-                        self.se_id(id - (id > 0 && r & 1 != 0) as u16);
-                    }
-                    _ => {}
+                if matches!(v >> 12, 2 | 3) && frame == 1 && alive {
+                    self.line(k, v >> 12, v & 0xFFF);
                 }
             }
-            if random_attack && !voiced && self.voice_wait[k] == 0 && alive && self.random() & 1 != 0 {
+            if random_attack && !voiced && !quiet && self.voice_wait[k] == 0 && alive && self.random() & 1 != 0 {
                 self.random_voice(k, 0);
             }
+            self.body_sounds(k, still);
             let f = &self.fight.p[k];
             let Some(list) = self.data[k].sounds.get(&f.mv.to_string()) else { continue };
             for e in list.iter().filter(|e| e[0].as_u64() == Some(u64::from(f.frame))) {
@@ -1665,6 +1685,53 @@ impl T4Fight {
                     self.sounds.push(Sound { file: self.root.join(f), volume, speed: 1.0, voice, loop_at: None });
                 }
             }
+        }
+    }
+
+    /// What side `k`'s body sounds this frame (0x226A60..0x226C40), one of: a takeoff (the move's +0x1D) SE 0x17, a landing
+    /// on the feet or, under effect 0x57, a foot newly down a step, a fall's landing the body's, on the ground there
+    /// (none with `still`, +0xF04); then the swing before its first active frame.
+    /// shortcut: TEKKEN FORCE's limit on the same sound from several fighters at once (0x225E40) is left out; upgrade if a crowd
+    /// is too loud.
+    fn body_sounds(&mut self, k: usize, still: bool) {
+        let f = &self.fight.p[k];
+        let l = self.list(k);
+        let (frame, character) = (f.frame, l.character);
+        let (takeoff, first) = (l.word(f.mv, 7).unwrap_or(0) >> 8 & 0xFF, l.word(f.mv, 12).unwrap_or(0) & 0xFF);
+        let (step, falls) = (f.lands == 1 || f.steps && f.touched & 3 != 0, f.lands == 2);
+        // (0x225E78: the soldiers' and the bosses' always the arena's own)
+        let at = Vec3::new(f.hips[0], 0.0, f.hips[2]);
+        let ground = self.floor.as_ref().filter(|_| character < 23 && character != 20).and_then(|fl| fl.ground(at));
+        let ground = usize::from(ground.unwrap_or_else(|| GROUNDS.get(self.stage).copied().unwrap_or(1)));
+        // (+0xEF4 bit 8: Nina, Xiaoyu, Christie, Julia, Panda's kind)
+        let light = matches!(character, 5 | 7 | 8 | 10 | 21);
+        if !still {
+            if frame == takeoff && frame != 1 {
+                self.se_id(0x17);
+            } else if step {
+                let ids = STEPS[ground][usize::from(light)];
+                let r = (self.random() & 255) as usize;
+                self.se_id(ids[(r * ids.len()) >> 8]);
+            } else if falls {
+                let r = (self.random() & 255) as u16 >> 6;
+                self.se_id(match ground {
+                    1 => 0x3F,
+                    2 => 0x43,
+                    3 | 6 => 0x45,
+                    4 => 0x46 + r,
+                    _ => 0x41,
+                });
+            }
+        }
+        if frame + 1 == first {
+            let r = self.random() & 255;
+            self.se_id(if light && frame < 9 {
+                0x32 + (r >> 6) as u16
+            } else if (r * 3) >> 8 == 2 {
+                0x14
+            } else {
+                0x15
+            });
         }
     }
 
@@ -2077,10 +2144,11 @@ impl T4Fight {
     /// The camera's eye and aim (m): the fight camera's ([`Fight::camera`]) over the lower floor under the two; risen
     /// by r = rise / 60: the eye 1.2 r m up, the aim 9 r mm down, the eye put back at its distance (0x218B8C).
     pub fn camera(&self) -> (Vec3, Vec3, Option<f32>) {
-        if let Some(b) = &self.brawl {
-            return self.brawl_camera(b);
-        }
-        self.duel_camera()
+        let (eye, at, fov) = match &self.brawl {
+            Some(b) => self.brawl_camera(b),
+            None => self.duel_camera(),
+        };
+        (eye, shaken(eye, at, self.shown().shake()), fov)
     }
 
     fn duel_camera(&self) -> (Vec3, Vec3, Option<f32>) {
@@ -2240,8 +2308,16 @@ mod tests {
         let (Some(root), Ok(name)) = (pack(), std::env::var("OK_T4_VS")) else { return };
         let st = ok_pak_assets::Stage::load(&root.join("t4/stage_01.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
-        let floor =
-            tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam), zero: st.t4_place.w_axis.y * tekken::UNITS };
+        let floor = tekken_sim::Floor {
+            triangles: mm(&st.floor),
+            rise: mm(&st.t4_rise),
+            wet: mm(&st.t4_wet),
+            water: mm(&st.t4_water),
+            cam: mm(&st.t4_cam),
+            flags: st.t4_flags.clone(),
+            roof: mm(&st.t4_roof),
+            zero: st.t4_place.w_axis.y * tekken::UNITS,
+        };
         let floor = Arc::new(floor);
         let ground = Arc::new(st.ground.iter().flatten().copied().collect());
         let mut f = T4Fight::load(&root, [14, 0], [1, 1], Some(floor.clone()), ground).unwrap();
@@ -2288,8 +2364,16 @@ mod tests {
         let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
         let st = ok_pak_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
-        let floor =
-            tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam), zero: st.t4_place.w_axis.y * tekken::UNITS };
+        let floor = tekken_sim::Floor {
+            triangles: mm(&st.floor),
+            rise: mm(&st.t4_rise),
+            wet: mm(&st.t4_wet),
+            water: mm(&st.t4_water),
+            cam: mm(&st.t4_cam),
+            flags: st.t4_flags.clone(),
+            roof: mm(&st.t4_roof),
+            zero: st.t4_place.w_axis.y * tekken::UNITS,
+        };
         let mut f = T4Fight::load(&root, [8, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_stage(3);
         f.place = st.t4_place;
@@ -2338,8 +2422,16 @@ mod tests {
         let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
         let st = ok_pak_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
-        let floor =
-            tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam), zero: st.t4_place.w_axis.y * tekken::UNITS };
+        let floor = tekken_sim::Floor {
+            triangles: mm(&st.floor),
+            rise: mm(&st.t4_rise),
+            wet: mm(&st.t4_wet),
+            water: mm(&st.t4_water),
+            cam: mm(&st.t4_cam),
+            flags: st.t4_flags.clone(),
+            roof: mm(&st.t4_roof),
+            zero: st.t4_place.w_axis.y * tekken::UNITS,
+        };
         let mut f = T4Fight::load(&root, [7, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_stage(3);
         f.place = st.t4_place;
@@ -2794,7 +2886,7 @@ mod tests {
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>` (format with `se.json`): Steve's jab (its sound list 0x6015, 0x700E, 0x2000) as
-    /// PCSX2 plays it (practice, t4eng5's SE voice trace): SE 0x14 or 0x15 at its active frame, on the hit SE 0x0E;
+    /// PCSX2 plays it (practice, t4eng5's SE voice trace): SE 0x14 or 0x15 before its active frame, on the hit SE 0x0E;
     /// guarded SE 0x16 instead.
     #[test]
     fn steves_jab_sounds_as_pcsx2() {
@@ -2818,6 +2910,52 @@ mod tests {
         assert!(walk.contains(&hit.unwrap()) && !walk.contains(guard.as_ref().unwrap()), "the hit: {walk:?}");
         let (still, [hit, _, _, guard]) = heard(Pad::default());
         assert!(still.contains(&guard.unwrap()) && !still.contains(&hit.unwrap()), "guarded: {still:?}");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: Paul's run sounds by the arena's ground (Hon-Maru's own wood, the Arena's kind 2),
+    /// his slow walk not at all (his toes stay within 28 mm of it); a jump takes off (SE 0x17) and lands on it.
+    #[test]
+    fn steps_sound_by_the_ground() {
+        let Some(root) = pack() else { return };
+        let heard = |k: usize, pad: Pad, run: bool| {
+            let st = ok_pak_assets::Stage::load(&root.join(format!("t4/stage_{k:02}.glb"))).unwrap();
+            assert_eq!(st.t4_flags.len(), st.floor.len());
+            let mm = |t: &Vec<[Vec3; 3]>| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
+            let floor = Arc::new(tekken_sim::Floor { triangles: mm(&st.floor), flags: st.t4_flags.clone(), roof: mm(&st.t4_roof), ..Default::default() });
+            let mut f = T4Fight::load(&root, [0, 0], [1, 1], Some(floor), Arc::default()).unwrap();
+            f.set_stage(k);
+            let g = &f;
+            f.fight = Fight::new([&*g.lists[0], &*g.lists[1]], [0.0; 2], 0x4000, 9000.0, true);
+            f.fight.camera_events = f.camera_events.clone();
+            f.phase = Phase::Fight;
+            let id = |p: &PathBuf| f.se.iter().find(|(_, v)| root.join(&v.0) == *p).map(|(id, _)| *id);
+            let ids: HashMap<PathBuf, u16> = f.se.values().map(|v| root.join(&v.0)).filter_map(|p| Some((p.clone(), id(&p)?))).collect();
+            let mut out = vec![];
+            for t in 0..120 {
+                f.step([if t > 10 && !(run && (13..16).contains(&t)) { pad } else { Pad::default() }, Pad::default()]);
+                out.push(f.sounds.iter().filter_map(|s| ids.get(&s.file).copied()).collect::<Vec<_>>());
+            }
+            out
+        };
+        let steps = |all: &[Vec<u16>]| all.iter().flatten().copied().filter(|n| (0x4C..=0xA4).contains(n)).collect::<Vec<_>>();
+        let forward = Pad { right: true, ..Default::default() };
+        for (k, ground) in [(16, 5), (9, 2)] {
+            let run = steps(&heard(k, forward, true));
+            assert!(run.len() > 1 && run.iter().all(|n| STEPS[ground][0].contains(n)), "arena {k}: {run:?}");
+        }
+        assert!(steps(&heard(16, forward, false)).is_empty(), "the slow walk");
+        let jump = heard(16, Pad { up: true, ..forward }, false).concat();
+        assert!(jump.contains(&0x17) && jump.iter().any(|n| STEPS[5][0].contains(n)), "{jump:?}");
+    }
+
+    /// The camera's shake: its aim up by the pitch, about it by the yaw, its eye kept.
+    #[test]
+    fn the_shake_turns_the_look() {
+        let (eye, at) = (Vec3::new(0.0, 1.0, 5.0), Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(shaken(eye, at, [0.0; 2]), at);
+        assert!((shaken(eye, at, [0.1, 0.0]) - Vec3::new(0.0, 1.0 + 5.0 * 0.1f32.tan(), 0.0)).length() < 1e-5);
+        let yaw = shaken(eye, at, [0.0, 0.1]);
+        assert!((yaw.distance(eye) - 5.0).abs() < 1e-5 && yaw.x > 0.0, "{yaw}");
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>` (its lists with `numbers`): the parry walk (0x1A1AE0) by Steve's 296 (frames 1-12 ->

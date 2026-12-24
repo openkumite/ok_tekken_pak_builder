@@ -955,6 +955,8 @@ mod tests {
             wet: units(&st.t4_wet),
             water: units(&st.t4_water),
             cam: units(&st.t4_cam),
+            flags: st.t4_flags.clone(),
+            roof: units(&st.t4_roof),
             zero: st.t4_place.w_axis.y * tekken::UNITS,
         });
         let walls: Arc<[tekken_sim::t4::Wall]> = st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();
