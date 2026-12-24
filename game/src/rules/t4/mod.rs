@@ -2200,6 +2200,54 @@ mod tests {
         assert!(hips.distance(glb) < 1.0, "rules {hips} vs glb {glb}");
     }
 
+    /// `OK_T4_PACK=… OK_T4_VS=<name> cargo test --release vs_replay -- --nocapture`: `<name>.jsonl` a VS round of the
+    /// PAL disc on PCSX2 (a row a frame: `k` and 19 words of each fighter's struct), `<name>.txt` both pads' scripts
+    /// (P1's line, P2's), Kazuya against Paul on Building's first area. Ours plays the scripts from the trace's frame 0
+    /// and writes its rows to `<name>.ours.jsonl`.
+    #[test]
+    fn vs_replay() {
+        let (Some(root), Ok(name)) = (pack(), std::env::var("OK_T4_VS")) else { return };
+        let st = ok_pak_assets::Stage::load(&root.join("t4/stage_01.glb")).unwrap();
+        let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
+        let floor =
+            tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam), zero: st.t4_place.w_axis.y * tekken::UNITS };
+        let floor = Arc::new(floor);
+        let ground = Arc::new(st.ground.iter().flatten().copied().collect());
+        let mut f = T4Fight::load(&root, [14, 0], [1, 1], Some(floor.clone()), ground).unwrap();
+        f.set_walls(st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
+        f.set_breaks(tekken_sim::breaks::Breaks::from_pack(&st.t4_breaks));
+        f.set_stage(1);
+        f.place = st.t4_place;
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(format!("{name}.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let at = rows.iter().position(|r| r["k"] == 0).unwrap();
+        let word = |r: &serde_json::Value, i: usize| r["w"][i].as_u64().unwrap() as u32;
+        let place = st.t4_place;
+        let spot = |r: &serde_json::Value, i: usize| place.transform_point3(Vec3::new(f32::from_bits(word(r, i)), 0.0, f32::from_bits(word(r, i + 2))) / tekken::UNITS) * tekken::UNITS;
+        let (a, b) = (spot(&rows[at], 0), spot(&rows[at], 19));
+        f.set_area([a.x, a.z, b.x, b.z]);
+        for (k, p) in f.fight.p.iter_mut().enumerate() {
+            p.at_frame(word(&rows[at], 4 + 19 * k) & 0xFFFF);
+        }
+        f.phase = Phase::Fight;
+        let script = std::fs::read_to_string(format!("{name}.txt")).unwrap();
+        let pads: Vec<Vec<Pad>> = script.lines().map(|l| tekken::parse_script(l).unwrap()).collect();
+        let mut out = String::new();
+        for (k, r) in rows[at..].iter().enumerate() {
+            let side = |s: usize| {
+                let p = &f.fight.p[s];
+                let up = floor.top(Vec3::new(p.hips[0], 0.0, p.hips[2])).unwrap_or(0.0);
+                let (t, h) = (spot(r, 19 * s), spot(r, 19 * s + 16));
+                serde_json::json!([p.mv, p.frame, p.health, p.borrowed, p.root, [p.hips[0], p.hips[1] + up, p.hips[2]], p.facing, [t.x, t.z], [h.x, f32::from_bits(word(r, 19 * s + 17)), h.z]])
+            };
+            out += &format!(
+                "{}\n",
+                serde_json::json!({ "k": k, "p": [side(0), side(1)], "stance": [f.lists[0].stance(), f.lists[1].stance()], "right": f.fight.p[0].right, "cam": format!("{:?}", f.fight.camera()), "place": place.to_cols_array() })
+            );
+            f.step([0, 1].map(|s| pads[s][k % pads[s].len()]));
+        }
+        std::fs::write(format!("{name}.ours.jsonl"), out).unwrap();
+    }
+
     /// `OK_T4_PACK=… OK_T4_CAM15=<PCSX2 log, job t4force3 #15>`: Christie's ARCADE intro as P2 on the Jungle (slot mode
     /// 8, her move 983's camera 0) played by ours at her logged root and facing, the camera as drawn: the eye and look-at
     /// within 5 mm of the PS2's on 9 frames in 10 (median 0.2; the log's reads across a cut are off). The PS2's first 36
@@ -2209,7 +2257,8 @@ mod tests {
         let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
         let st = ok_pak_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
-        let floor = tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam) };
+        let floor =
+            tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam), zero: st.t4_place.w_axis.y * tekken::UNITS };
         let mut f = T4Fight::load(&root, [8, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_stage(3);
         f.place = st.t4_place;
@@ -2258,7 +2307,8 @@ mod tests {
         let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
         let st = ok_pak_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
         let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
-        let floor = tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam) };
+        let floor =
+            tekken_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam), zero: st.t4_place.w_axis.y * tekken::UNITS };
         let mut f = T4Fight::load(&root, [7, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_stage(3);
         f.place = st.t4_place;

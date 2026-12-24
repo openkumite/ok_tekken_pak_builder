@@ -586,10 +586,9 @@ impl Melee {
         for (k, d) in thrown.into_iter().enumerate() {
             let f = &mut self.actors[k];
             f.health -= d;
-            // (TEKKEN FORCE: 0x1A5F68's end keeps it within 0 and full health [V PCSX2 mash 304])
-            // shortcut: VS keeps its own (unproven against PCSX2's VS); upgrade with a VS measurement of health below 0.
+            // (0x1A5F68's end keeps it within 0 and full health [V PCSX2 mash 304])
+            f.health = f.health.clamp(0, f.max_health);
             if self.free {
-                f.health = f.health.clamp(0, f.max_health);
                 // (+0x27E starts over at each hit taken, +0x254: 0x1A602C [V PCSX2 mash 352: a felled soldier hit again])
                 if f.struck_now {
                     f.lain = 0;

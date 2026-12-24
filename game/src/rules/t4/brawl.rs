@@ -943,7 +943,14 @@ mod tests {
     fn on_arena(root: &Path, k: usize, ids: [[usize; 2]; 2], teams: Vec<usize>) -> T4Fight {
         let st = ok_pak_assets::Stage::load(&root.join(format!("t4/stage_{k:02}.glb"))).unwrap();
         let units = |t: &Vec<[Vec3; 3]>| t.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect();
-        let floor = Arc::new(tekken_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water), cam: units(&st.t4_cam) });
+        let floor = Arc::new(tekken_sim::Floor {
+            triangles: units(&st.floor),
+            rise: units(&st.t4_rise),
+            wet: units(&st.t4_wet),
+            water: units(&st.t4_water),
+            cam: units(&st.t4_cam),
+            zero: st.t4_place.w_axis.y * tekken::UNITS,
+        });
         let walls: Arc<[tekken_sim::t4::Wall]> = st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();
         let m: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("../manifest.json")).unwrap()).unwrap();
         let e = m["stages"].as_array().unwrap().iter().find(|s| s["id"] == k).unwrap();

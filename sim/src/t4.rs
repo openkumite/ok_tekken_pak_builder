@@ -1365,14 +1365,9 @@ impl Fighter {
         self.look.gaze = Some(angles);
     }
 
-    /// The floor's height under `p` (x, z) on `fl`: TEKKEN FORCE's the highest polygon there (0x189D18); VS and TAG
-    /// BRAWL keep main's pick by height (unproven against PCSX2's VS; upgrade with a VS measurement on a floor's step).
+    /// The floor's height under `p` (x, z) on `fl`: the highest polygon there (0x189D18).
     pub fn floor_at(&self, fl: &crate::Floor, p: crate::Vec3) -> f32 {
-        if self.force {
-            fl.top(p).unwrap_or(0.0)
-        } else {
-            fl.under(p, 0.0)
-        }
+        fl.top(p).unwrap_or(0.0)
     }
 
     /// Game bone `g`'s place (the hips if none).
@@ -1536,7 +1531,7 @@ impl Fighter {
         let hips = place(bones, 0);
         // (the floor under the hips: the highest polygon there, 0x189D18)
         let base = self.floor_at(&floor, v(hips));
-        self.base = base;
+        let step = std::mem::replace(&mut self.base, base) - base;
         if l.character == 20 {
             // (TEKKEN FORCE's soldier, 0x25AF88 in its pose 0x25B0xx in place of 0x187808: its height f0c+0x58 eased to
             // the floor under the hips f0c+0x60 (at least 0); in a move of +0x28 bit 27 set to it and not added; rising,
@@ -1570,6 +1565,14 @@ impl Fighter {
             }
             return;
         }
+        // (in the air the root's height is the arena's: a step of the floor under the hips does not move it)
+        if step != 0.0 && l.word(self.mv, 10).unwrap_or(0) & 0x800_0000 != 0 {
+            (self.y, self.float_y) = (self.y + step, self.float_y + step);
+            bones.base[3][1] += step;
+            for k in 0..bones.world.len() {
+                bones.update(k);
+            }
+        }
         let under = |p: [f32; 4]| floor.top(v(p)).map_or(f32::MIN, |y| y - base);
         let len = |g: usize| l.skeleton.get(g - 1).map_or(0.0, |b| b.1[0]);
         let drop = if l.word(self.mv, 10).unwrap_or(0) & 0x800_0000 != 0 {
@@ -1602,8 +1605,8 @@ impl Fighter {
                 }
                 g[0] += g[1];
             } else {
-                // (TEKKEN FORCE eases it halfway, 0x1887A8)
-                (g[0], g[1]) = (if self.force { g[0] * 0.5 + h * 0.5 } else { g[0] * 0.2 + h * 0.8 }, 0.0);
+                // (halfway, 0x1887A8)
+                (g[0], g[1]) = (g[0] * 0.5 + h * 0.5, 0.0);
             }
             let need = under(hips) - hips[1] + 140.0;
             if 0.0 < need && g[0] < need {
@@ -1611,7 +1614,7 @@ impl Fighter {
             }
             g[0]
         };
-        self.drop = if self.force { base + drop } else { 0.0 };
+        self.drop = base + drop;
         bones.base[3][1] += drop;
         for k in 0..bones.world.len() {
             bones.update(k);
@@ -1785,10 +1788,9 @@ impl Fighter {
     /// first frames (+0x9C < 2) with active frames aim its volumes' end bones 8 / 12 / 16 / 20 (limbs 2 / 3 / 0 / 1, from
     /// bones 6 / 10 / 14 / 18) of a high level (+0x154 0x412 / 0x706 / 0x800) as the motion poses them at its last active
     /// frame - 1 (0x254918 / 0x254A28, on my anchor): turned about (v x up) by atan2(my height - the opponent's, 1200)
-    /// within 30 degrees (gp-0x5068, each plus its drop: in TEKKEN FORCE mine the floor under that pose's root, 0x189D18,
+    /// within 30 degrees (gp-0x5068, each plus its drop: mine the floor under that pose's root, 0x189D18,
     /// the opponent's [`Self::drop`]); the offset eased in to the first active frame (from 0 by a class
     /// 0x400 entry), held to the last, then 1 mm a frame out. `y`: the pose's height.
-    /// shortcut: the drops (the floor under each, 0x1CE93D0) are the rules' floor 0 outside TEKKEN FORCE; upgrade with a VS measurement.
     fn aim_step(&mut self, l: &MoveList, y: f32) {
         for a in &mut self.limb_aim {
             *a = scale4(*a, 0.9);
@@ -1811,8 +1813,7 @@ impl Fighter {
             let pose = game_bones(&l.skeleton, &locals(l, &fr, flags & 0x8000_0000 != 0), pelvis, base(self.anchor, y, self.yaw));
             let place = |k: usize| pose.world.get(k).map_or([0.0, 0.0, 0.0, 1.0], |m| m[3]);
             let vol = l.word(self.mv, 11).unwrap_or(0);
-            // shortcut: VS's drops stay 0 (unproven against PCSX2's VS); upgrade with a VS measurement on a slope.
-            let under = self.floor.as_ref().filter(|_| self.force).and_then(|f| f.top(crate::Vec3::new(place(0)[0], 0.0, place(0)[2]))).unwrap_or(0.0);
+            let under = self.floor.as_ref().and_then(|f| f.top(crate::Vec3::new(place(0)[0], 0.0, place(0)[2]))).unwrap_or(0.0);
             let a = (aim_height(l) + under - self.opp_height).datan2(1200.0).clamp(-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_6);
             for (aim, end) in self.aim.iter_mut().zip([vol & 0xFF, vol >> 16 & 0xFF]) {
                 let (from, limb) = match end {
@@ -2032,9 +2033,7 @@ impl Fighter {
             set = Some((1, n.min(left))).filter(|s| s.1 >= 2);
         }
         if set.is_none() && b.mode != 1 && !s1 && b.mode != 2 {
-            // shortcut: outside TEKKEN FORCE an early end's pending move still blends (VS / brawl kept as main, unproven
-            // against PCSX2's VS); upgrade with a VS measurement.
-            if let Some((to, opt, pf)) = self.pend.filter(|p| f < p.2 as i32 && !(self.force && self.by_end == 3)) {
+            if let Some((to, opt, pf)) = self.pend.filter(|p| f < p.2 as i32 && self.by_end != 3) {
                 // 0x254218: over the frames to the pending one (not an early end's, +0x178 3 [V PCSX2 r3_walk 351]),
                 // none while my attack is live or when the next move starts inside its own
                 let pf = pf as i32;
@@ -2192,11 +2191,10 @@ impl Fighter {
                 }
             }
         }
-        // (TEKKEN FORCE: the hurt and push-out spheres on the bones as 0x187808 left them, the limbs at their aim: both
+        // (the hurt and push-out spheres on the bones as 0x187808 left them, the limbs at their aim: both
         // read the model's pool +0xF08 -> +0x18C, 0x1B4A24 / 0x1B4AAC [V PCSX2 mash 304: 1P's kicking foot's +0x4B4 at
         // the aimed place])
-        // shortcut: VS keeps the un-aimed bones (unproven against PCSX2's VS); upgrade with a VS measurement.
-        let drawn = if self.force { self.drawn_mats(l) } else { Vec::new() };
+        let drawn = self.drawn_mats(l);
         let at = |g: usize| drawn.get(g).map_or(self.bone(g), |m| [m[3][0], m[3][1], m[3][2]]);
         let hurt = HURT_BONES.map(|g| {
             let p = at(g).map(|v| v as i32);
@@ -2414,18 +2412,19 @@ impl Fighter {
             self.hips = [self.hips[0] + v * s, self.hips[1], self.hips[2] + v * c];
         }
         // airborne (0x1AFB20): a float rises by its speed, 6 less each frame, from +0x304; else the root by the speed
-        // less the fall, 6 more each frame; on the ground (height 0) both end
+        // less the fall, 6 more each frame; at the arena's height 0 (not its floor's: a landing's 0xD7 ends it there) both end
         if self.air {
+            let low = self.floor.as_ref().map_or(0.0, |f| f.zero) - if l.character == 20 { 0.0 } else { self.base };
             if self.float {
                 self.vy -= 6.0;
-                self.float_y = (self.float_y + self.vy).max(0.0);
+                self.float_y = (self.float_y + self.vy).max(low);
                 self.y = self.float_y;
             } else {
                 self.fall += 6.0;
                 self.y -= self.fall - self.vy;
             }
-            if self.y <= 0.0 {
-                (self.y, self.air, self.float) = (0.0, false, false);
+            if self.y <= low {
+                (self.y, self.air, self.float) = (low, false, false);
             }
         }
         self.turn_body(l, to, off);
@@ -2711,6 +2710,8 @@ impl Fighter {
         // (0x1A4288) a switch clears the pending entry +0x334, the motion's end's too: one waiting for a later frame of
         // the old move does not fire in the new one
         self.pend = None;
+        // (0x1A2A4C: +0x16A, a jump's landing by the pad)
+        self.var[5] = 0;
         // (0x1A2AB8: a reversal's +0x288 instead of the hit record's; 0x1A2A40 clears +0x189)
         self.dmg = if self.reversal != 0 { u32::from(self.reversal) } else { l.hit_record(to, |c, p| self.test(l, c, p)).map_or(0, |h| if h.0 >> 14 == 1 { 0 } else { h.0 & 0x3FFF }) };
         self.no_parry = false;
@@ -3207,10 +3208,10 @@ impl Fighter {
         }
         // (a move of volume end 0x73 tests its mist's segments instead, 0x1C1318)
         let segs = if l.word(self.mv, 11).unwrap_or(0) & 0xFF == 0x73 { &self.mist_segs[..] } else { self.attack.get(..self.live.min(2)).unwrap_or_default() };
-        // (TEKKEN FORCE: 0x1C1318 tests in the stage's space, each one over the floor under its hips [V PCSX2 walk 427:
+        // (0x1C1318 tests in the stage's space, each one over the floor under its hips [V PCSX2 walk 427:
         // a soldier 140 mm up the ramp misses 1P by 47 mm, over the hips' floors both])
-        // shortcut: each floor is truncated apart from its point (1 mm at most); VS keeps one floor (unproven on PCSX2).
-        let (up, oup) = if self.force { (self.base as i32, o.base as i32) } else { (0, 0) };
+        // shortcut: each floor is truncated apart from its point (1 mm at most).
+        let (up, oup) = (self.base as i32, o.base as i32);
         segs.iter().copied().find(|&[a, b, c, d, e, f]| o.hurt.iter().zip(HURT_RADII[o.body.min(3)]).any(|(&[x, y, z], r)| hits([a, b + up, c, d, e + up, f], [x, y + oup, z], r)))
     }
 
@@ -4333,8 +4334,9 @@ impl Fight {
                 hips[1] = self.p[0].before;
             }
             let (head, evade) = (self.p[1 - k].bone(3), self.p[1 - k].evade);
+            let height = aim_height(l[1 - k]) + self.p[1 - k].drop;
             let f = &mut self.p[k];
-            (f.opp_head, f.opp_evade, f.opp_height) = (head, evade, aim_height(l[1 - k]));
+            (f.opp_head, f.opp_evade, f.opp_height) = (head, evade, height);
             // (0x1A58E0 clears +0x25E before the timed effects)
             f.no_push = false;
             f.timed_effects(l[k]);
@@ -4453,6 +4455,8 @@ impl Fight {
         }
         for ((f, d), t) in self.p.iter_mut().zip(thrown).zip(&mut self.taken) {
             f.health -= d;
+            // (0x1A5F68's end keeps it within 0 and full health)
+            f.health = f.health.clamp(0, f.max_health);
             t.iter_mut().for_each(|t| *t += d);
         }
         let mut pads = pads;
@@ -5619,18 +5623,15 @@ fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList;
 /// reaction (0x1A2368): the damage dealt, whether it was guarded and the undiluted damage (+0x24).
 fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveList, guard_damage: bool) -> Option<(u32, bool, u32)> {
     let id = Some(oi as u8);
-    // (TEKKEN FORCE: up to three defenders a move; VS and TAG BRAWL keep main's one, unproven against PCSX2's VS)
-    let open = if s.force { !s.done.contains(&id) } else { s.done[0].is_none() };
+    // (up to three defenders a move)
+    let open = !s.done.contains(&id);
     let seg = open.then(|| s.touches(ls, o, lo)).flatten();
     if let Some(e) = s.done.iter_mut().find(|e| e.is_none()).filter(|_| seg.is_some()) {
         *e = id;
     }
     // (0x1A5EA8, every test's end: my attack at its last active frame and this move's hit not landed (+0x174), +0x259)
-    // shortcut: VS keeps its landed-hit rule below (unproven against PCSX2's VS); upgrade with a VS measurement of a whiff.
     let last = s.frame == ls.word(s.mv, 12).unwrap_or(0) >> 8 & 0xFF;
-    if s.force {
-        s.late |= s.done[0].is_none() && last;
-    }
+    s.late |= s.done[0].is_none() && last;
     let seg = seg?;
     s.hit = true;
     if s.dmg != 0 || o.counter {
@@ -5664,9 +5665,6 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     if parry.is_some() {
         (o.pend, o.pend_end, s.hit) = (parry, None, false);
         return None;
-    }
-    if !s.force {
-        s.late = last;
     }
     s.blocked = guarded;
     s.landed = !guarded;
@@ -5732,13 +5730,12 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     // (0x1A68A0: a hit leaving no health takes shortcut 25, class 0x40 (0x1A1A60), unless the reaction's record (0x1A03E8:
     // a shortcut my list's, else the hitter's) has +0x28 & 0x800, or does not end in 0x8001 / 0x8002 and has +4 & 4 or a
     // +0x1D) [V PCSX2 r3_mash 198 / 304]
-    // shortcut: TEKKEN FORCE only; VS keeps main's, unproven against PCSX2's VS.
     let ko = |r: u32| {
         let (rl, m) = if r & 0x8000 != 0 { (lo, lo.dest(r)) } else { (ls, r) };
         let w = |k: usize| rl.word(m, k).unwrap_or(0);
         w(10) & 0x800 == 0 && (matches!(w(4) & 0xFFFF, 0x8001 | 0x8002) || w(1) & 4 == 0 && w(7) >> 8 & 0xFF == 0)
     };
-    let react = if s.force && o.health <= 0 && !guarded { react.map(|e| e.map(|(r, c)| if ko(r) { (0x8019, 0x40) } else { (r, c) })) } else { react };
+    let react = if o.health <= 0 && !guarded { react.map(|e| e.map(|(r, c)| if ko(r) { (0x8019, 0x40) } else { (r, c) })) } else { react };
     o.struck_by = d as i16;
     o.swing = s.attack[0][4] - s.attack[0][1];
     o.counter_rec = counter_record;
