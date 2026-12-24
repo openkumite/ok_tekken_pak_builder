@@ -2518,6 +2518,7 @@ impl App {
     /// motion and weather with the fighters.
     fn game_paused(&self) -> bool {
         self.tag.as_ref().is_some_and(|t| t.pause.is_some())
+            || self.t4.is_some() && self.t4front.as_ref().is_some_and(|f| f.pause.is_some())
             || self.bowl.as_ref().is_some_and(|b| b.pause.is_some() || b.page.is_some())
             || self.fight.as_ref().is_some_and(|f| f.pause.is_some() || f.practice.as_ref().is_some_and(|p| p.open) || f.ttt_practice.as_ref().is_some_and(|p| p.open))
     }
@@ -2773,7 +2774,8 @@ impl App {
         if let (Some((bgm, se, mono)), Some(audio)) = (volumes, self.audio.as_mut()) {
             (audio.music_volume, audio.sfx_volume, audio.mono) = (0.55 * bgm, 0.9 * se, mono);
             // (paused: the music to half and back over 120 frames, 0x36E0F0)
-            audio.pause_level = (0.5, 120);
+            // (Tekken 4: to 0x20 of 0x80 over 60, 0x1A9508)
+            audio.pause_level = if self.t4.is_some() { (0.25, 60) } else { (0.5, 120) };
         }
         // a fight's pause or practice menu: the music quieter (one call a step: the fade goes on after it)
         let ducked = self.game_paused() && self.bowl.is_none();
@@ -3227,44 +3229,45 @@ impl App {
                     return;
                 }
             }
-            // PRACTICE: START opens its pause menu (FREESTYLE) over the frozen fight; its CHARACTER SELECT leaves for the
+            // START in a fight: its pause menu over it frozen (PRACTICE's FREESTYLE); CHARACTER SELECT leaves for the
             // select, RETURN TO MODE SELECT for MODE SELECT
-            let practice = self.t4.as_ref().is_some_and(|r| r.choice.as_ref().map_or(self.t4_practice, |c| matches!(c.mode, t4front::Mode::Practice | t4front::Mode::Training)));
+            let mode = self.t4.as_ref().and_then(|r| r.choice.as_ref()).map_or(if self.t4_practice { t4front::Mode::Practice } else { t4front::Mode::Vs }, |c| c.mode);
+            let practice = matches!(mode, t4front::Mode::Practice | t4front::Mode::Training);
+            // (P2: its script, else a second pad's player, else the CPU; ARCADE, TIME ATTACK: P2 the CPU; a challenger's
+            // TEAM BATTLE: P2's pad)
+            let human = two || !mode.ladder() && self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
+            let cpu = if demo || self.t4_cpu.is_some() { [true; 2] } else { [false, sp2.is_none() && !practice && !human] };
             let p1 = sp1.unwrap_or(pads[0]);
-            if practice && self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
-                // (CONTROLLER SETUP edits the save's controls by the buttons the gamepads hold)
-                let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
-                if let Some(f) = self.t4front.as_mut() {
-                    f.controls = self.records.controls.clone();
-                    f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
-                }
-                let action = self.t4front.as_mut().and_then(|f| f.step_pause([p1, pads[1]]));
-                if let Some(c) = self.t4front.as_ref().map(|f| f.controls.clone()).filter(|c| *c != self.records.controls) {
-                    self.outcome(menu::Outcome::Controls(c));
-                }
-                if let (Some(a), Some(f)) = (self.audio.as_mut(), self.t4front.as_ref()) {
-                    f.sounds.iter().for_each(|s| a.sound(s));
-                }
+            // (0x1A92C0: any human's START; the menu is 1P's pad)
+            let start = p1.start || !practice && !cpu[1] && sp2.unwrap_or(pads[1]).start;
+            if self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
+                let action = self.step_t4_pause([Pad { start, ..p1 }, pads[1]]);
                 if let Some(run) = self.t4.as_mut() {
                     run.frame += 1;
-                    run.start_held = p1.start;
+                    run.start_held = start;
                 }
-                if matches!(action, Some(t4front::PauseAction::CharacterSelect | t4front::PauseAction::ModeSelect)) {
-                    if let (Some(run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
-                        match (action, &run.choice) {
-                            (Some(t4front::PauseAction::CharacterSelect), Some(c)) if c.mode == t4front::Mode::Vs => f.select_again(c.mode, c.rosters),
-                            (Some(t4front::PauseAction::CharacterSelect), Some(c)) => f.after_match(c.mode, None, c.rosters),
-                            _ => f.mode_select(),
+                match action {
+                    Some(t4front::PauseAction::ModeSelect) => self.quit_t4(),
+                    Some(t4front::PauseAction::CharacterSelect) => {
+                        if let (Some(run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
+                            match &run.choice {
+                                Some(c) if c.mode == t4front::Mode::Vs => f.select_again(c.mode, c.rosters),
+                                Some(c) => f.after_match(c.mode, None, c.rosters),
+                                None => f.mode_select(),
+                            }
+                        }
+                        self.scene = None;
+                        if let Some(a) = self.audio.as_mut() {
+                            a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
                         }
                     }
-                    self.scene = None;
-                    if let Some(a) = self.audio.as_mut() {
-                        a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
-                    }
+                    _ => {}
                 }
                 return;
             }
-            if practice && p1.start && !self.t4.as_ref().is_some_and(|r| r.start_held) {
+            // (0x30B108: the fight's state; PRACTICE's and TRAINING's rounds have no other)
+            let open = self.t4front.is_some() && !demo && self.t4.as_ref().is_some_and(|r| !r.start_held && (practice || r.fight.phase == tekken::t4::Phase::Fight));
+            if start && open {
                 let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| {
                     // (an EXTRA FIGHTERS P1: its Tekken Tag Tournament command list, no T4 face or plate)
                     if let Some(x) = &r.fight.extra[0] {
@@ -3275,12 +3278,7 @@ impl App {
                         (t4_command_rows(&r.fight.lists[0]), r.fight.lists[0].roster)
                     }
                 });
-                if let Some(f) = self.t4front.as_mut() {
-                    f.open_pause(rows, roster, self.t4.as_ref().is_some_and(|r| r.fight.drill.is_some()));
-                    if let Some(a) = self.audio.as_mut() {
-                        f.sounds.iter().for_each(|s| a.sound(s));
-                    }
-                }
+                self.open_t4_pause(rows, roster, mode, cpu[1]);
                 if let Some(run) = self.t4.as_mut() {
                     (run.start_held, run.frame) = (true, run.frame + 1);
                 }
@@ -3297,13 +3295,7 @@ impl App {
                 }
             }
             if let Some(run) = self.t4.as_mut() {
-                run.start_held = pads[0].start;
-                // (P2: its script, else a second pad's player, else the CPU)
-                let human = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
-                // (ARCADE, TIME ATTACK: P2 the CPU; a challenger's TEAM BATTLE: P2's pad)
-                let human = two || human && run.choice.as_ref().is_none_or(|c| !c.mode.ladder());
-                let cpu = if demo || self.t4_cpu.is_some() { [true; 2] } else { [false, sp2.is_none() && !practice && !human] };
-                let mode = run.choice.as_ref().map_or(t4front::Mode::Vs, |c| c.mode);
+                run.start_held = start;
                 let level = self.t4front.as_ref().map(|f| f.cpu_level(mode)).or(self.t4_cpu).unwrap_or(tekken_sim::t4::cpu::Level { mode: 2, difficulty: 1, stage: 0 });
                 run.fight.set_cpu(cpu, level);
                 let p2 = sp2.unwrap_or_else(|| {
@@ -3334,7 +3326,7 @@ impl App {
                         Pad::default()
                     }
                 });
-                let p1 = if demo { Pad::default() } else { sp1.unwrap_or(pads[0]) };
+                let p1 = if demo { Pad::default() } else { p1 };
                 for &[k, frames, _] in self.t4_break.iter().filter(|b| b[2] as u64 == u64::from(run.rounds.iter().sum::<u32>())) {
                     run.fight.fight.breaks.hit(k as usize, frames);
                 }
@@ -5764,7 +5756,8 @@ impl App {
         // (the scripts: `--p1` .. `--p4`, a pad a step, each written as the player on the left: mirrored for one on the
         // screen's right, so "f" walks on toward its foe whichever side the camera shows it)
         let mut right = [false; 4];
-        if let Some(force) = self.t4.as_ref().and_then(|r| r.fight.force.as_ref()) {
+        let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
+        if let Some(force) = self.t4.as_ref().and_then(|r| r.fight.force.as_ref()).filter(|_| !paused) {
             for (&pad, &actor) in seats.iter().zip(&force.players) {
                 right[pad] = force.melee.actors[actor].right;
             }
@@ -5778,6 +5771,31 @@ impl App {
             }
         }
         self.tapped.clear();
+        // a player's START: the pause menu over the stage frozen (not over the helicopter's scene, which it skips, nor
+        // the stage's end)
+        let any = seats[..players].iter().fold(Pad::default(), |p, &i| controls::merge(p, pads[i]));
+        if paused {
+            let action = self.step_t4_pause([any, Pad::default()]);
+            if let Some(run) = self.t4.as_mut() {
+                run.force_start = pads.map(|p| p.start);
+            }
+            if action == Some(t4front::PauseAction::ModeSelect) {
+                self.quit_t4();
+            }
+            return;
+        }
+        let pressed = self.t4.as_ref().is_some_and(|r| {
+            let playing = r.fight.force.as_ref().is_some_and(|f| f.over.is_none() && !f.landing() && !f.ending);
+            playing && seats[..players].iter().any(|&i| pads[i].start && !r.force_start[i])
+        });
+        if pressed && self.t4front.is_some() {
+            let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| (t4_command_rows(&r.fight.lists[0]), r.fight.lists[0].roster));
+            self.open_t4_pause(rows, roster, t4front::Mode::Force, true);
+            if let Some(run) = self.t4.as_mut() {
+                run.force_start = pads.map(|p| p.start);
+            }
+            return;
+        }
         // 2P..4P's START: the next player joins
         let held = self.t4.as_ref().map_or([false; 4], |r| r.force_start);
         for pad in 1..4 {
@@ -5848,6 +5866,43 @@ impl App {
         }
     }
 
+    /// Tekken 4's fight pause opened over the fight ([`t4front::Front::open_pause`]).
+    fn open_t4_pause(&mut self, rows: Vec<(String, String)>, roster: Option<usize>, mode: t4front::Mode, cpu: bool) {
+        let Some(f) = self.t4front.as_mut() else { return };
+        f.open_pause(rows, roster, mode, cpu);
+        if let Some(a) = self.audio.as_mut() {
+            f.sounds.iter().for_each(|s| a.sound(s));
+        }
+    }
+
+    /// One step of Tekken 4's fight pause (CONTROLLER SETUP edits the save's controls by the buttons the gamepads hold).
+    fn step_t4_pause(&mut self, pads: [Pad; 2]) -> Option<t4front::PauseAction> {
+        let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
+        let f = self.t4front.as_mut()?;
+        f.controls = self.records.controls.clone();
+        f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
+        let action = f.step_pause(pads);
+        if let Some(a) = self.audio.as_mut() {
+            f.sounds.iter().for_each(|s| a.sound(s));
+        }
+        let controls = f.controls.clone();
+        if controls != self.records.controls {
+            self.outcome(menu::Outcome::Controls(controls));
+        }
+        action
+    }
+
+    /// RETURN TO MODE SELECT: the fight left.
+    fn quit_t4(&mut self) {
+        (self.t4, self.scene) = (None, None);
+        if let Some(f) = self.t4front.as_mut() {
+            f.quit_run();
+        }
+        if let Some(a) = self.audio.as_mut() {
+            a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+        }
+    }
+
     /// One TAG BRAWL step in Tekken 4: each slot its player's pad (the keyboard split once 2P plays, the gamepads by
     /// player; `--p1`..`--p4` the players' scripts), the match; after the match won, its setup again.
     fn step_t4_brawl(&mut self) {
@@ -5860,29 +5915,12 @@ impl App {
         // SETUP, RETURN TO MODE SELECT), worked by all the pads at once
         let any = by_player.into_iter().fold(Pad::default(), controls::merge);
         if self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
-            let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
-            if let Some(f) = self.t4front.as_mut() {
-                f.controls = self.records.controls.clone();
-                f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
-            }
-            let action = self.t4front.as_mut().and_then(|f| f.step_pause([any, Pad::default()]));
-            if let Some(c) = self.t4front.as_ref().map(|f| f.controls.clone()).filter(|c| *c != self.records.controls) {
-                self.outcome(menu::Outcome::Controls(c));
-            }
-            if let (Some(a), Some(f)) = (self.audio.as_mut(), self.t4front.as_ref()) {
-                f.sounds.iter().for_each(|s| a.sound(s));
-            }
+            let action = self.step_t4_pause([any, Pad::default()]);
             if let Some(run) = self.t4.as_mut() {
                 run.start_held = any.start;
             }
             if action == Some(t4front::PauseAction::ModeSelect) {
-                (self.t4, self.scene) = (None, None);
-                if let Some(f) = self.t4front.as_mut() {
-                    f.mode_select();
-                }
-                if let Some(a) = self.audio.as_mut() {
-                    a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
-                }
+                self.quit_t4();
             }
             return;
         }
@@ -5894,12 +5932,7 @@ impl App {
             let a = setup.slots.iter().position(|s| s.player == Some(0)).unwrap_or(0);
             let list = run.fight.brawl.as_ref().map(|b| if a.is_multiple_of(2) { &run.fight.lists[a / 2] } else { &b.mates.lists[a / 2] });
             let (rows, roster) = list.map_or((Vec::new(), None), |l| (t4_command_rows(l), l.roster));
-            if let Some(f) = self.t4front.as_mut() {
-                f.open_pause(rows, roster, true);
-                if let Some(a) = self.audio.as_mut() {
-                    f.sounds.iter().for_each(|s| a.sound(s));
-                }
-            }
+            self.open_t4_pause(rows, roster, t4front::Mode::Vs, false);
             return;
         }
         // Holding START after confirming the lineup or closing the pause must not skip the intro or replay.

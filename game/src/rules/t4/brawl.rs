@@ -615,14 +615,20 @@ impl T4Fight {
                 if n + 1 < t("replay") {
                     Phase::Over(w, ko, n + 1)
                 } else if ko != 1 && b.finisher.is_some() && !self.history.is_empty() {
-                    self.replay_banner();
                     Phase::Replay(w, 0)
                 } else {
                     Phase::Result(w, 0)
                 }
             }
-            Phase::Replay(w, n) if !skip && (n as usize + 1) < 2 * self.history.len() => Phase::Replay(w, n + 1),
-            Phase::Replay(w, _) => Phase::Result(w, 0),
+            Phase::Replay(w, n) if !skip && replay_at(n + 1, self.history.len()).is_some() => {
+                // (teams are not sides: always at the right)
+                self.replay_banner(None, n + 1);
+                Phase::Replay(w, n + 1)
+            }
+            Phase::Replay(w, _) => {
+                self.replay_banner(None, 0);
+                Phase::Result(w, 0)
+            }
             Phase::Result(w, n) => {
                 let won = w.filter(|&w| b.wins[w] >= self.rounds_to_win);
                 // the winners standing to their round moves where they stand, the others to theirs from the floor (as VS:
@@ -1042,11 +1048,12 @@ mod tests {
         let mut short = f.clone();
         short.step_brawl(skip);
         assert_eq!(short.phase, Phase::Result(Some(3), 0));
-        for n in 0..2 * f.history.len() {
+        let len = f.history.len();
+        for n in (0..).take_while(|&n| replay_at(n, len).is_some()) {
             let b = f.brawl.as_ref().unwrap();
-            assert_eq!(b.mates.phase, Phase::Replay(None, n as u32));
+            assert_eq!(b.mates.phase, Phase::Replay(None, n));
             for pair in [&f, &b.mates] {
-                assert!(std::ptr::eq(pair.shown(), &*pair.history[n / 2]));
+                assert!(std::ptr::eq(pair.shown(), &*pair.history[replay_at(n, len).unwrap()]));
             }
             let (e, t, v) = f.camera();
             assert!(e.is_finite() && t.is_finite() && v.is_some());

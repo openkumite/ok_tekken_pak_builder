@@ -9,9 +9,6 @@
 //! K.O.'s replay, the winner's pose with "<NAME> WINS", the match's win and loss poses; each move's sounds and voice
 //! lines (commands 0xB9-0xBC: a hit's sound is the reaction move's own).
 //!
-//! shortcut: the replay is the last [`REPLAY_FRAMES`] at half speed. Upgrade with Tekken 4's replay length (PLAN.md
-//! phase 9).
-//!
 //! The CPU is Tekken 4's own ([`tekken_sim::t4::cpu`], set by [`T4Fight::set_cpu`]): it plays its sides from inside
 //! the rules' frame like a pad.
 
@@ -55,8 +52,14 @@ use tekken_sim::t4::{pad_bits, Fight, MoveList};
 const START: f32 = 2117.0;
 /// The round clock (60 s).
 const ROUND_FRAMES: u32 = 3600;
-/// The frames of the fight the K.O.'s replay shows (at half speed).
-const REPLAY_FRAMES: usize = 260;
+/// The frames kept for the K.O.'s replay (0x269BFC).
+const REPLAY_FRAMES: usize = 300;
+/// The kept frame the replay shows at its frame `n` of `len` kept, none past its end (0x268C38, 0x268B00): at the
+/// fight's speed until 30 frames before the K.O. (which lies 120 before the end), then at 0.4 (gp-0x6C00).
+fn replay_at(n: u32, len: usize) -> Option<usize> {
+    let (n, fast) = (n as usize, len.saturating_sub(150));
+    Some(n.min(fast) + n.saturating_sub(fast) * 2 / 5).filter(|&i| i < len)
+}
 /// A banner's frames in and out (`anim`).
 const FADE: u32 = 8;
 /// The announcer's voice: each line cuts the last.
@@ -848,6 +851,8 @@ impl T4Fight {
             self.fight.rand = self.new_rand();
             cpu.start(&mut self.fight.rand, [&self.fight.p[0], &self.fight.p[1]], l, level);
             self.fight.cpu = Some(Box::new(cpu));
+        } else if let Some(cpu) = self.fight.cpu.as_mut() {
+            cpu.set_level(level);
         }
         (self.fight.cpu_sides, self.fight.cpu_mode) = (sides, level.mode);
     }
@@ -1260,8 +1265,13 @@ impl T4Fight {
         self.history.push_back(Arc::new(self.fight.clone()));
     }
 
-    fn replay_banner(&mut self) {
-        self.banners.push(Banner { text: "REPLAY".into(), palette: 18, kind: 2, x: Some(466.0), y: 392.0, s0: 1.0, hold: (2 * self.history.len() as u32).saturating_sub(2 * FADE), age: FADE });
+    /// REPLAY at the replay's frame `n`: hidden 21 frames of each 60, at the left when 2P won (0x1BD568).
+    fn replay_banner(&mut self, winner: Option<usize>, n: u32) {
+        self.banners.retain(|b| b.text != "REPLAY");
+        if n % 60 >= 21 {
+            let x = if winner == Some(1) { 28.0 } else { 466.0 };
+            self.banners.push(Banner { text: "REPLAY".into(), palette: 18, kind: 2, x: Some(x), y: 392.0, s0: 1.0, hold: 1, age: FADE });
+        }
     }
 
     fn replay_view(&self, ground: f32) -> (Vec3, Vec3, Option<f32>) {
@@ -1531,7 +1541,7 @@ impl T4Fight {
     /// The fight as it shows: the replay's past frame, else now.
     fn shown(&self) -> &Fight {
         match self.phase {
-            Phase::Replay(_, n) => self.history.get(n as usize / 2).map(Arc::as_ref).unwrap_or(&self.fight),
+            Phase::Replay(_, n) => replay_at(n, self.history.len()).and_then(|i| self.history.get(i)).map(Arc::as_ref).unwrap_or(&self.fight),
             _ => &self.fight,
         }
     }
@@ -1903,7 +1913,6 @@ impl T4Fight {
                 match n + 1 >= t("replay") {
                     // (a time up has none)
                     true if ko != 1 && !self.history.is_empty() => {
-                        self.replay_banner();
                         self.replay_cam = tekken_sim::t4::ReplayCamera::new(&self.fight, [&*self.lists[0], &*self.lists[1]], w, self.stage);
                         Phase::Replay(w, 0)
                     }
@@ -1911,8 +1920,14 @@ impl T4Fight {
                     false => Phase::Over(w, ko, n + 1),
                 }
             }
-            Phase::Replay(w, n) if !self.skip && (n as usize + 1) < 2 * self.history.len() => Phase::Replay(w, n + 1),
-            Phase::Replay(w, _) => Phase::Result(self.taken(w), 0),
+            Phase::Replay(w, n) if !self.skip && replay_at(n + 1, self.history.len()).is_some() => {
+                self.replay_banner(w, n + 1);
+                Phase::Replay(w, n + 1)
+            }
+            Phase::Replay(w, _) => {
+                self.replay_banner(w, 0);
+                Phase::Result(self.taken(w), 0)
+            }
             Phase::Result(w, n) => {
                 let won = w.filter(|&w| self.wins[w] >= self.rounds_to_win).or_else(|| self.drawn().then(|| self.ahead()));
                 if n == 0 {
@@ -2553,6 +2568,16 @@ mod tests {
         }
         let want: Vec<f32> = (0..63).map(|k: u16| (f32::from(k.saturating_sub(1)) / 60.0).min(1.0)).collect();
         assert!(shares.len() > 63 && shares.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3), "{shares:?}");
+    }
+
+    /// The replay: 150 frames at the fight's speed, 150 at 0.4 (PCSX2: its camera for 528 frames); a short round's slow at
+    /// once.
+    #[test]
+    fn the_replay_slows_before_the_knockout() {
+        let of = |len| (0..).map_while(|n| replay_at(n, len)).collect::<Vec<_>>();
+        let whole = of(300);
+        assert_eq!((whole.len(), whole[149], whole[150], whole[152], whole[153], whole[524]), (525, 149, 150, 150, 151, 299));
+        assert_eq!((of(125).len(), of(125)[5], of(0).len()), (313, 2, 0));
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: the replay camera (0x21B760) stands behind the winner, 40 degrees off its back
@@ -3424,6 +3449,13 @@ mod tests {
         let Some(root) = pack() else { return };
         let mut f = T4Fight::load(&root, [16, 16], [1, 2], None, Arc::default()).unwrap();
         f.set_cpu([false, true], Level { mode: 2, difficulty: 1, stage: 7 });
+        // (the pause's DIFFICULTY LEVEL reaches the round under way)
+        let side = |f: &T4Fight| f.fight.cpu.as_ref().map(|c| c.side[1].clone());
+        let before = side(&f);
+        f.set_cpu([false, true], Level { mode: 2, difficulty: 4, stage: 7 });
+        assert!(before.is_some() && side(&f) != before);
+        f.set_cpu([false, true], Level { mode: 2, difficulty: 1, stage: 7 });
+        assert!(side(&f) == before);
         f.rounds_to_win = u32::MAX;
         let (mut n, mut prev, mut since, mut gap, mut hurt) = (0, 0u16, 0u32, 0u32, 0);
         let mut health = f.fight.p[0].health;

@@ -523,6 +523,11 @@ fn holds(op: u16, v: i64, w: i64) -> bool {
 }
 
 impl Force {
+    /// Stage 2's helicopter scene playing (a START skips it).
+    pub fn landing(&self) -> bool {
+        self.drop.is_some()
+    }
+
     /// Stage `arena`'s script and the soldiers from the game root `root`.
     pub fn load(root: &Path, arena: usize) -> Result<(Stage, Vec<(Arc<Character>, Arc<MoveList>)>)> {
         let stage: Stage = tekken_sim::data::load(&root.join(format!("t4/force/stage_{arena:02}.json")))?;
