@@ -3248,6 +3248,8 @@ pub struct Floor {
     pub water: Vec<[Vec3; 3]>,
     /// Its polygons of group flag 0x8000 (0x2148D8's list 3: where an event camera may stand, the entries' floor test).
     pub cam: Vec<[Vec3; 3]>,
+    /// The PS2 arena's own height 0 on it (its place in the pack moves it): where a fall ends (0x1AFBA8).
+    pub zero: f32,
 }
 
 /// Triangle `t`'s height under `p` (x, z), if p is over it.

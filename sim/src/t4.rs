@@ -828,6 +828,8 @@ pub struct Fighter {
     view: u16,
     opp_side: u16,
     opp_state: u32,
+    /// The opponent is in its counter window (+0x261) or about to strike (+0x267): no throw takes it.
+    opp_unthrowable: bool,
     /// The opponent's move's first and last active frames (+0x30 / +0x31) and its frame +0x94; its entry class (+0x324 &
     /// 0x3C00, requirement 0x21), hit level (+0x154), move id (its +0x14) and +0x16A.
     opp_act: [u32; 3],
@@ -902,6 +904,7 @@ pub struct Fighter {
     /// that hit me (+0x690), the hit's damage (+0x286), the side shortcut last taken (+0x158) and whether the hit's
     /// record was the chain's counter-hit one (+0x32C).
     rise: f32,
+    // (over the arena's height 0 as the floors are: `base` with it)
     was_y: f32,
     swing: i32,
     struck_by: i16,
@@ -1365,14 +1368,9 @@ impl Fighter {
         self.look.gaze = Some(angles);
     }
 
-    /// The floor's height under `p` (x, z) on `fl`: TEKKEN FORCE's the highest polygon there (0x189D18); VS and TAG
-    /// BRAWL keep main's pick by height (unproven against PCSX2's VS; upgrade with a VS measurement on a floor's step).
+    /// The floor's height under `p` (x, z) on `fl`: the highest polygon there (0x189D18).
     pub fn floor_at(&self, fl: &crate::Floor, p: crate::Vec3) -> f32 {
-        if self.force {
-            fl.top(p).unwrap_or(0.0)
-        } else {
-            fl.under(p, 0.0)
-        }
+        fl.top(p).unwrap_or(0.0)
     }
 
     /// Game bone `g`'s place (the hips if none).
@@ -1536,7 +1534,7 @@ impl Fighter {
         let hips = place(bones, 0);
         // (the floor under the hips: the highest polygon there, 0x189D18)
         let base = self.floor_at(&floor, v(hips));
-        self.base = base;
+        let step = std::mem::replace(&mut self.base, base) - base;
         if l.character == 20 {
             // (TEKKEN FORCE's soldier, 0x25AF88 in its pose 0x25B0xx in place of 0x187808: its height f0c+0x58 eased to
             // the floor under the hips f0c+0x60 (at least 0); in a move of +0x28 bit 27 set to it and not added; rising,
@@ -1570,6 +1568,18 @@ impl Fighter {
             }
             return;
         }
+        // (the eased height is the arena's: a step of the floor under the hips leaves the body where it is [V PCSX2 VS c 69])
+        if let Some(g) = &mut self.ground {
+            g[0] += step;
+        }
+        // (in the air the root's height is the arena's: a step of the floor under the hips does not move it)
+        if step != 0.0 && l.word(self.mv, 10).unwrap_or(0) & 0x800_0000 != 0 {
+            (self.y, self.float_y) = (self.y + step, self.float_y + step);
+            bones.base[3][1] += step;
+            for k in 0..bones.world.len() {
+                bones.update(k);
+            }
+        }
         let under = |p: [f32; 4]| floor.top(v(p)).map_or(f32::MIN, |y| y - base);
         let len = |g: usize| l.skeleton.get(g - 1).map_or(0.0, |b| b.1[0]);
         let drop = if l.word(self.mv, 10).unwrap_or(0) & 0x800_0000 != 0 {
@@ -1594,6 +1604,8 @@ impl Fighter {
                     h = under(place(bones, 20)).max(0.0);
                 }
             }
+            let force = self.force;
+            let on_side = self.c8 == 0 && bones.world(13)[0][1].abs() < std::f32::consts::FRAC_1_SQRT_2;
             let g = self.ground.get_or_insert([h, 0.0]);
             if h < g[0] {
                 g[1] -= 6.533_333_3;
@@ -1602,16 +1614,23 @@ impl Fighter {
                 }
                 g[0] += g[1];
             } else {
-                // (TEKKEN FORCE eases it halfway, 0x1887A8)
-                (g[0], g[1]) = (if self.force { g[0] * 0.5 + h * 0.5 } else { g[0] * 0.2 + h * 0.8 }, 0.0);
+                // (0x1887C0; halfway in TEKKEN FORCE, 0x1887A8)
+                let (old, new) = if force { (0.5, 0.5) } else { (0.2, 0.8) };
+                (g[0], g[1]) = (g[0] * old + h * new, 0.0);
             }
-            let need = under(hips) - hips[1] + 140.0;
-            if 0.0 < need && g[0] < need {
+            let mut need = under(hips) - hips[1] + 140.0;
+            // (0x18883C: standing by its posture but the pelvis on its side, the knees 130 over the floor too)
+            if on_side {
+                for p in [15, 19].map(|k| place(bones, k)) {
+                    need = need.max(under(p) - p[1] + 130.0);
+                }
+            }
+            if floor.zero < base + need && g[0] < need {
                 (g[0], g[1]) = (need, -6.533_333_3);
             }
             g[0]
         };
-        self.drop = if self.force { base + drop } else { 0.0 };
+        self.drop = base + drop;
         bones.base[3][1] += drop;
         for k in 0..bones.world.len() {
             bones.update(k);
@@ -1785,10 +1804,9 @@ impl Fighter {
     /// first frames (+0x9C < 2) with active frames aim its volumes' end bones 8 / 12 / 16 / 20 (limbs 2 / 3 / 0 / 1, from
     /// bones 6 / 10 / 14 / 18) of a high level (+0x154 0x412 / 0x706 / 0x800) as the motion poses them at its last active
     /// frame - 1 (0x254918 / 0x254A28, on my anchor): turned about (v x up) by atan2(my height - the opponent's, 1200)
-    /// within 30 degrees (gp-0x5068, each plus its drop: in TEKKEN FORCE mine the floor under that pose's root, 0x189D18,
+    /// within 30 degrees (gp-0x5068, each plus its drop: mine the floor under that pose's root, 0x189D18,
     /// the opponent's [`Self::drop`]); the offset eased in to the first active frame (from 0 by a class
     /// 0x400 entry), held to the last, then 1 mm a frame out. `y`: the pose's height.
-    /// shortcut: the drops (the floor under each, 0x1CE93D0) are the rules' floor 0 outside TEKKEN FORCE; upgrade with a VS measurement.
     fn aim_step(&mut self, l: &MoveList, y: f32) {
         for a in &mut self.limb_aim {
             *a = scale4(*a, 0.9);
@@ -1811,8 +1829,7 @@ impl Fighter {
             let pose = game_bones(&l.skeleton, &locals(l, &fr, flags & 0x8000_0000 != 0), pelvis, base(self.anchor, y, self.yaw));
             let place = |k: usize| pose.world.get(k).map_or([0.0, 0.0, 0.0, 1.0], |m| m[3]);
             let vol = l.word(self.mv, 11).unwrap_or(0);
-            // shortcut: VS's drops stay 0 (unproven against PCSX2's VS); upgrade with a VS measurement on a slope.
-            let under = self.floor.as_ref().filter(|_| self.force).and_then(|f| f.top(crate::Vec3::new(place(0)[0], 0.0, place(0)[2]))).unwrap_or(0.0);
+            let under = self.floor.as_ref().and_then(|f| f.top(crate::Vec3::new(place(0)[0], 0.0, place(0)[2]))).unwrap_or(0.0);
             let a = (aim_height(l) + under - self.opp_height).datan2(1200.0).clamp(-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_6);
             for (aim, end) in self.aim.iter_mut().zip([vol & 0xFF, vol >> 16 & 0xFF]) {
                 let (from, limb) = match end {
@@ -2025,16 +2042,21 @@ impl Fighter {
             let left = (len - f).max(0);
             let n = match (left, first) {
                 (0, _) => 0,
-                (_, 0) => 4,
+                // (0x2541D0: one thrown over 16)
+                (_, 0) => {
+                    if self.pair < 0 {
+                        16
+                    } else {
+                        4
+                    }
+                }
                 _ if f < first - 1 => (first - f - 1).min(16),
                 _ => 0,
             };
             set = Some((1, n.min(left))).filter(|s| s.1 >= 2);
         }
         if set.is_none() && b.mode != 1 && !s1 && b.mode != 2 {
-            // shortcut: outside TEKKEN FORCE an early end's pending move still blends (VS / brawl kept as main, unproven
-            // against PCSX2's VS); upgrade with a VS measurement.
-            if let Some((to, opt, pf)) = self.pend.filter(|p| f < p.2 as i32 && !(self.force && self.by_end == 3)) {
+            if let Some((to, opt, pf)) = self.pend.filter(|p| f < p.2 as i32 && self.by_end != 3) {
                 // 0x254218: over the frames to the pending one (not an early end's, +0x178 3 [V PCSX2 r3_walk 351]),
                 // none while my attack is live or when the next move starts inside its own
                 let pf = pf as i32;
@@ -2114,7 +2136,9 @@ impl Fighter {
         } else if mode == 1 {
             b.delta = old.0.iter().zip(&new.0).map(|(o, n)| sub(o, n)).collect();
         } else {
-            let p = root_turned(old.0.first().copied().unwrap_or_default(), new.1);
+            // (0x2546F4: by 0x253718's matrix of the turn, the transpose of the bones' [V PCSX2 VS: Paul's 72, 5.7 mm a frame])
+            let m = old.0.first().copied().unwrap_or_default();
+            let p = root_turned([0, 1, 2].map(|i| [m[0][i], m[1][i], m[2][i]]), new.1);
             b.pelvis = [p[0] - old.1[0], p[1] - old.1[1], p[2] - old.1[2]];
             b.delta = new.0.iter().zip(&old.0).map(|(n, o)| sub(n, o)).collect();
         }
@@ -2192,11 +2216,10 @@ impl Fighter {
                 }
             }
         }
-        // (TEKKEN FORCE: the hurt and push-out spheres on the bones as 0x187808 left them, the limbs at their aim: both
+        // (the hurt and push-out spheres on the bones as 0x187808 left them, the limbs at their aim: both
         // read the model's pool +0xF08 -> +0x18C, 0x1B4A24 / 0x1B4AAC [V PCSX2 mash 304: 1P's kicking foot's +0x4B4 at
         // the aimed place])
-        // shortcut: VS keeps the un-aimed bones (unproven against PCSX2's VS); upgrade with a VS measurement.
-        let drawn = if self.force { self.drawn_mats(l) } else { Vec::new() };
+        let drawn = self.drawn_mats(l);
         let at = |g: usize| drawn.get(g).map_or(self.bone(g), |m| [m[3][0], m[3][1], m[3][2]]);
         let hurt = HURT_BONES.map(|g| {
             let p = at(g).map(|v| v as i32);
@@ -2414,18 +2437,19 @@ impl Fighter {
             self.hips = [self.hips[0] + v * s, self.hips[1], self.hips[2] + v * c];
         }
         // airborne (0x1AFB20): a float rises by its speed, 6 less each frame, from +0x304; else the root by the speed
-        // less the fall, 6 more each frame; on the ground (height 0) both end
+        // less the fall, 6 more each frame; at the arena's height 0 (not its floor's: a landing's 0xD7 ends it there) both end
         if self.air {
+            let low = self.floor.as_ref().map_or(0.0, |f| f.zero) - if l.character == 20 { 0.0 } else { self.base };
             if self.float {
                 self.vy -= 6.0;
-                self.float_y = (self.float_y + self.vy).max(0.0);
+                self.float_y = (self.float_y + self.vy).max(low);
                 self.y = self.float_y;
             } else {
                 self.fall += 6.0;
                 self.y -= self.fall - self.vy;
             }
-            if self.y <= 0.0 {
-                (self.y, self.air, self.float) = (0.0, false, false);
+            if self.y <= low {
+                (self.y, self.air, self.float) = (low, false, false);
             }
         }
         self.turn_body(l, to, off);
@@ -2592,7 +2616,11 @@ impl Fighter {
     }
 
     fn body(&self) -> Body {
-        Body { spheres: self.spheres, before: self.before, root: self.root, facing: self.facing }
+        // (in the stage's space, each over the floor under its hips [V PCSX2 VS: two on floors 66 mm apart])
+        let mut spheres = self.spheres;
+        spheres.iter_mut().for_each(|s| s[1] += self.base);
+        let before = [self.before[0], self.before[1] + self.before_base, self.before[2]];
+        Body { spheres, before, root: self.root, facing: self.facing }
     }
 
     /// The way from my hips to `to` crosses a wall (0x1B9E78: the walls round the way, 0x1B9960).
@@ -2711,6 +2739,8 @@ impl Fighter {
         // (0x1A4288) a switch clears the pending entry +0x334, the motion's end's too: one waiting for a later frame of
         // the old move does not fire in the new one
         self.pend = None;
+        // (0x1A2A4C: +0x16A, a jump's landing by the pad)
+        self.var[5] = 0;
         // (0x1A2AB8: a reversal's +0x288 instead of the hit record's; 0x1A2A40 clears +0x189)
         self.dmg = if self.reversal != 0 { u32::from(self.reversal) } else { l.hit_record(to, |c, p| self.test(l, c, p)).map_or(0, |h| if h.0 >> 14 == 1 { 0 } else { h.0 & 0x3FFF }) };
         self.no_parry = false;
@@ -2954,6 +2984,8 @@ impl Fighter {
             0x1C00 => self.pair.min(0) - 1,
             _ => 0,
         };
+        // (one thrown counts as struck, +0x173: no blend into the throw [V PCSX2 VS])
+        self.struck |= self.pair < 0;
         // 0x1A2B30: the posture and its guard; bit 0x100 drops the guard without +0x1A1
         self.c8 = l.word(to, 1).unwrap_or(0);
         if self.c8 & 0x100 != 0 && !self.auto_guard {
@@ -3207,10 +3239,10 @@ impl Fighter {
         }
         // (a move of volume end 0x73 tests its mist's segments instead, 0x1C1318)
         let segs = if l.word(self.mv, 11).unwrap_or(0) & 0xFF == 0x73 { &self.mist_segs[..] } else { self.attack.get(..self.live.min(2)).unwrap_or_default() };
-        // (TEKKEN FORCE: 0x1C1318 tests in the stage's space, each one over the floor under its hips [V PCSX2 walk 427:
+        // (0x1C1318 tests in the stage's space, each one over the floor under its hips [V PCSX2 walk 427:
         // a soldier 140 mm up the ramp misses 1P by 47 mm, over the hips' floors both])
-        // shortcut: each floor is truncated apart from its point (1 mm at most); VS keeps one floor (unproven on PCSX2).
-        let (up, oup) = if self.force { (self.base as i32, o.base as i32) } else { (0, 0) };
+        // shortcut: each floor is truncated apart from its point (1 mm at most).
+        let (up, oup) = (self.base as i32, o.base as i32);
         segs.iter().copied().find(|&[a, b, c, d, e, f]| o.hurt.iter().zip(HURT_RADII[o.body.min(3)]).any(|(&[x, y, z], r)| hits([a, b + up, c, d, e + up, f], [x, y + oup, z], r)))
     }
 
@@ -3708,6 +3740,7 @@ impl Fighter {
         self.opp_act = [a & 0xFF, a >> 8 & 0xFF, o.frame];
         (self.opp_class, self.opp_level, self.opp_id, self.opp_16a, self.opp_char) = (o.opt & 0x3C00, o.level, lo.word(o.mv, 5).unwrap_or(0) & 0xFFFF, o.var[5], lo.character);
         self.opp_kind = lo.word(o.mv, 2).unwrap_or(0) >> 8 & 0xFF;
+        self.opp_unthrowable = o.counter || o.landing;
         self.opp_grounded = o.state() & 4 != 0 && lo.word(o.mv, 7).unwrap_or(0) & 0xFF00 == 0;
     }
 
@@ -3760,6 +3793,8 @@ impl Fighter {
             0xB3 => self.speed == i32::from(p as i16),
             // my attack connected (+0x258) and the opponent's class ([`Self::class`]) within p (+0x1C4); 0x14-0x17 take
             // class 2 / 6 .. 5 / 9 (0x1B55D0)
+            // (0x1B5434) no throw on one in its counter window or about to strike
+            2..=0x17 if self.opp_unthrowable => false,
             2..=0x13 => self.hit && self.class() == Some(c) && self.dist <= f32::from(p),
             0x14..=0x17 => self.hit && self.class().is_some_and(|k| k == c - 0x12 || k == c - 0xE) && self.dist <= f32::from(p),
             0x18 | 0x1A => self.dist <= f32::from(p),
@@ -4035,6 +4070,8 @@ pub struct Fight {
     pub breaks: crate::breaks::Breaks,
     /// GAME OPTIONS' GUARD DAMAGE (0x35A46C, 0x197C28 from the save's +3 at the mode's start).
     pub guard_damage: bool,
+    /// The frames left of the push-out's throw weighting (gp-0x5324, [`push_out`]).
+    throw_push: u8,
 }
 
 impl Fight {
@@ -4088,6 +4125,7 @@ impl Fight {
             walls: std::sync::Arc::new([]),
             breaks: crate::breaks::Breaks::default(),
             guard_damage: false,
+            throw_push: 0,
         }
     }
 
@@ -4328,16 +4366,20 @@ impl Fight {
         // the updates (0x1B0E78: P1's, then P2's, which reads P1's hips as P1's update moved them, before its pose); then
         // each pose (0x197FF0), the look-at taking the opponent's head as it stands
         let mut hips = [self.p[1].hips, self.p[0].hips];
+        // (0x1A58E0: +0x25E while either is in a throw)
+        let mut apart = self.p.iter().any(|f| f.pair != 0);
         for k in 0..2 {
             if k == 1 {
                 hips[1] = self.p[0].before;
             }
             let (head, evade) = (self.p[1 - k].bone(3), self.p[1 - k].evade);
+            let height = aim_height(l[1 - k]) + self.p[1 - k].drop;
             let f = &mut self.p[k];
-            (f.opp_head, f.opp_evade, f.opp_height) = (head, evade, aim_height(l[1 - k]));
-            // (0x1A58E0 clears +0x25E before the timed effects)
-            f.no_push = false;
+            (f.opp_head, f.opp_evade, f.opp_height) = (head, evade, height);
+            // (+0x25E, one for the two: effect 0x56 sets both)
+            f.no_push = apart;
             f.timed_effects(l[k]);
+            apart = f.no_push;
             f.update(l[k], hips[k]);
         }
         {
@@ -4393,7 +4435,8 @@ impl Fight {
         }
         // 0x1B0FE0: the hips' rise since the last frame (+0x644)
         for f in &mut self.p {
-            (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);
+            let y = f.hips[1] + f.base;
+            (f.rise, f.was_y) = (y - f.was_y, y);
         }
         // 0x1A4FA0, 0x1B4E40, the push-out 0x1A59A0
         let [a, b] = &mut self.p;
@@ -4406,8 +4449,8 @@ impl Fight {
         a.end_points(l[0]);
         b.end_points(l[1]);
         let attacking = l.iter().zip([&*a, &*b]).all(|(l, f)| l.word(f.mv, 12).unwrap_or(0) & 0xFF != 0);
-        // (none while either's +0x25E: the effect 0x56, or a throw's +0x14C)
-        let push = if [&*a, &*b].iter().any(|f| f.no_push || f.thrown) { ([0.0; 2], [0.0; 2]) } else { push_out(&a.body(), &b.body(), attacking) };
+        // (none while +0x25E: either in a throw, +0x14C, until its effect 0x56)
+        let push = if apart { ([0.0; 2], [0.0; 2]) } else { push_out(&a.body(), &b.body(), attacking, Some((a.pair != 0 || b.pair != 0, &mut self.throw_push))) };
         for (f, p) in [(&mut *a, push.0), (&mut *b, push.1)] {
             f.pushed = p != [0.0; 2];
             // (the anchor +0x14 stays where the pose put it: a switch's root is from it before the push-out)
@@ -4453,6 +4496,8 @@ impl Fight {
         }
         for ((f, d), t) in self.p.iter_mut().zip(thrown).zip(&mut self.taken) {
             f.health -= d;
+            // (0x1A5F68's end keeps it within 0 and full health)
+            f.health = f.health.clamp(0, f.max_health);
             t.iter_mut().for_each(|t| *t += d);
         }
         let mut pads = pads;
@@ -4515,11 +4560,12 @@ impl Fight {
             (self.p[0].right, self.p[1].right) = (right, !right);
         }
         let order = if self.count & 1 == 1 { [0, 1] } else { [1, 0] };
+        // (as each struck: in a trade the first walk's reaction has changed its own by the second's)
+        let struck = [1, 0].map(|k: usize| self.p[k].borrowed);
         for i in order {
             let [a, b] = &mut self.p;
             let (s, o) = if i == 0 { (a, b) } else { (b, a) };
-            let lent_o = o.borrowed;
-            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0), lent_o);
+            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0), struck[i]);
         }
     }
 }
@@ -5597,7 +5643,7 @@ fn move_step(f: &mut Fighter, o: &Fighter, [lf, lo]: [&MoveList; 2], own: &MoveL
 }
 
 /// Side `s`'s walk (0x1A6970's per side, 0x1A6508 / 0x1A5660) against `o` with its pad: `own` / `lent` its lists then
-/// the opponent's; `lent_o`: `o` played my list as it struck (its +borrowed now in a fight of two).
+/// the opponent's; `lent_o`: `o` played my list as it struck.
 fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList; 2], pad: u16, lent_o: bool) {
     // (0x1A6508: the throw damage's kind +0x26C cleared, so the walk's entries set next frame's)
     s.throw_dmg = (0, 0);
@@ -5619,18 +5665,15 @@ fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList;
 /// reaction (0x1A2368): the damage dealt, whether it was guarded and the undiluted damage (+0x24).
 fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveList, guard_damage: bool) -> Option<(u32, bool, u32)> {
     let id = Some(oi as u8);
-    // (TEKKEN FORCE: up to three defenders a move; VS and TAG BRAWL keep main's one, unproven against PCSX2's VS)
-    let open = if s.force { !s.done.contains(&id) } else { s.done[0].is_none() };
+    // (up to three defenders a move)
+    let open = !s.done.contains(&id);
     let seg = open.then(|| s.touches(ls, o, lo)).flatten();
     if let Some(e) = s.done.iter_mut().find(|e| e.is_none()).filter(|_| seg.is_some()) {
         *e = id;
     }
     // (0x1A5EA8, every test's end: my attack at its last active frame and this move's hit not landed (+0x174), +0x259)
-    // shortcut: VS keeps its landed-hit rule below (unproven against PCSX2's VS); upgrade with a VS measurement of a whiff.
     let last = s.frame == ls.word(s.mv, 12).unwrap_or(0) >> 8 & 0xFF;
-    if s.force {
-        s.late |= s.done[0].is_none() && last;
-    }
+    s.late |= s.done[0].is_none() && last;
     let seg = seg?;
     s.hit = true;
     if s.dmg != 0 || o.counter {
@@ -5664,9 +5707,6 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     if parry.is_some() {
         (o.pend, o.pend_end, s.hit) = (parry, None, false);
         return None;
-    }
-    if !s.force {
-        s.late = last;
     }
     s.blocked = guarded;
     s.landed = !guarded;
@@ -5732,13 +5772,12 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     // (0x1A68A0: a hit leaving no health takes shortcut 25, class 0x40 (0x1A1A60), unless the reaction's record (0x1A03E8:
     // a shortcut my list's, else the hitter's) has +0x28 & 0x800, or does not end in 0x8001 / 0x8002 and has +4 & 4 or a
     // +0x1D) [V PCSX2 r3_mash 198 / 304]
-    // shortcut: TEKKEN FORCE only; VS keeps main's, unproven against PCSX2's VS.
     let ko = |r: u32| {
-        let (rl, m) = if r & 0x8000 != 0 { (lo, lo.dest(r)) } else { (ls, r) };
+        let (rl, m) = if r & 0x8000 != 0 { resolve(lo, lo.dest(r)) } else { (ls, r) };
         let w = |k: usize| rl.word(m, k).unwrap_or(0);
         w(10) & 0x800 == 0 && (matches!(w(4) & 0xFFFF, 0x8001 | 0x8002) || w(1) & 4 == 0 && w(7) >> 8 & 0xFF == 0)
     };
-    let react = if s.force && o.health <= 0 && !guarded { react.map(|e| e.map(|(r, c)| if ko(r) { (0x8019, 0x40) } else { (r, c) })) } else { react };
+    let react = if o.health <= 0 && !guarded { react.map(|e| e.map(|(r, c)| if ko(r) { (0x8019, 0x40) } else { (r, c) })) } else { react };
     o.struck_by = d as i16;
     o.swing = s.attack[0][4] - s.attack[0][1];
     o.counter_rec = counter_record;
@@ -5943,7 +5982,9 @@ fn slerp_q(p: [f32; 4], mut r: [f32; 4], t: f32) -> [f32; 4] {
 /// points 200 ahead of the hips crossed push 400 at least, at once; else half of it a frame, each fighter along its
 /// facing (turned back when the other is more than 90 degrees off it), the one whose hips moved more this frame
 /// pushed more, and each carried along by the other's movement.
-fn push_out(a: &Body, b: &Body, attacking: bool) -> ([f32; 2], [f32; 2]) {
+/// `throw`: whether either is still in a throw, and the frames left of its weighting (gp-0x5324, 16 from the last such
+/// push): each one then takes its own share of the movement and 0.2 instead of the half.
+fn push_out(a: &Body, b: &Body, attacking: bool, throw: Option<(bool, &mut u8)>) -> ([f32; 2], [f32; 2]) {
     let mut depth = 0.0f32;
     for s in &a.spheres {
         for t in &b.spheres {
@@ -5973,9 +6014,18 @@ fn push_out(a: &Body, b: &Body, attacking: bool) -> ([f32; 2], [f32; 2]) {
         return ([0.0; 2], [0.0; 2]);
     }
     let (na, nb) = shove(a, b, depth);
-    // shortcut: the 16-frame +0x14C weighting (gp-0x5324) of throws is left out
-    let k = if whole { 1.0 } else { 0.5 };
-    (na.map(|v| v * k), nb.map(|v| v * k))
+    let (mut ka, mut kb) = if whole { (1.0, 1.0) } else { (0.5, 0.5) };
+    if let Some((now, left)) = throw.filter(|_| !whole) {
+        if now {
+            *left = 16;
+        }
+        if *left > 0 {
+            *left -= 1;
+            let (wa, wb) = shares(a, b);
+            (ka, kb) = (wa + 0.2, wb + 0.2);
+        }
+    }
+    (na.map(|v| v * ka), nb.map(|v| v * kb))
 }
 
 /// Two TEKKEN FORCE soldiers' push-out (0x1C06B0): their hips' spheres (3) as 800 together, each moved as by
@@ -5993,6 +6043,16 @@ fn crowd(a: &Body, b: &Body, at: [f32; 3]) -> ([f32; 2], [f32; 2]) {
     let (na, nb) = shove(a, b, depth);
     let (ka, kb) = if dist3(b.hips(), at) < dist3(a.hips(), at) { (0.9, 0.1) } else { (0.1, 0.9) };
     (na.map(|v| v * ka), nb.map(|v| v * kb))
+}
+
+/// Each one's share of how far the two's hips moved since their copy (both still: halves).
+fn shares(a: &Body, b: &Body) -> (f32, f32) {
+    let (ma, mb) = (dist3(a.hips(), a.before), dist3(b.hips(), b.before));
+    if ma + mb == 0.0 {
+        (0.5, 0.5)
+    } else {
+        (ma / (ma + mb), mb / (ma + mb))
+    }
 }
 
 /// Push-out `depth` parted by how far each one's hips moved since their copy (both still: halves), each along its
@@ -6014,9 +6074,8 @@ fn shove(a: &Body, b: &Body, depth: f32) -> ([f32; 2], [f32; 2]) {
         }
     };
     let (sa, sb) = (rad(side(turn(a.facing), to)), rad(side(turn(b.facing), to + 0x800)));
-    let (wa, wb) = if ma == 0.0 && mb == 0.0 { (1.0, 1.0) } else { (ma, mb) };
-    let s = if wa + wb == 0.0 { 1.0 } else { wa + wb };
-    let (fa, fb) = (depth * wa / s, depth * wb / s);
+    let (wa, wb) = shares(a, b);
+    let (fa, fb) = (depth * wa, depth * wb);
     let na = [sb.dcos() * mb - sa.dcos() * fa, sb.dsin() * mb - sa.dsin() * fa];
     let nb = [sa.dcos() * ma - sb.dcos() * fb, sa.dsin() * ma - sb.dsin() * fb];
     (na, nb)
@@ -6860,5 +6919,64 @@ mod tests {
         assert_eq!(shot(ResultCamera::ready(None, &mut next, &f, [&l, &l], 0, 1)), Some((0, 60)));
         assert_eq!(shot(ResultCamera::ready(Some(0x7FFF_FFFF), &mut next, &f, [&l, &l], 0, 1)), None);
         assert_eq!(next, 1);
+    }
+
+    /// The push-out compares heights in the arena, eases for 16 frames after a throw and then halves again.
+    #[test]
+    fn the_push_out_reads_the_floors_and_the_throw() {
+        let mut a = Fighter { hips: [0.0, 1000.0, 0.0], before: [0.0, 1000.0, 0.0], ..Default::default() };
+        a.spheres[3] = [0.0, 1000.0, 0.0, 250.0];
+        let mut b = Fighter { hips: [0.0, 1000.0, 400.0], before: [0.0, 1000.0, 400.0], ..Default::default() };
+        b.spheres[3] = [0.0, 1000.0, 400.0, 250.0];
+        let len = |v: [f32; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
+        let half = len(push_out(&a.body(), &b.body(), false, None).0);
+        assert!(half > 0.0);
+        let mut left = 0;
+        push_out(&a.body(), &b.body(), false, Some((true, &mut left)));
+        assert_eq!(left, 15);
+        for _ in 0..15 {
+            // (both still: a half and 0.2)
+            assert!((len(push_out(&a.body(), &b.body(), false, Some((false, &mut left))).0) - half * 1.4).abs() < 0.01);
+        }
+        assert_eq!(len(push_out(&a.body(), &b.body(), false, Some((false, &mut left))).0), half);
+        // (on a floor 600 lower they do not touch)
+        (b.base, b.before_base) = (-600.0, -600.0);
+        assert_eq!(push_out(&a.body(), &b.body(), false, None), ([0.0; 2], [0.0; 2]));
+    }
+
+    /// The body's eased height is the arena's: off a ledge it falls 6.53 faster each frame, up one it takes 0.8 of the
+    /// step a frame, half of it in TEKKEN FORCE.
+    #[test]
+    fn the_body_eases_over_a_ledge() {
+        let v = |x, y, z| crate::Vec3::new(x, y, z);
+        let flat = |y| vec![[v(-9000.0, y, -9000.0), v(0.0, y, 9000.0), v(9000.0, y, -9000.0)]];
+        let floor = |y| Some(std::sync::Arc::new(crate::Floor { triangles: flat(y), zero: -1000.0, ..Default::default() }));
+        let l = MoveList::default();
+        let height = |f: &mut Fighter| {
+            let mut m = UNIT;
+            m[3][1] = 1000.0;
+            let mut b = Bones { local: vec![UNIT; 27], world: vec![m; 27], parent: vec![None; 27], base: m };
+            f.on_floor(&l, &mut b);
+            f.drop
+        };
+        for (force, up) in [(false, 80.0), (true, 50.0)] {
+            let mut f = Fighter { floor: floor(100.0), force, ..Default::default() };
+            assert_eq!(height(&mut f), 100.0);
+            f.floor = floor(0.0);
+            assert!((height(&mut f) - 93.466_7).abs() < 0.01);
+            assert!((height(&mut f) - 80.4).abs() < 0.01);
+            let mut f = Fighter { floor: floor(0.0), force, ..Default::default() };
+            height(&mut f);
+            f.floor = floor(100.0);
+            assert!((height(&mut f) - up).abs() < 0.01);
+        }
+    }
+
+    /// No throw takes one about to strike, whatever its distance.
+    #[test]
+    fn no_throw_on_one_about_to_strike() {
+        let l = MoveList::default();
+        let f = Fighter { opp_unthrowable: true, hit: true, ..Default::default() };
+        assert!((2..=0x17).all(|c| !f.test(&l, c, 9999)));
     }
 }

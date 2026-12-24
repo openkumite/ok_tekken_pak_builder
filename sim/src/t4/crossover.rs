@@ -160,7 +160,8 @@ impl Fight {
         f.advance(l[k], None);
         f.timed_effects(l[k]);
         f.update(l[k], hips);
-        (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);
+        let y = f.hips[1] + f.base;
+        (f.rise, f.was_y) = (y - f.was_y, y);
         f.end_points(l[k]);
         f.look(l[k], hips);
         f.struck_now = false;

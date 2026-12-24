@@ -143,7 +143,8 @@ impl Melee {
                 continue;
             }
             let foes: Vec<usize> = (0..n).filter(|&j| self.team[j] != self.team[i]).collect();
-            let up: Vec<usize> = foes.iter().copied().filter(|&j| self.standing(j)).collect();
+            // (the unseen stand-in ahead of 1P is no foe of its partners)
+            let up: Vec<usize> = foes.iter().copied().filter(|&j| self.standing(j) && self.unpushed != Some(j)).collect();
             let pool = if up.is_empty() { &foes } else { &up };
             let Some(&best) = pool.iter().min_by(|&&a, &&b| d(self, i, a).total_cmp(&d(self, i, b))) else { continue };
             let cur = self.target[i];
@@ -477,7 +478,8 @@ impl Melee {
             self.stand_walls();
         }
         for f in &mut self.actors {
-            (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);
+            let y = f.hips[1] + f.base;
+            (f.rise, f.was_y) = (y - f.was_y, y);
         }
         // each one sees its foe (0x1A4FA0, 0x1B4E40)
         let seen: Vec<(u16, u32)> = self.actors.iter().map(|f| (f.side, f.state())).collect();
@@ -508,7 +510,7 @@ impl Melee {
                 if [&*x, &*y].iter().any(|f| f.no_push || f.thrown) {
                     continue;
                 }
-                let push = push_out(&x.body(), &y.body(), attacking);
+                let push = push_out(&x.body(), &y.body(), attacking, None);
                 for (f, p) in [(&mut *x, push.0), (&mut *y, push.1)] {
                     f.pushed |= p != [0.0; 2];
                     f.root = [f.root[0] + p[0], f.root[1] + p[1]];
@@ -550,6 +552,10 @@ impl Melee {
                 if self.team[a] == self.team[b] || self.linked(a) || self.linked(b) {
                     continue;
                 }
+                // (nor do they hit it: a throw on it, held off a wall, dragged the thrower through the stage)
+                if self.unpushed.is_some_and(|g| [a, b].contains(&g)) && ![a, b].contains(&0) {
+                    continue;
+                }
                 for (s, o) in [(a, b), (b, a)] {
                     let (ls, lo) = (l[s], l[o]);
                     // (TEKKEN FORCE, 0x1A5CF8: a soldier in a move of kind 0x0A (+0x170: a flying body) hits no player)
@@ -586,10 +592,9 @@ impl Melee {
         for (k, d) in thrown.into_iter().enumerate() {
             let f = &mut self.actors[k];
             f.health -= d;
-            // (TEKKEN FORCE: 0x1A5F68's end keeps it within 0 and full health [V PCSX2 mash 304])
-            // shortcut: VS keeps its own (unproven against PCSX2's VS); upgrade with a VS measurement of health below 0.
+            // (0x1A5F68's end keeps it within 0 and full health [V PCSX2 mash 304])
+            f.health = f.health.clamp(0, f.max_health);
             if self.free {
-                f.health = f.health.clamp(0, f.max_health);
                 // (+0x27E starts over at each hit taken, +0x254: 0x1A602C [V PCSX2 mash 352: a felled soldier hit again])
                 if f.struck_now {
                     f.lain = 0;
@@ -664,19 +669,10 @@ impl Melee {
     fn force_push(&mut self, l: &[&MoveList]) {
         let n = self.down.len().min(self.actors.len());
         let mut out = vec![[0.0f32; 2]; n];
-        // (the game's spheres are the stage's: each one's over the floor under its hips, as drawn; the hips' copy over the
-        // floor it had then [V PCSX2 mash 353: a felled soldier's flying body keeps the copy's height, its x / z moved])
-        let body = |f: &Fighter| {
-            let mut b = f.body();
-            let y = f.floor.as_ref().and_then(|fl| fl.top(crate::Vec3::new(f.hips[0], 0.0, f.hips[2]))).unwrap_or(0.0);
-            b.spheres.iter_mut().for_each(|s| s[1] += y);
-            b.before[1] += f.before_base;
-            b
-        };
         // The push pass applies its corrections only after visiting all pairs.
         // Sample each occupied actor's floor once, preserving the PS2 pair order.
         let bodies: Vec<_> = (0..n).map(|_| std::cell::OnceCell::new()).collect();
-        let placed = |i: usize| bodies[i].get_or_init(|| body(&self.actors[i]));
+        let placed = |i: usize| bodies[i].get_or_init(|| self.actors[i].body());
         let at = placed(0).hips();
         // (in the fighter table's order, 0x2AA0D0: actor 2 + k in slot 14 - k; the last pair's push stands)
         let ord: Vec<usize> = (0..n.min(2)).chain((2..n).rev()).collect();
@@ -693,7 +689,7 @@ impl Melee {
                     crowd(bx, by, at)
                 } else {
                     let attacking = [a, b].iter().all(|&k| l[k].word(self.actors[k].mv, 12).unwrap_or(0) & 0xFF != 0);
-                    push_out(bx, by, attacking)
+                    push_out(bx, by, attacking, None)
                 };
                 if push == ([0.0; 2], [0.0; 2]) {
                     continue;
