@@ -396,13 +396,14 @@ struct T4Run {
     brawl: Option<tagrun::TagSetup>,
     mate_effects: [Option<Arc<gpu::Texture>>; 3],
     mate_plates: [Option<usize>; 2],
+    mate_names: [Option<String>; 2],
     /// One independent set of bones per visible Force actor after the lead and boss.
     force_models: Vec<Option<(Arc<ok_pak_assets::Character>, SkinnedModel)>>,
     /// TEKKEN FORCE: each player's START held the frame before (2P..4P's joins).
     force_start: [bool; 4],
     force_seats: [usize; 4],
     /// The Tekken Tag fighters' swaying nodes as last drawn ([`tekken::t4::T4Fight::sway`]).
-    cloth: [tekken::Cloth; 2],
+    cloth: [tekken::Cloth; 4],
 }
 
 /// A COMMAND LIST row's demonstration (0x1AB580): the list fades out, the demonstration in, and back at its end.
@@ -608,12 +609,12 @@ impl T4Run {
     }
 
     /// Use the same actor indices for bone uploads and drawing, including gaps in the soldier list.
-    fn visible_models(&self) -> impl Iterator<Item = (&tekken::t4::T4Fight, usize, &SkinnedModel)> {
+    fn visible_models(&self) -> impl Iterator<Item = (usize, &tekken::t4::T4Fight, usize, &SkinnedModel)> {
         let main = self.models.iter().map(Some);
         let more = self.force_models.iter().map(|slot| slot.as_ref().map(|(_, model)| model));
         main.chain(more).enumerate().filter_map(|(i, model)| {
             let (fight, side) = self.fight.body(i)?;
-            (fight.visible(side) && !self.fight.force_obstructs_view(i)).then_some((fight, side, model?))
+            (fight.visible(side) && !self.fight.force_obstructs_view(i)).then_some((i, fight, side, model?))
         })
     }
 }
@@ -631,6 +632,15 @@ pub fn skinned_character(r: &Renderer, c: &ok_pak_assets::Character, record: usi
         r.set_shadow(&mut model, &verts, c.indices.get(..c.blend_from).unwrap_or(&c.indices));
     }
     model
+}
+
+/// Side `k` of `fight` played by Tekken Tag Tournament's fighter `record` on the arena `scene` (EXTRA FIGHTERS): its name.
+fn seat_ttt(assets: &ok_pak_assets::Assets, roster: &menu::Roster, scene: &Scene, fight: &mut tekken::t4::T4Fight, k: usize, record: usize) -> Result<String> {
+    let mut g = tekken::Game::load(assets, [record, record]).with_context(|| format!("Tekken Tag Tournament's fighter {record}"))?;
+    (g.fight.walls, g.fight.floor, g.ground) = (scene.walls.clone(), scene.floor.clone(), scene.ground.clone());
+    let name = roster.model_name(record).to_uppercase();
+    fight.set_extra(k, g, name.clone(), tekken::ai_data(assets).map_err(|e| log::warn!("Tekken Tag Tournament's CPU: {e:#}")).ok());
+    Ok(name)
 }
 
 /// A Tekken 4 fighter's vertices; `analysed` (HIT ANALYSIS) those the arena lights lit by the model's own lights instead.
@@ -3464,16 +3474,7 @@ impl App {
             // (0x30B108: the fight's state; PRACTICE's and TRAINING's rounds have no other)
             let open = self.t4front.is_some() && !demo && self.t4.as_ref().is_some_and(|r| !r.start_held && (practice || r.fight.phase == tekken::t4::Phase::Fight));
             if start && open {
-                let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| {
-                    // (an EXTRA FIGHTERS P1: its Tekken Tag Tournament command list, no T4 face or plate)
-                    if let Some(x) = &r.fight.extra[side] {
-                        let body = x.game.fight.fighters[0].character.unwrap_or(0).max(0) as usize;
-                        let moves = self.roster.ttt.as_ref().map(|d| d.commands(body)).unwrap_or_default();
-                        (moves.into_iter().map(|(name, text)| (name, ttt_command(&text))).collect(), None)
-                    } else {
-                        (t4_command_rows(&r.fight.lists[side], practice, false).0, r.fight.lists[side].roster)
-                    }
-                });
+                let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| self.t4_commands(&r.fight, side, practice));
                 self.open_t4_pause(rows, roster, mode, cpu[1 - side]);
                 let kept = self.t4front.as_ref().map(|f| f.combos().to_vec()).unwrap_or_default();
                 if let (Some(run), Some(p)) = (self.t4.as_ref(), self.t4front.as_mut().and_then(|f| f.pause.as_mut()).filter(|_| practice)) {
@@ -5830,10 +5831,7 @@ impl App {
             }
             let mut names = [None, None];
             for (k, record) in ttt.iter().enumerate().filter_map(|(k, r)| Some((k, (*r)?))) {
-                let mut g = tekken::Game::load(&self.assets, [record, record]).with_context(|| format!("Tekken Tag Tournament's fighter {record}"))?;
-                (g.fight.walls, g.fight.floor, g.ground) = (scene.walls.clone(), scene.floor.clone(), scene.ground.clone());
-                names[k] = Some(self.roster.model_name(record).to_uppercase());
-                fight.set_extra(k, g, names[k].clone().unwrap_or_default(), tekken::ai_data(&self.assets).map_err(|e| log::warn!("Tekken Tag Tournament's CPU: {e:#}")).ok());
+                names[k] = Some(seat_ttt(&self.assets, &self.roster, &scene, &mut fight, k, record)?);
             }
             let record = |k: usize| ttt[k].unwrap_or(usize::MAX);
             let models = (0..2).map(|k| skinned_character(&r, fight.character(k), record(k), true)).collect();
@@ -5874,6 +5872,7 @@ impl App {
                 brawl: None,
                 mate_effects: Default::default(),
                 mate_plates: [None; 2],
+                mate_names: [None, None],
                 force_models: Vec::new(),
                 force_start: [false; 4],
                 force_seats: self.t4front.as_ref().and_then(|f| f.force.as_ref()).map_or([0, 1, 2, 3], |r| r.seats),
@@ -5905,15 +5904,31 @@ impl App {
         Ok(())
     }
 
+    /// The COMMAND LIST of `f`'s side `k` and its roster row: an EXTRA FIGHTERS one's its Tekken Tag Tournament list, no
+    /// T4 face or plate.
+    fn t4_commands(&self, f: &tekken::t4::T4Fight, k: usize, practice: bool) -> (Vec<(String, String)>, Option<usize>) {
+        let Some(x) = &f.extra[k] else { return (t4_command_rows(&f.lists[k], practice, false).0, f.lists[k].roster) };
+        let body = x.game.fight.fighters[0].character.unwrap_or(0).max(0) as usize;
+        let moves = self.roster.ttt.as_ref().map(|d| d.commands(body)).unwrap_or_default();
+        (moves.into_iter().map(|(name, text)| (name, ttt_command(&text))).collect(), None)
+    }
+
     /// Actors 1 and 3 share the main pair's arena and have their own skins, effects and name plates.
     fn load_t4_mates(&mut self, ids: [usize; 2], buttons: [u8; 2]) -> Result<(&mut T4Run, tekken::t4::T4Fight)> {
         let (Some(run), Some(scene), Some(r)) = (self.t4.as_mut(), self.scene.as_ref(), self.renderer.as_ref()) else { anyhow::bail!("Tekken 4's fight did not start") };
-        let mates = tekken::t4::T4Fight::load(&self.assets.root, ids, buttons, scene.floor.clone(), scene.ground.clone())?;
-        run.models.extend(mates.characters.iter().map(|c| skinned_character(r, c, usize::MAX, true)));
+        // (EXTRA FIGHTERS: a T4 fighter's data stands in for each, not the other's: its costume would change)
+        let ttt = ids.map(|id| id.checked_sub(tekken::t4::TTT));
+        let donor = |k: usize| if ttt[k].is_none() { ids[k] } else { usize::from(ids[1 - k] == 0) };
+        let mut mates = tekken::t4::T4Fight::load(&self.assets.root, [donor(0), donor(1)], buttons, scene.floor.clone(), scene.ground.clone())?;
+        run.mate_names = [None, None];
+        for (k, record) in ttt.iter().enumerate().filter_map(|(k, r)| Some((k, (*r)?))) {
+            run.mate_names[k] = Some(seat_ttt(&self.assets, &self.roster, scene, &mut mates, k, record)?);
+        }
+        run.models.extend((0..2).map(|k| skinned_character(r, mates.character(k), ttt[k].unwrap_or(usize::MAX), true)));
         let atlas = |p: Option<&String>| p.and_then(|p| effect_atlas(r, &self.assets.root.join(p), true));
         let e = &mates.effects;
         run.mate_effects = [run.effects[0].clone(), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
-        run.mate_plates = [0, 1].map(|k| run.hud.as_ref()?.get("plate_of_roster")?.get(mates.lists[k].roster?)?.as_u64().map(|p| p as usize));
+        run.mate_plates = [0, 1].map(|k| run.hud.as_ref()?.get("plate_of_roster")?.get(mates.lists[k].roster.filter(|_| !mates.is_extra(k))?)?.as_u64().map(|p| p as usize));
         Ok((run, mates))
     }
 
@@ -6290,8 +6305,7 @@ impl App {
         if pressed && run.fight.phase == tekken::t4::Phase::Fight {
             // (the COMMAND LIST: 1P's fighter's, else the first slot's)
             let a = setup.slots.iter().position(|s| s.player == Some(0)).unwrap_or(0);
-            let list = run.fight.brawl.as_ref().map(|b| if a.is_multiple_of(2) { &run.fight.lists[a / 2] } else { &b.mates.lists[a / 2] });
-            let (rows, roster) = list.map_or((Vec::new(), None), |l| (t4_command_rows(l, false, false).0, l.roster));
+            let (rows, roster) = self.t4.as_ref().and_then(|r| r.fight.body(a / 2 + 2 * (a % 2))).map_or((Vec::new(), None), |(f, k)| self.t4_commands(f, k, false));
             self.open_t4_pause(rows, roster, t4front::Mode::Vs, false);
             return;
         }
@@ -6303,6 +6317,14 @@ impl App {
         run.frame += 1;
         if let Some(a) = self.audio.as_mut() {
             run.fight.sounds.iter().for_each(|s| a.sound(s));
+            // (EXTRA FIGHTERS: each by its own game's sound player)
+            let run = &mut *run.fight;
+            for x in run.extra.iter_mut().chain(run.brawl.iter_mut().flat_map(|b| b.mates.extra.iter_mut())).flatten() {
+                let x = &mut **x;
+                if let Some(d) = self.sound.as_ref() {
+                    d.crossover(&x.game, &x.hits, &mut x.sound).iter().for_each(|s| a.sound(s));
+                }
+            }
         }
         // (as the win poses end, as VS's: then its setup with the same picks)
         if matches!(run.fight.phase, tekken::t4::Phase::Won(_)) {
@@ -8397,9 +8419,9 @@ impl App {
                     }
                 }
                 let mut cloth = std::mem::take(&mut run.cloth);
-                for (f, k, model) in run.visible_models() {
+                for (i, f, k, model) in run.visible_models() {
                     let (mut pose, place) = f.pose(k);
-                    if let Some(c) = cloth.get_mut(k) {
+                    if let Some(c) = cloth.get_mut(i) {
                         f.sway(k, c, run.frame as u64, &mut pose, place);
                     }
                     let skin = f.character(k).skin_matrices(&pose, place);
@@ -8681,7 +8703,7 @@ impl App {
             (Some(s), None) if self.t4_flyby.is_some() => (s.sky.iter().collect(), s.statics.iter().collect(), vec![]),
             (Some(s), None) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_ref() else { return };
-                (s.sky.iter().collect(), s.statics.iter().collect(), run.visible_models().map(|(_, _, model)| model).collect())
+                (s.sky.iter().collect(), s.statics.iter().collect(), run.visible_models().map(|(_, _, _, model)| model).collect())
             }
             (Some(s), None) if self.embu.is_some() => {
                 let Some(run) = self.embu.as_ref() else { return };
@@ -8980,8 +9002,16 @@ impl App {
                             Some(p) => (format!("{}P", p + 1), tagrun::PLAYER_COLOURS[p.min(3)]),
                             None => ("CPU".to_string(), egui::Color32::from_gray(170)),
                         };
+                        let name = |a: usize| if a.is_multiple_of(2) { r.names[a / 2].clone() } else { r.mate_names[a / 2].clone() };
+                        h.names = rows[0].map(name);
                         (h.health, h.wins, plates) = (rows[0].map(health), wins(rows[0]), rows[0].map(plate));
-                        h.brawl = Some(hud::T4Brawl { health: rows[1].map(health), plates: rows[1].map(plate), wins: free.then(|| wins(rows[1])), labels: rows.map(|row| row.map(label)) });
+                        h.brawl = Some(hud::T4Brawl {
+                            health: rows[1].map(health),
+                            plates: rows[1].map(plate),
+                            wins: free.then(|| wins(rows[1])),
+                            names: rows[1].map(name),
+                            labels: rows.map(|row| row.map(label)),
+                        });
                     }
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     // (A NEW CHALLENGER!!: the bars gone, TEAM BATTLE kept: PCSX2 t4eng28 j1)

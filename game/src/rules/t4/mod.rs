@@ -225,6 +225,7 @@ mod cross_scale;
 pub mod defence;
 pub mod demo;
 mod extra;
+mod guests;
 pub use extra::{Extra, TTT, TTT_SCALE};
 pub mod force;
 

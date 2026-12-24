@@ -184,7 +184,7 @@ impl Fight {
     /// same level and nearest damage at its first active frame when the foreign strike is live, and the reactions of
     /// the other side's blows ([`Self::crossover_stand_in_hit`]). The CPU reads its move, frame and posture as a T4
     /// fighter's.
-    fn crossover_stand_in(&mut self, j: usize, lo: &MoveList, other: &View) {
+    pub(super) fn crossover_stand_in(&mut self, j: usize, lo: &MoveList, other: &View) {
         let at = other.position * 1000.0;
         let jin = self.p[1 - j].hips;
         let head = self.p[1 - j].bone(3);

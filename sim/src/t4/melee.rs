@@ -91,6 +91,11 @@ pub struct Melee {
     /// TEKKEN FORCE: 1P's pending foe, taken (left None) at its switch to a move without +0x28's 0x80000 outside a
     /// throw (0x1A2E7C -> 0x1B3F90).
     pub foe_at_switch: Option<usize>,
+    /// EXTRA FIGHTERS (empty: none): the actors another game moves this step, as that game shows them. Such an actor
+    /// stands in for it ([`Fight::crossover_stand_in`]): it is pushed and kept on the leash, and a T4 fighter's grab
+    /// takes it (it is this game's from then on); its blows and those on it are the caller's. In a throw of that game
+    /// both are, their link the caller's.
+    pub guest: Vec<Option<crate::crossover::View>>,
 }
 
 impl Melee {
@@ -122,6 +127,11 @@ impl Melee {
 
     fn linked(&self, i: usize) -> bool {
         self.links.iter().any(|&(a, b)| a == i || b == i)
+    }
+
+    /// Does another game move actor `i` ([`Self::guest`])?
+    fn guided(&self, i: usize) -> bool {
+        self.guest.get(i).is_some_and(Option::is_some)
     }
 
     pub fn standing(&self, i: usize) -> bool {
@@ -307,8 +317,19 @@ impl Melee {
             f.input_phase = if self.cpu_control { 2 } else { 0 };
         }
         let struck: Vec<(usize, usize)> = self.hits.iter().map(|h| (h.0, h.1)).collect();
-        self.links.retain(|&(a, b)| [a, b].iter().any(|&k| self.actors[k].pair != 0 || self.actors[k].thrown));
+        self.links.retain(|&(a, b)| [a, b].iter().any(|&k| self.actors[k].pair != 0 || self.actors[k].thrown) || [a, b].iter().all(|&k| self.guest.get(k).is_some_and(Option::is_some)));
         self.retarget(&struck);
+        for (i, own) in own.iter().enumerate().take(n) {
+            let Some(view) = self.guest.get(i).cloned().flatten() else { continue };
+            let o = self.facing(i);
+            self.swap_in(o, i);
+            let yaw = (view.forward.x.atan2(view.forward.z) * 65536.0 / std::f32::consts::TAU) as i32 as u16;
+            (self.fight.p[1].facing, self.fight.p[1].yaw) = (yaw, yaw);
+            self.fight.crossover_stand_in(1, own, &view);
+            let f = &mut self.fight.p[1];
+            (f.wall_off, f.throw_dmg) = ([0.0; 2], (0, 0));
+            self.swap_in(o, i);
+        }
         let list = |m: &Self, i: usize| if m.actors[i].borrowed { lent(i, m.facing(i)) } else { own[i] };
         // the fight camera on the two furthest apart (0x217268 before the move steps), each one's screen side by it
         // (0x216E30, the pelvis b13 against its foe's)
@@ -349,11 +370,15 @@ impl Melee {
             bits[i] = if right { mirror(p) } else { p };
         }
         // the throws due: a class 0x1800 entry links the thrower with its target (one throw a fighter)
-        let due: Vec<Option<u32>> = (0..n).map(|i| self.actors[i].throw_due(list(self, i))).collect();
+        let due: Vec<Option<u32>> = (0..n).map(|i| if self.guided(i) { None } else { self.actors[i].throw_due(list(self, i)) }).collect();
         let mut throwing = Vec::new();
         for i in (0..n).filter(|&i| due[i].is_some()) {
             let j = self.facing(i);
-            if !throwing.iter().any(|&(a, b)| [a, b].contains(&i) || [a, b].contains(&j)) {
+            if !throwing.iter().any(|&(a, b)| [a, b].contains(&i) || [a, b].contains(&j)) && !(self.guided(j) && self.linked(j)) {
+                // (a guest thrown is this game's from here on)
+                if let Some(g) = self.guest.get_mut(j) {
+                    *g = None;
+                }
                 throwing.push((i, j));
                 self.links.retain(|&(a, b)| ![a, b].contains(&i) && ![a, b].contains(&j));
                 self.links.push((i, j));
@@ -375,6 +400,9 @@ impl Melee {
             f.foe_switch = next;
         }
         for i in order {
+            if self.guided(i) {
+                continue;
+            }
             let o = self.facing(i);
             let (li, lo) = (list(self, i), list(self, o));
             let throws = [throwing.contains(&(i, o)), throwing.contains(&(o, i))];
@@ -398,6 +426,9 @@ impl Melee {
         }
         // the updates in order, each reading its foe's hips as the foe's update left them (0x1B0E78)
         for k in 0..n {
+            if self.guided(k) {
+                continue;
+            }
             let o = self.facing(k);
             let p = &self.actors[o];
             let (hips, mut head, evade) = (if o < k { p.before } else { p.hips }, p.bone(3), p.evade);
@@ -419,13 +450,13 @@ impl Melee {
             f.timed_effects(l[k]);
             self.lend(k, |m| m.actors[k].update(l[k], hips));
         }
-        for (k, lk) in l.iter().enumerate() {
+        for (k, lk) in l.iter().enumerate().filter(|k| !self.guided(k.0)).collect::<Vec<_>>() {
             let o = self.facing(k);
             let (f, of) = self.two(k, o);
             give(f, of, own[o], lk);
         }
         let hips: Vec<[f32; 3]> = (0..n).map(|k| self.actors[self.facing(k)].hips).collect();
-        let switched: Vec<usize> = (0..n).filter(|&k| self.actors[k].switched).collect();
+        let switched: Vec<usize> = (0..n).filter(|&k| self.actors[k].switched && !self.guided(k)).collect();
         for k in switched {
             self.lend(k, |m| {
                 let f = &mut m.actors[k];
@@ -486,12 +517,16 @@ impl Melee {
             (f.rise, f.was_y) = (y - f.was_y, y);
         }
         // each one sees its foe (0x1A4FA0, 0x1B4E40)
+        let guided: Vec<bool> = (0..n).map(|k| self.guided(k)).collect();
         let seen: Vec<(u16, u32)> = self.actors.iter().map(|f| (f.side, f.state())).collect();
         for k in 0..n {
             let o = self.facing(k);
             let (f, p) = self.two(k, o);
             f.dist = flat_dist2(f.hips, p.hips).sqrt();
             (f.opp_side, f.opp_state) = seen[o];
+            if guided[k] {
+                continue;
+            }
             f.see(p, l[o]);
             f.end_points(l[k]);
         }
@@ -507,6 +542,10 @@ impl Melee {
             for b in a + 1..n {
                 // (TEKKEN FORCE's own fighters push in [`Self::force_push`]; a co-op player as in a fight)
                 if self.free && (b < self.down.len() || self.unpushed == Some(a) || self.down.get(a) == Some(&true)) {
+                    continue;
+                }
+                // (nor in another game's throw)
+                if [a, b].iter().any(|&k| guided[k] && self.linked(k)) {
                     continue;
                 }
                 let partners = self.free && self.team[a] == self.team[b] && !self.linked(a) && !self.linked(b);
@@ -571,6 +610,11 @@ impl Melee {
                     let (ls, lo) = (l[s], l[o]);
                     // (TEKKEN FORCE: a flying body hits soldiers alone, below; 0x1A6FE0, 0x1A7050, 0x1A5CF8)
                     if flying[s] {
+                        continue;
+                    }
+                    // (another game's fighter strikes and is struck by its caller; T4's grabs take it here)
+                    let grabs = || ls.hit_record(self.actors[s].mv, |c, p| self.actors[s].test(ls, c, p)).is_some_and(|h| h.0 == 0x4000);
+                    if guided[s] || guided[o] && !grabs() {
                         continue;
                     }
                     let now = (self.fight.count % 0xFFFF) as u16;
@@ -703,6 +747,9 @@ impl Melee {
         let struck_by: Vec<bool> = self.actors.iter().map(|f| f.borrowed).collect();
         let order: Vec<usize> = if self.fight.count & 1 == 1 { (0..n).collect() } else { (0..n).rev().collect() };
         for i in order {
+            if guided[i] {
+                continue;
+            }
             let o = self.facing(i);
             let (own2, lent2) = ([own[i], own[o]], [lent(i, o), lent(o, i)]);
             self.lend(i, |m| {

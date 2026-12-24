@@ -1011,6 +1011,8 @@ pub struct T4Brawl {
     /// Each for themselves: the row's own rounds won (two on two: the teams' are the first row's).
     pub wins: Option<[u32; 2]>,
     pub labels: [[(String, Color32); 2]; 2],
+    /// The second row's names without a plate (EXTRA FIGHTERS; the first's are [`T4Hud::names`]).
+    pub names: [Option<String>; 2],
 }
 
 /// Tekken 4's fight HUD (0x1F1628, drawn by 0x1F1EF0 after the world; t4conv's gallery `fightui.js`): the timer plate,
@@ -1130,8 +1132,8 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
     sprite(back.clone(), 9, 7712.0, 576.0);
     // (TAG BRAWL: the second row's backs, strips, plates and markers 48 px lower)
     const ROW_DY: f32 = 48.0;
-    let second = h.brawl.as_ref().map(|b| (b.health, b.plates, b.wins, ROW_DY));
-    for (health, plates, wins, dy) in std::iter::once((h.health, plates, Some(h.wins), 0.0)).chain(second) {
+    let second = h.brawl.as_ref().map(|b| (b.health, b.plates, b.wins, &b.names, ROW_DY));
+    for (health, plates, wins, names, dy) in std::iter::once((h.health, plates, Some(h.wins), &h.names, 0.0)).chain(second) {
         if dy > 0.0 {
             // (the bars' frames, then their backs, as the first row's; the frames without their ends round the timer)
             for (flags, x16) in [(2, 2736.0), (0xA, 7456.0)] {
@@ -1166,15 +1168,18 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
         for (p, x) in [(0, 1376.0), (1, 8912.0)] {
             if let Some(k) = plates[p] {
                 sprite(pic("plates", k), 1, x, 912.0 + dy * 16.0);
-            } else if let Some(name) = h.names[p].as_deref().filter(|_| dy == 0.0) {
-                crate::t4front::glyphs(painter, v, art, root, doc, name, 23, (Some(x / 16.0), 57.0), 0.6, Color32::WHITE);
+            } else if let Some(name) = names[p].as_deref() {
+                // (TAG BRAWL: as small as its plates, clear of who plays the bar)
+                let (y, scale) = if h.brawl.is_some() { (57.5, BRAWL_NAME) } else { (57.0, 0.6) };
+                crate::t4front::glyphs(painter, v, art, root, doc, name, 23, (Some(x / 16.0), y + dy), scale, Color32::WHITE);
             }
         }
     }
     // (TAG BRAWL: who plays each bar, in the glyph font small, right past its name plate's inner end, as Tekken 3's)
-    for (row, (labels, plates)) in h.brawl.iter().flat_map(|b| b.labels.iter().zip([plates, b.plates]).enumerate()) {
+    for (row, (labels, (plates, names))) in h.brawl.iter().flat_map(|b| b.labels.iter().zip([(plates, &h.names), (b.plates, &b.names)]).enumerate()) {
         for (p, (text, colour)) in labels.iter().enumerate() {
-            let half = plates[p].and_then(|k| pic("plates", k)).map_or(0.0, |(_, [w, _])| w / 2.0) + LABEL_GAP + text.chars().count() as f32 * LABEL_ADV / 2.0;
+            let name = names[p].as_ref().map_or(0.0, |n| n.chars().count() as f32 * 27.0 * BRAWL_NAME / 2.0);
+            let half = plates[p].and_then(|k| pic("plates", k)).map_or(name, |(_, [w, _])| w / 2.0) + LABEL_GAP + text.chars().count() as f32 * LABEL_ADV / 2.0;
             let x = [1376.0 / 16.0 + half, 8912.0 / 16.0 - half][p];
             crate::t4front::glyphs(painter, v, art, root, doc, text, 23, (Some(x), 51.0 + ROW_DY * row as f32), 0.4, *colour);
         }
@@ -1338,6 +1343,8 @@ pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::
 
 /// TAG BRAWL's labels: the gap from a name plate and the pen step of the glyph font at 0.4 (px of 640).
 const LABEL_GAP: f32 = 8.0;
+/// TAG BRAWL's names without a plate (EXTRA FIGHTERS), the glyph font's scale.
+const BRAWL_NAME: f32 = 0.42;
 const LABEL_ADV: f32 = 27.0 * 0.4;
 
 /// Tekken 4's banners (text objects 0x1EFFA8) in its big glyph font (`doc`'s `banners.glyphs`: a sheet per palette,
