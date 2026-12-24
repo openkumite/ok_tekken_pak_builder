@@ -63,6 +63,11 @@ impl Breaks {
         Breaks { records, waits, budget: vec![0; n], key: vec![0; n], ended: vec![false; n], locked, burst: vec![false; n], shown, start_hidden: hidden.to_vec(), fx: vec![] }
     }
 
+    /// These objects as the arena starts with them.
+    pub fn whole(&self) -> Self {
+        Breaks::new(self.records.clone(), &self.start_hidden)
+    }
+
     /// The record of the object TEKKEN FORCE's events name `id` (0x206C58).
     pub fn object(&self, id: i16) -> Option<usize> {
         self.records.iter().position(|r| r.object == Some(id))

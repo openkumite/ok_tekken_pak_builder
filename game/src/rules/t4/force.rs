@@ -13,7 +13,7 @@
 //! The stage's doors ([`Object`]): shut at the start, opened (event 5) and closed (event 6) by the script, each moving
 //! over its motion's frames with its nodes and its walls (0x202158, 0x201D50).
 //!
-//! Items currently lie where they fall. Some barrier events and trigger conditions are still incomplete.
+//! Items currently lie where they fall.
 
 use super::*;
 use crate::rules as tekken;
@@ -286,6 +286,10 @@ pub struct Force {
     pub items: Vec<Item>,
     /// The items picked up by kind (FM+0x1DC6), tallied at the stage's clear (0x2648E8).
     pub taken: [u32; 5],
+    /// The frames since, and the K.O. table's line (0x1BBEE8).
+    ended: (u64, usize),
+    /// The stage behind CONTINUE? ([`T4Fight::force_beaten`]).
+    pub beaten: bool,
     /// The boss placed (FM+0x1758).
     pub boss: bool,
     /// The boss's song on (FM+0x1E00): stage 4's (index 15) once its boss's move +0x14 is 0x9FFD (0x261510 plays
@@ -576,6 +580,22 @@ impl Force {
         Some(l)
     }
 
+    /// The placed soldiers (of spawn id `id`) felled, for no score nor time (events 15 and 19).
+    fn fell_soldiers(&mut self, id: Option<u16>) {
+        for (en, body) in self.enemies.iter_mut().zip(&mut self.melee.actors[2..]) {
+            if let Some(en) = en.as_mut().filter(|en| en.placed && id.is_none_or(|id| en.event.at(0xA) == id)) {
+                body.health = 0;
+                en.score = 0;
+                en.event.w[11] = 0;
+            }
+        }
+    }
+
+    /// Actor `a` hit unguarded in the last step (+0x257).
+    fn struck(&self, a: usize) -> bool {
+        self.melee.actors.get(a).is_some_and(Fighter::struck_now) && self.melee.hits.iter().any(|h| h.1 == a && !h.3)
+    }
+
     fn living(&self) -> usize {
         self.enemies.iter().flatten().filter(|e| e.placed && !e.dead).count()
     }
@@ -652,6 +672,8 @@ impl T4Fight {
             boss_move: 0,
             boss_age: 0,
             over: None,
+            ended: (0, 0),
+            beaten: false,
             popups: vec![],
             bonuses: 0,
             players: vec![0],
@@ -904,6 +926,48 @@ impl T4Fight {
         self.force = Some(f);
     }
 
+    /// The K.O. table's line once the stage is over, as a versus round's: its voice and effect at once, its text two
+    /// frames on (0x1BE1A8, 0x1BE380). A lost stage's is never PERFECT nor GREAT (flags & ~0x38).
+    fn force_banner(&mut self, f: &mut Force) {
+        self.banners.iter_mut().for_each(|b| b.age += 1);
+        self.banners.retain(|b| b.age < 2 * FADE + b.hold);
+        let Some(won) = f.over else { return };
+        if f.ended.0 == 0 {
+            let up = |a: usize| f.melee.actors[a].health > 0;
+            f.ended.1 = match f.melee.actors[f.lead()].health * 100 / self.max_health.max(1) {
+                100.. if won => 3,
+                ..5 if won => 4,
+                _ if won || up(1) && f.timer > 0 => 0,
+                _ if f.players.iter().any(|&a| up(a)) => 1,
+                _ if !up(1) => 2,
+                _ => 0,
+            };
+        }
+        let e = self.ui["ko_table"][f.ended.1].clone();
+        if f.ended.0 == 0 {
+            e["voice"].as_u64().into_iter().for_each(|v| self.say(v));
+            e["se"].as_u64().into_iter().for_each(|v| self.se(v));
+        }
+        if Some(f.ended.0) == self.ui["timeline"]["ko_banner"].as_u64() {
+            self.banner("ko", e["text"].as_str().unwrap_or("K.O.").into(), e["palette"].as_u64(), None);
+        }
+        f.ended.0 += 1;
+    }
+
+    /// The stage lost, from its start again behind CONTINUE? (state 0x1E): nobody plays 1P, whose health stays full, and
+    /// its soldiers go for him [V PCSX2 lose3.py].
+    pub fn force_beaten(&mut self) {
+        // shortcut: a co-op team's lost fight goes on instead (its bodies took soldiers' places); OpenKumite's own mode
+        let Some(f) = self.force.take_if(|f| f.players.len() == 1) else { return };
+        self.set_walls(f.shut);
+        self.set_breaks(f.melee.fight.breaks.whole());
+        self.force((*f.stage).clone(), f.kinds);
+        if let Some(f) = self.force.as_mut() {
+            // (nor does the start's hold run)
+            (f.beaten, f.hold, f.cpu_hold) = (true, 0, 0);
+        }
+    }
+
     /// Player `j` (0 1P) played by the CPU (an AI seat, `--ai`).
     pub fn force_seat(&mut self, j: usize) {
         let Some(mut f) = self.force.take() else { return };
@@ -962,14 +1026,14 @@ impl T4Fight {
             // alive at most +4, frames since the last kill at least +6
             1 => f.living() <= usize::from(a) && f.since_kill >= u32::from(b),
             2 => holds(a, i64::from(f.kills), i64::from(b)),
-            // the soldier of spawn id +6: +4 0 just felled by the player, 1 fallen (its place kept), 2 placed; then its
+            // the soldier of spawn id +6: +4 0 just felled by the player, 1 just hit (its place kept), 2 placed; then its
             // frames since spawn against +8 by +0xA
             3 => {
                 let Some((k, ok, counter)) = f.enemies.iter().enumerate().find_map(|(k, e)| {
                     let e = e.as_ref().filter(|e| e.event.at(0xA) == b)?;
                     let ok = match a {
                         0 => e.dead && e.since < 2 && e.score != 0,
-                        1 => e.dead,
+                        1 => f.struck(2 + k),
                         2 => e.placed,
                         _ => false,
                     };
@@ -982,13 +1046,29 @@ impl T4Fight {
                 }
                 ok && holds(d, i64::from(counter), i64::from(cc))
             }
-            4 => holds(a, i64::from(f.timer), i64::from(b)),
+            // (behind CONTINUE? stage 4's first soldiers, due two frames into the clock, come at once [V PCSX2 lose2.py])
+            4 => f.beaten || holds(a, i64::from(f.timer), i64::from(b)),
             // the object +8 broken (its script run out)
             5 => {
                 let b = &f.melee.fight.breaks;
                 b.object(cc as i16).is_some_and(|k| b.spent(k))
             }
             6 => holds(b, i64::from(f.flags[usize::from(a) % 5]), i64::from(cc)),
+            // the boss: +4 0 just felled, 1 just hit (its place kept both times), 2 placed; its frames as a soldier's
+            7 => {
+                let b = &f.melee.actors[1];
+                let ok = f.boss
+                    && match a {
+                        0 => b.health <= 0 && b.lain < 2,
+                        1 => f.struck(1),
+                        2 => true,
+                        _ => false,
+                    };
+                if ok && a < 2 {
+                    f.fell = self.force_hips(b);
+                }
+                ok && holds(d, i64::from(f.boss_age), i64::from(cc))
+            }
             _ => false,
         }
     }
@@ -1053,13 +1133,7 @@ impl T4Fight {
                 }
             }
             15 | 19 => {
-                for (k, en) in f.enemies.iter_mut().enumerate() {
-                    if let Some(en) = en.as_mut().filter(|en| en.placed && (e.kind == 19 || en.event.at(0xA) == e.at(4))) {
-                        f.melee.actors[2 + k].health = 0;
-                        en.score = 0;
-                        en.event.w[11] = 0;
-                    }
-                }
+                f.fell_soldiers((e.kind == 15).then(|| e.at(4)));
             }
             14 => f.fog_off = true,
             22 => f.hold = if e.at(4) == 0 { -1 } else { i32::from(e.at(4)) },
@@ -1325,13 +1399,15 @@ impl T4Fight {
         let Some(mut f) = self.force.take() else { return };
         self.sounds.clear();
         let n = f.melee.actors.len();
+        // (the fight goes on once the stage is over (states 0x13 lost, 0x14 won), but for the script, the clock and the pads
+        // [V PCSX2 ko.py: the bodies fall and settle at full speed under K.O. and STAGE n CLEAR])
         let playing = f.over.is_none();
-        if playing {
+        {
             self.step_drop(&mut f, pads);
             // (the records and the script before the CPU and the fight: a soldier placed this frame thinks and steps in it
             // [V PCSX2 r3_idle: the placing's rand draws (0x1B1118, 0x19A060) come before the CPUs' in a frame])
             self.force_records(&mut f);
-            if !f.ending && f.drop.is_none() {
+            if playing && !f.ending && f.drop.is_none() {
                 self.script(&mut f, 1);
             }
             // (+0x2E4 counts before the CPUs read it [V PCSX2 r3_idle: soldier slot 13 at 89 on a frame's snapshot is
@@ -1360,7 +1436,7 @@ impl T4Fight {
             f.held = f.hold != 0;
             let pads: Vec<Pad> = (0..n)
                 .map(|a| {
-                    let Some(j) = f.players.iter().position(|&p| p == a) else { return Pad::default() };
+                    let Some(j) = f.players.iter().position(|&p| p == a).filter(|_| playing && !f.beaten) else { return Pad::default() };
                     if f.held {
                         return Pad { left: tap && f.melee.actors[a].mv != lists[a].alias(1), ..Pad::default() };
                     }
@@ -1465,7 +1541,7 @@ impl T4Fight {
             self.force_items(&mut f);
             self.force_doors(&mut f);
             // (the clock stands while the players are held, 0x1BE204 [V PCSX2 s1_mid: 2635 at frame 1095 after 130 held])
-            if f.hold == 0 {
+            if playing && !f.beaten && f.hold == 0 {
                 f.timer = f.hold_timer.unwrap_or(f.timer).saturating_sub(1);
             }
             f.hold -= i32::from(f.hold > 0);
@@ -1476,20 +1552,27 @@ impl T4Fight {
             self.attack_hint(&mut f);
             (f.frames, f.since_kill) = (f.frames + 1, f.since_kill + 1);
             // (co-op: over once every player is down, each down until the stage's end; the ending's never)
-            if f.ending {
+            if f.beaten {
+                for &a in &f.players {
+                    f.melee.actors[a].health = f.melee.actors[a].max_health;
+                }
+            }
+            if f.ending || !playing {
                 // (the ending's scene runs till its roll ends)
             } else if f.players.iter().all(|&a| f.melee.actors[a].health <= 0) || f.timer == 0 {
                 f.over = Some(false);
             } else if f.boss && f.melee.actors[1].health <= 0 {
                 f.over = Some(true);
                 f.boss_by = f.said.as_ref().map(|s| s.1.clone());
+                // (his soldiers fall with him, for nothing [V PCSX2 ko.py: all at health 0 on the frame after his])
+                f.fell_soldiers(None);
             }
         }
+        self.force_banner(&mut f);
         self.force_camera(&mut f);
         self.show_force(&mut f);
-        if playing {
+        {
             // The stage clock and wind belong to the main pair. Soldiers have no costume physics.
-            // Keep the final pose frozen while the results are displayed.
             self.step_chains();
             for &a in f.players.iter().skip(1) {
                 let (pair, side) = ((a - 2) / 2, (a - 2) % 2);
@@ -2073,9 +2156,10 @@ mod tests {
             }
             f.step_force(&pads);
             f.force.as_mut().unwrap().over = Some(true);
-            let frozen = tips(&f, actor);
+            // (the bodies move on once the stage is over)
+            let was = tips(&f, actor);
             f.step_force(&pads);
-            assert_eq!(tips(&f, actor), frozen);
+            assert_ne!(tips(&f, actor), was);
         }
     }
 
@@ -2334,6 +2418,69 @@ mod tests {
         }
         eprintln!("chained {chained} bowled {bowled}");
         assert!(chained > 0 && bowled > 0, "chained {chained} bowled {bowled}");
+    }
+
+    /// `OK_T4_PACK=… cargo test --release force_boss_calls_and_takes_his_soldiers`: stage 3's Kazuya calls four Fanatics at
+    /// the first hit on him (condition 7), stage 1 to 4's soldiers fall with their boss and the fight runs on under the
+    /// K.O.; a stage lost starts again behind CONTINUE?, 1P beaten at full health (PCSX2 ko.py, lose3.py).
+    #[test]
+    fn force_boss_calls_and_takes_his_soldiers() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let boss = |stage: usize| {
+            let mut f = T4Fight::load(&root, [9, if stage == 14 { 14 } else { 13 }], [1, 1], None, Arc::default()).unwrap();
+            let (s, kinds) = Force::load(&root, stage).unwrap();
+            f.force(s, kinds);
+            f.force_boss();
+            f
+        };
+        let called = |f: &T4Fight| f.force.as_ref().unwrap().enemies.iter().flatten().filter(|e| (100..=103).contains(&e.event.at(0xA))).count();
+        let mut f = boss(14);
+        let pads = tekken::parse_script("f*30,1*3,n*20,2*3,n*20").unwrap();
+        for k in 0..60 * 60 {
+            let hurt = f.force.as_ref().unwrap().struck(1);
+            f.step_force(&[pads[k % pads.len()]]);
+            assert_eq!(called(&f), if hurt { 4 } else { 0 }, "frame {k}");
+            if hurt {
+                break;
+            }
+        }
+        assert_eq!(called(&f), 4, "Kazuya never hit");
+        for _ in 0..300 {
+            f.step_force(&[Pad::default()]);
+        }
+        f.force.as_mut().unwrap().melee.actors[1].health = 0;
+        f.step_force(&[Pad::default()]);
+        let g = f.force.as_ref().unwrap();
+        let (timer, score, placed) = (g.timer, g.score, g.enemies.iter().flatten().filter(|e| e.placed).count());
+        assert_eq!(f.sounds.iter().filter(|s| s.voice.is_some()).count(), 1);
+        assert!(g.over == Some(true) && placed > 0 && g.melee.actors[2..].iter().all(|a| a.health <= 0), "{:?}, {placed} placed", g.over);
+        let hips = g.melee.actors[1].hips[1];
+        for _ in 0..200 {
+            f.step_force(&[pads[0]]);
+        }
+        let g = f.force.as_ref().unwrap();
+        assert!(g.timer == timer && g.score == score && g.over == Some(true));
+        assert!(g.melee.actors[1].hips[1] < hips - 300.0, "the boss still stands");
+
+        let mut f = boss(15);
+        f.force.as_mut().unwrap().melee.actors[0].health = 0;
+        f.step_force(&[Pad::default()]);
+        assert_eq!(f.force.as_ref().unwrap().over, Some(false));
+        f.force_beaten();
+        let start = f.force.as_ref().unwrap().melee.actors[0].hips;
+        let mut hits = 0;
+        for _ in 0..990 {
+            f.step_force(&[pads[0]]);
+            let g = f.force.as_ref().unwrap();
+            hits += g.melee.hits.iter().filter(|h| h.1 == 0).count();
+            assert!(g.over.is_none() && !g.boss && g.melee.actors[0].health == g.melee.actors[0].max_health);
+        }
+        eprintln!("1P hit {hits} times from {start:?}");
+        assert!(hits > 3 && (start[0] + 7500.0).abs() < 1000.0 && (start[2] - 11420.0).abs() < 1000.0, "{hits} hits from {start:?}");
     }
 
     /// `OK_T4_PACK=… cargo test --release soldiers_keep_fighting -- --nocapture`

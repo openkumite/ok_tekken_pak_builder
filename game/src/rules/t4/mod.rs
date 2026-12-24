@@ -1584,9 +1584,10 @@ impl T4Fight {
         }
     }
 
-    /// Is the fight HUD up (not over the replay or the winner's pose)?
+    /// Is the fight HUD up (not over the replay, the winner's pose or TEKKEN FORCE's CONTINUE?)?
     pub fn hud_shown(&self) -> bool {
-        !matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_)) && !(self.brawl.is_some() && matches!(self.phase, Phase::Intro(..)))
+        let beaten = self.force.as_ref().is_some_and(|f| f.beaten || self.show_loser && f.over == Some(false));
+        !beaten && !matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_)) && !(self.brawl.is_some() && matches!(self.phase, Phase::Intro(..)))
     }
 
     /// The sounds of the frame each side's move came to (once a frame): its own files, its voice lines or the
