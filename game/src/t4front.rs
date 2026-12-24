@@ -2692,13 +2692,24 @@ impl Front {
                 };
                 crate::menu::Character { id: r, name: ROSTER[r].to_uppercase(), costumes, extra: false, prefix: String::new(), face: None }
             })
+            // (EXTRA FIGHTERS, one costume each)
+            .chain(self.extra_rosters(Mode::Vs).zip(&self.extras).map(|(id, e)| crate::menu::Character {
+                id,
+                name: e.name.clone(),
+                costumes: vec![1],
+                extra: false,
+                prefix: String::new(),
+                face: Some(e.face.clone()),
+            }))
             .collect();
         crate::menu::Roster { characters, ..Default::default() }
     }
 
     /// The pack's fighter of TAG BRAWL roster index `c`'s character.
     pub fn brawl_fighter(&self, roster: &crate::menu::Roster, c: usize) -> Option<usize> {
-        self.fighters.get(roster.characters.get(c)?.id).copied().flatten()
+        let id = roster.characters.get(c)?.id;
+        let extra = || self.extras.get(id.checked_sub(EXTRA_ROSTER)?).map(|e| tekken::t4::TTT + e.record);
+        self.fighters.get(id).copied().flatten().or_else(extra)
     }
 
     /// TAG BRAWL's match from its setup: the main fight's choice (slots 1 and 3, each team's first, on one of VS's
@@ -5837,6 +5848,8 @@ impl Front {
         self.draw_menu_frame(painter, v, art, &Layout::default(), 0, [Mode::Vs.scheme()[0], Mode::Vs.scheme()[1]]);
         let roster = self.brawl_roster();
         let img = |c: usize| roster.characters.get(c).and_then(|ch| ROSTER_IMG.get(ch.id)).copied().unwrap_or(24);
+        // (EXTRA FIGHTERS: their own pictures, the name in the glyph font)
+        let extra = |c: usize| self.extras.get(roster.characters.get(c)?.id.checked_sub(EXTRA_ROSTER)?);
         let rect = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_min_max(at(v, x, y), at(v, x + w, y + h));
         let full = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let pic = |file: String, r: egui::Rect, c: Color32| {
@@ -5859,7 +5872,8 @@ impl Front {
             let x = 22.0 + 156.0 * k as f32;
             let r = rect(x, SLOT_Y, 102.0, 128.0);
             painter.rect_filled(r, 0.0, team_col(k).gamma_multiply(0.35));
-            pic(format!("t4/front/portraits_{:02}.png", img(slot.character)), r, Color32::WHITE);
+            let guest = extra(slot.character);
+            pic(guest.map_or_else(|| format!("t4/front/portraits_{:02}.png", img(slot.character)), |e| e.portrait.clone()), r, Color32::WHITE);
             frame(r, team_col(k));
             if k == t.current {
                 frame(rect(x - 4.0, SLOT_Y - 4.0, 110.0, 136.0), Color32::from_rgb(0xF0, 0xC0, 0x20));
@@ -5867,7 +5881,10 @@ impl Front {
             if t.cursor == Cursor::Slot(k) && blink {
                 frame(rect(x - 7.0, SLOT_Y - 7.0, 116.0, 142.0), Color32::WHITE);
             }
-            pic(format!("t4/front/f240_{:02}.png", img(slot.character)), rect(x - 10.0, SLOT_Y + 134.0, 122.0, 15.0), Color32::WHITE);
+            match guest {
+                Some(e) => glyphs(painter, v, art, root, &self.hud, &e.name, 23, (Some(x + 51.0), SLOT_Y + 141.0), 0.4, Color32::WHITE),
+                None => pic(format!("t4/front/f240_{:02}.png", img(slot.character)), rect(x - 10.0, SLOT_Y + 134.0, 122.0, 15.0), Color32::WHITE),
+            }
             self.text(painter, v, art, &format!("COSTUME {}", slot.costume + 1), x + 51.0 - self.text_width(&format!("COSTUME {}", slot.costume + 1)) / 2.0, SLOT_Y + 154.0);
             let who = slot.player.map_or("CPU".to_string(), |p| format!("{}P", p + 1));
             let c = slot.player.map_or(Color32::from_gray(170), |p| PLAYER_COLOURS[p.min(3)]);
@@ -5886,7 +5903,7 @@ impl Front {
         for (f, &c) in t.faces.iter().enumerate() {
             let (x, y) = place(f);
             pic("t4/front/f241_26.png".into(), rect(x, y, 54.0 * k, 56.0 * k), crate::art::additive(Color32::from_gray(160)));
-            pic(format!("t4/front/f241_{:02}.png", img(c)), rect(x + 3.0 * k, y + 3.0 * k, 48.0 * k, 50.0 * k), Color32::WHITE);
+            pic(extra(c).map_or_else(|| format!("t4/front/f241_{:02}.png", img(c)), |e| e.face.clone()), rect(x + 3.0 * k, y + 3.0 * k, 48.0 * k, 50.0 * k), Color32::WHITE);
         }
         let mut cursors: Vec<(usize, Cursor)> = vec![(0, t.cursor)];
         cursors.extend((1..4).filter_map(|p| Some((p, t.guests[p]?))).filter(|&(p, _)| t.seat_of(p).is_some()));
@@ -8257,6 +8274,23 @@ mod tests {
             assert!(s.key_exact(1, Key::Button(2), &roster).is_some());
             assert_eq!((s.slots[seat].character, s.slots[seat].costume), (pick, 1));
         }
+    }
+
+    /// EXTRA FIGHTERS are picks of TAG BRAWL while they are on, each its Tekken Tag Tournament record in its slot.
+    #[test]
+    fn tag_brawl_takes_extra_fighters() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        let own = f.brawl_roster().characters.len();
+        f.extras = (0..3).map(|i| ExtraFighter { record: 573 + i, name: String::new(), face: String::new(), portrait: String::new() }).collect();
+        assert_eq!(f.brawl_roster().characters.len(), own + 3);
+        let slot = |character| crate::tagrun::SlotPick { character, costume: 0, player: None };
+        let setup = crate::tagrun::TagSetup { slots: [slot(0), slot(own), slot(own + 2), slot(1)], difficulty: 0, mode: BRAWL_MODES[0], arcade: None };
+        let (choice, ids, _) = f.brawl_match(&setup).expect("the four's fighters");
+        assert_eq!([ids[1], ids[2]], [tekken::t4::TTT + 573, tekken::t4::TTT + 575]);
+        assert_eq!(choice.fighters, [ids[0], ids[2]]);
+        f.progress.options.extra_fighters = false;
+        assert_eq!(f.brawl_roster().characters.len(), own);
     }
 
     #[test]

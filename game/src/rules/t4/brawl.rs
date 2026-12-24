@@ -38,10 +38,12 @@ pub struct Brawl {
     pub(super) finisher: Option<[usize; 2]>,
     /// `lent[i][j]`: the list actor `i` plays as actor `j`'s ([`MoveList::lent`]).
     lent: Vec<Vec<Arc<MoveList>>>,
+    /// The throws between the games (EXTRA FIGHTERS).
+    pub(super) throws: Vec<super::guests::Throw>,
 }
 
 /// Actor `a`'s fight (0 the main one, 1 the mates') and side there.
-fn half(a: usize) -> (usize, usize) {
+pub(super) fn half(a: usize) -> (usize, usize) {
     (a % 2, a / 2)
 }
 
@@ -92,7 +94,12 @@ impl T4Fight {
         let lent = (0..4).map(|i| (0..4).map(|j| if lists[i].character == lists[j].character { lists[j].clone() } else { Arc::new(lists[j].lent(lists[i].clone())) }).collect()).collect();
         let wins = vec![0; teams.iter().max().map_or(1, |t| t + 1)];
         self.solo = false;
-        self.brawl = Some(Box::new(Brawl { mates, melee: Melee::default(), teams, cpus, wins, lent, intro_mates: false, finisher: None }));
+        for (f, seats) in [(&mut *self, [0, 2]), (&mut mates, [1, 3])] {
+            if let Some(level) = seats.iter().find_map(|&a| cpus[a]) {
+                f.set_extra_cpu(seats.map(|a| cpus[a].is_some()), level);
+            }
+        }
+        self.brawl = Some(Box::new(Brawl { mates, melee: Melee::default(), teams, cpus, wins, lent, intro_mates: false, finisher: None, throws: Vec::new() }));
         self.brawl_round();
         self.phase = Phase::Intro(0, 0);
         self.step_brawl([Pad::default(); 4]);
@@ -123,6 +130,7 @@ impl T4Fight {
         }
         self.brawl_start(&mut b, best.1, best.2, best.3);
         self.show_brawl(&mut b);
+        self.seat_guests(&mut b);
         (self.phase, self.clock) = (Phase::Start(0), self.round_frames);
         self.brawl = Some(b);
     }
@@ -161,7 +169,8 @@ impl T4Fight {
         b.melee.fight.rand = rand;
         // the CPU (0x1C3800 at the round's start) of each one it plays, against its first foe
         for a in 0..4 {
-            let Some(level) = b.cpus[a] else { continue };
+            // (a TTT fighter's is its own game's)
+            let Some(level) = b.cpus[a].filter(|_| !self.guest_at(b, a)) else { continue };
             let o = b.melee.facing(a);
             let mut cpu = Cpu { data: self.cpu_data.clone(), ..Default::default() };
             let l = [b.own(self, a).clone(), b.own(self, o).clone()];
@@ -203,7 +212,7 @@ impl T4Fight {
         Vec3::new(e.x, e.y.max(self.camera_floor(e) + 0.2), e.z)
     }
 
-    fn replay_actor<'a>(&'a self, b: &'a Brawl, a: usize) -> (&'a T4Fight, usize) {
+    pub(super) fn replay_actor<'a>(&'a self, b: &'a Brawl, a: usize) -> (&'a T4Fight, usize) {
         let (h, k) = half(a);
         (if h == 0 { self } else { &b.mates }, k)
     }
@@ -426,6 +435,7 @@ impl T4Fight {
         }
         b.intro_mates = false;
         self.show_brawl(b);
+        self.seat_guests(b);
         self.phase = Phase::Start(0);
         b.mates.phase = Phase::Fight;
     }
@@ -456,11 +466,15 @@ impl T4Fight {
             }
             let own: Vec<Arc<MoveList>> = (0..4).map(|a| b.own(self, a).clone()).collect();
             let own: Vec<&MoveList> = own.iter().map(|l| &**l).collect();
-            let lent = &b.lent;
-            let lent = |i: usize, j: usize| -> &MoveList { lent.get(i).and_then(|r| r.get(j)).map_or(own[i], |l| &**l) };
+            let lists = b.lent.clone();
+            let lent = |i: usize, j: usize| -> &MoveList { lists.get(i).and_then(|r| r.get(j)).map_or(own[i], |l| &**l) };
             let mut melee = std::mem::take(&mut b.melee);
             melee.fight.eye_floor(self.brawl_under(&melee));
+            let acted = self.guests_act(&mut b, &mut melee, &own, &lent, &pads);
             melee.step(&own, &lent, &pads);
+            if let Some(acted) = acted {
+                self.guests_react(&mut b, &mut melee, &own, &lent, acted);
+            }
             // Throw damage runs on the linked pair's move commands, outside the
             // strike list. Keep the two actor IDs even if a new target is chosen.
             if self.phase == Phase::Fight {
@@ -477,7 +491,7 @@ impl T4Fight {
                 && n > 0
                 && b.wins[w] >= self.rounds_to_win
             {
-                for a in b.members(w) {
+                for a in b.members(w).filter(|&a| !self.guest_at(&b, a)) {
                     let (prev, k) = self.replay_actor(&b, a);
                     let old = &prev.fight.p[k];
                     let current = &mut melee.actors[a];
@@ -489,9 +503,12 @@ impl T4Fight {
             }
             b.melee = melee;
             self.show_brawl(&mut b);
+            self.guests_shown(&mut b, &own, &lent);
             if matches!(self.phase, Phase::Fight | Phase::Over(..)) {
                 self.record_frame();
                 b.mates.record_frame();
+                self.keep_extras(true);
+                b.mates.keep_extras(true);
             }
             // (the brawl back in place while my move's sounds look who is drawn: the phase holds a team, not a side)
             self.brawl = Some(b);
@@ -503,7 +520,10 @@ impl T4Fight {
                 let ((hs, ks), (hv, kv)) = (half(s), half(v));
                 let mut hits = [None; 2];
                 hits[ks] = Some((d, guarded));
-                if hs == 0 {
+                // (a TTT fighter's by its own game's sound player)
+                if self.guest_at(&b, s) {
+                    // its own hits, played with its voice
+                } else if hs == 0 {
                     self.hit_sounds(hits);
                 } else {
                     b.mates.hit_sounds(hits);
@@ -533,6 +553,8 @@ impl T4Fight {
             self.history.clear();
             b.mates.history.clear();
         }
+        self.keep_extras(false);
+        b.mates.keep_extras(false);
         let (eye, at, _) = self.brawl_camera(&b);
         for f in [&mut *self, &mut b.mates] {
             f.step_chains();
@@ -658,9 +680,13 @@ impl T4Fight {
                 }
                 if n == 0 {
                     // (as VS's, till the longest of the winners' motions ends, and past the announcer's names)
-                    let named = |a: usize| b.own(self, a).roster.map_or(0, |r| self.ui["roster"][r]["wins_delay"].as_u64().unwrap_or(0) as u32);
+                    let named = |a: usize| b.own(self, a).roster.filter(|_| !self.guest_at(b, a)).map_or(0, |r| self.ui["roster"][r]["wins_delay"].as_u64().unwrap_or(0) as u32);
                     let calls = w.map_or(0, |w| b.members(w).map(named).sum::<u32>());
                     let poses = w.into_iter().flat_map(|w| b.members(w)).filter_map(|a| {
+                        if self.guest_at(b, a) {
+                            let (f, k) = self.replay_actor(b, a);
+                            return b.melee.standing(a).then(|| f.motion_frames(k));
+                        }
                         let l = b.own(self, a);
                         l.motions.get(&l.motion_of(b.melee.actors[a].mv)).filter(|_| b.melee.standing(a)).map(|m| m.frames)
                     });
@@ -681,7 +707,17 @@ impl T4Fight {
                             (Some(_), &[h]) => Some(h == w),
                             _ => None,
                         };
-                        let rows: Vec<Value> = b.members(w).filter_map(|a| b.own(self, a).roster).map(|r| self.ui["roster"][r].clone()).collect();
+                        let rows: Vec<Value> = b
+                            .members(w)
+                            .filter_map(|a| {
+                                let (f, k) = self.replay_actor(b, a);
+                                // (a TTT fighter's: its own name, no name voice)
+                                match &f.extra[k] {
+                                    Some(x) => Some(serde_json::json!({ "short": x.name })),
+                                    None => b.own(self, a).roster.map(|r| self.ui["roster"][r].clone()),
+                                }
+                            })
+                            .collect();
                         if n == t("result_text") {
                             // (the winners' short names: one a line)
                             let (names, word) = match you {
