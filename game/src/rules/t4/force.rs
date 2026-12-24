@@ -1697,6 +1697,8 @@ impl T4Fight {
         // (the hit effects of every body (0x1A4728 / 0x1A4774 in the hit pass, all records'): an ATTACK spark shows its
         // hitter's own effect, the player's or the boss's, the soldiers' none)
         let by = |m: &Melee, v: usize| m.hits.iter().find(|h| h.1 == v && h.0 < 2).map(|h| h.0);
+        let (eye, at, _) = self.force_view(&f);
+        self.effects.watch(eye, at);
         for (a, side) in [(0, 0), (1, 1)] {
             let hitter = by(&f.melee, a);
             self.fight.p[side].sparks.retain(|s| s.kind != tekken_sim::t4::Spark::ATTACK || hitter == Some(1 - side));
@@ -1718,9 +1720,13 @@ impl T4Fight {
         for at in blobs {
             self.effects.spawn(0x38, at, [0; 3], 0.0);
         }
+        // (one limit for all: 0x225E08's timers, a frame on)
+        self.crowd = Some(self.crowd.unwrap_or_default().map(|n| n.saturating_sub(1)));
         self.move_sounds();
         for p in f.pairs.iter_mut().filter(|p| p.hidden != [true; 2]) {
+            p.crowd = self.crowd;
             p.move_sounds();
+            self.crowd = p.crowd;
             self.sounds.append(&mut p.sounds);
         }
         self.force = Some(f);

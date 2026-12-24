@@ -468,7 +468,6 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
 
 /// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line, WALL HIT, the
 /// combo's line and the move names (in the help font, front.json's `font`).
-/// shortcut: its other lines (+0x294's modes, the command's) are left out; upgrade with 0x24E120's rest
 pub struct PracticeHud(Layout, Value, std::path::PathBuf);
 
 impl PracticeHud {
@@ -501,6 +500,56 @@ impl PracticeHud {
             let y = (328 - (120 - n as i32) / 2) as f32;
             let alpha = ((n as i32 - 1) * 254 / 120).min(127) as f32 / 128.0;
             font_text(painter, v, art, &self.2, &self.1, name, (50.0, y), alpha, |_, _, _| 0.0);
+        }
+    }
+
+    /// ATTACK DATA by numbers: the damage each side has taken in all (nodes 110-114 and 130-134, units first) on its label
+    /// (100, 101 and 120, 121).
+    pub fn totals(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, totals: [i32; 2]) {
+        let l = &self.0;
+        for (label, mut n) in [(100, totals[0]), (120, totals[1])] {
+            for k in 0..5 {
+                let image = l.nodes.get(&(290 + n % 10)).map(|d| d.image);
+                sprite(painter, v, art, root, l, label + 10 + k, Look { image, ..Look::default() });
+                n /= 10;
+            }
+            for id in [label, label + 1] {
+                sprite(painter, v, art, root, l, id, Look::default());
+            }
+        }
+    }
+
+    /// COMMAND CAPTURE's lines (0x24E644): its name (node 210), how to record (220-224) and, with a recording, to play it
+    /// (230-234); recording or playing, how to stop (310, 231, 233) and which of the two blinking in the first line (220, 230),
+    /// 48 frames of 64; its end when it ran full (220, 225).
+    pub fn capture(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, c: &tekken::t4::capture::Capture, frame: usize) {
+        use tekken::t4::capture::Tape;
+        let l = &self.0;
+        let draw = |ids: &[i32]| ids.iter().for_each(|&id| sprite(painter, v, art, root, l, id, Look::default()));
+        // (a node at another's place)
+        let at = |id: i32, place: i32| {
+            let ([x, y], [px, py]) = (centre(l, id), centre(l, place));
+            sprite(painter, v, art, root, l, id, Look { dx: px - x, dy: py - y, ..Look::default() });
+        };
+        let lit = frame & 0x30 != 0;
+        draw(&[210]);
+        if c.tape == Tape::Still && !c.looping {
+            match c.full {
+                0 => draw(&[220, 221, 222, 223, 224]),
+                _ if lit => draw(&[220, 225]),
+                _ => {}
+            }
+            if c.full == 0 && c.kept() {
+                draw(&[230, 231, 232, 233, 234]);
+            }
+            return;
+        }
+        at(310, 230);
+        draw(&[231, 233]);
+        match c.tape {
+            Tape::Recording if lit => draw(&[220]),
+            Tape::Playing | Tape::Still if lit => at(230, 220),
+            _ => {}
         }
     }
 
@@ -546,6 +595,14 @@ impl PracticeHud {
             }
         }
     }
+}
+
+/// HIT ANALYSIS's light (0x30B2C0..0x30B340): the arena's directions, dark blue or, for one that no command can move,
+/// white.
+pub fn analysis_light(arena: kumite_sdk::gpu::StageLight, frozen: bool) -> kumite_sdk::gpu::StageLight {
+    let (ambient, lit) = if frozen { ([32.0; 3], [140.0; 3]) } else { ([16.0, 16.0, 32.0], [32.0, 32.0, 64.0]) };
+    let [ambient, lit] = [ambient, lit].map(|c| glam::Vec3::from(c) / 128.0);
+    kumite_sdk::gpu::StageLight { ambient, key: lit, more: arena.more.map(|m| m.map(|(_, dir)| (lit, dir))), ..arena }
 }
 
 /// The middle of node `id`'s rectangle on the 640 x 448 screen.

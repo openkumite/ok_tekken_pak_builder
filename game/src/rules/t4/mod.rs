@@ -220,6 +220,7 @@ pub fn costume(list: &MoveList, c: usize, button: u8, other: Option<usize>) -> u
 }
 
 pub mod brawl;
+pub mod capture;
 mod cross_scale;
 mod extra;
 pub use extra::{Extra, TTT, TTT_SCALE};
@@ -311,10 +312,19 @@ pub struct T4Fight {
     /// at a move's effect 0xA8 (0x1AC720, 0x1ADE3C).
     pub marks: Vec<Mark>,
     pub lines: [u32; 3],
+    /// PRACTICE's COUNTER ATTACK is on, and the damage each side has taken (0x2AFC78 +0x318, shown by ATTACK DATA's third
+    /// value).
+    pub counter_attack: bool,
+    pub totals: [i32; 2],
     /// PRACTICE's combo line ([`tekken_sim::t4::Combo`]: N HITS, N DAMAGE) and P1's move names (0x2AF2F8 + 0x34C: 8
     /// slots of frames left and COMMAND LIST row, 0x1AAC20; one less a frame as drawn, 0x1AAD98).
     /// shortcut: the dummy's names (shown with its settings 2 / 10) are left out; upgrade with the dummy's settings.
     pub combo: tekken_sim::t4::Combo,
+    /// The dummy's on P1 (0x1AD268), for P1's health.
+    suffered: tekken_sim::t4::Combo,
+    /// TEKKEN FORCE's limit on the soldiers' takeoffs, falls and swings (0x225E40, table 0x2CDBB0: 13, 0, 3): the frames
+    /// left in which none sounds again. None outside it.
+    crowd: Option<[u8; 3]>,
     pub said: [(u32, usize); 8],
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
@@ -668,6 +678,10 @@ impl T4Fight {
             marks: Vec::new(),
             lines: [0; 3],
             combo: Default::default(),
+            suffered: Default::default(),
+            counter_attack: false,
+            totals: [0; 2],
+            crowd: None,
             said: [(0, 0); 8],
             show_loser: false,
             aspect: 4.0 / 3.0,
@@ -1356,7 +1370,15 @@ impl T4Fight {
                 self.damage = (d as u32, percent as u32);
             }
             if self.practice {
-                self.fight.combo([&*self.lists[0], &*self.lists[1]], [&*self.lent[0], &*self.lent[1]], &mut self.combo);
+                let (own, lent) = ([&*self.lists[0], &*self.lists[1]], [&*self.lent[0], &*self.lent[1]]);
+                self.fight.combo(0, own, lent, &mut self.combo);
+                self.fight.combo(1, own, lent, &mut self.suffered);
+                self.fight.refill(own, lent, [self.suffered, self.combo]);
+                // (0x1AC4B8; 0x1ACC68)
+                self.fight.counter_hits = self.counter_attack && self.combo.hits == 0;
+                for (sum, t) in self.totals.iter_mut().zip(&self.fight.taken) {
+                    *sum = (*sum + t[0]).clamp(0, 99_999);
+                }
             }
             let mut fight = std::mem::take(&mut self.fight);
             fight.cpu_control = control;
@@ -1414,13 +1436,7 @@ impl T4Fight {
                 self.fight.p[0].costume = self.costume[0];
             }
         } else if self.practice {
-            // shortcut: health back in the stance, by eye; upgrade from practice's own rule (the pause menu's settings)
-            for k in 0..2 {
-                // (not while a hit's reaction is still to come: PCSX2 shows the damage through it)
-                if self.fight.p[k].mv == self.lists[k].stance() && !self.fight.p[k].struck_now() {
-                    self.fight.p[k].health = tekken_sim::t4::HEALTH;
-                }
-            }
+            // (0x1ADD70: done at the frame's start, with the combos)
         } else {
             self.step_round();
         }
@@ -1428,6 +1444,8 @@ impl T4Fight {
         self.step_camera();
         self.step_shot();
         self.step_chains();
+        let (eye, at, _) = self.camera();
+        self.effects.watch(eye, at);
         self.step_effects();
     }
 
@@ -1470,7 +1488,6 @@ impl T4Fight {
                 let sparks = self.shown().p[k].sparks.clone();
                 // PRACTICE's level at a hit, a guard or a grab's touch (0x1A4780 / 0x1A485C -> 0x1AC2C0) by the attacker's
                 // +0x154, the guarded one's ring and burst dim
-                // shortcut: the PS2 asks +0x294 (ATTACK DATA, on by default) too; upgrade when the menu's settings reach it
                 if let Some(s) = sparks.iter().find(|s| s.hit && matches!(s.kind, 0 | 5 | 7)).filter(|_| self.practice) {
                     let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
                     self.marks.push(Mark { kind: Mark::kind(self.shown().p[1 - k].level()), at, guarded: s.kind == 5, age: 0 });
@@ -1715,8 +1732,6 @@ impl T4Fight {
     /// What side `k`'s body sounds this frame (0x226A60..0x226C40), one of: a takeoff (the move's +0x1D) SE 0x17, a landing
     /// on the feet or, under effect 0x57, a foot newly down a step, a fall's landing the body's, on the ground there
     /// (none with `still`, +0xF04); then the swing before its first active frame.
-    /// shortcut: TEKKEN FORCE's limit on the same sound from several fighters at once (0x225E40) is left out; upgrade if a crowd
-    /// is too loud.
     fn body_sounds(&mut self, k: usize, still: bool) {
         let f = &self.fight.p[k];
         let l = self.list(k);
@@ -1731,12 +1746,14 @@ impl T4Fight {
         let light = matches!(character, 5 | 7 | 8 | 10 | 21);
         if !still {
             if frame == takeoff && frame != 1 {
-                self.se_id(0x17);
+                if self.heard_alone(0) {
+                    self.se_id(0x17);
+                }
             } else if step {
                 let ids = STEPS[ground][usize::from(light)];
                 let r = (self.random() & 255) as usize;
                 self.se_id(ids[(r * ids.len()) >> 8]);
-            } else if falls {
+            } else if falls && self.heard_alone(1) {
                 let r = (self.random() & 255) as u16 >> 6;
                 self.se_id(match ground {
                     1 => 0x3F,
@@ -1747,7 +1764,7 @@ impl T4Fight {
                 });
             }
         }
-        if frame + 1 == first {
+        if frame + 1 == first && self.heard_alone(2) {
             let r = self.random() & 255;
             self.se_id(if light && frame < 9 {
                 0x32 + (r >> 6) as u16
@@ -1799,8 +1816,19 @@ impl T4Fight {
         }
     }
 
+    /// TEKKEN FORCE's limit (0x225E40) on sound `n` (`crowd`'s): whether it may sound now; then not in this frame nor the
+    /// next, whoever makes it. Always outside it.
+    fn heard_alone(&mut self, n: usize) -> bool {
+        let Some(left) = self.crowd.as_mut().map(|c| &mut c[n]) else { return true };
+        let free = *left == 0;
+        if free {
+            *left = 2;
+        }
+        free
+    }
+
     /// The global SE `id` (`t4/sound/se.json`).
-    fn se_id(&mut self, id: u16) {
+    pub fn se_id(&mut self, id: u16) {
         if let Some((f, volume)) = self.se.get(&id) {
             self.sounds.push(Sound { file: self.root.join(f), volume: *volume, speed: 1.0, voice: None, loop_at: None });
         }
@@ -3050,6 +3078,94 @@ mod tests {
         assert!(d > 0 && line == (d as u32, 100), "Paul walking in takes it: {d}, DAMAGE {line:?}");
     }
 
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: PRACTICE's health stays down while the dummy reels from Paul's low kick and is full
+    /// the frame its combo is over; run out in a combo, it is full at once.
+    #[test]
+    fn practices_health_comes_back_when_the_combo_is_over() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [0, 0], [1, 1], None, Arc::default()).unwrap();
+        f.practice(None);
+        // (a low kick: the standing dummy guards highs)
+        let low = |on: bool| Pad { buttons: if on { 4 } else { 0 }, down: on, ..Default::default() };
+        let mut hurt = Vec::new();
+        let mut stood = 0;
+        for _ in 0..90 {
+            f.step([Pad { right: true, ..Default::default() }, Pad::default()]);
+        }
+        for t in 0..160 {
+            f.step([low((4..7).contains(&t)), Pad::default()]);
+            if f.fight.p[1].health < HEALTH {
+                hurt.push(t);
+                assert!(stood < 2, "still down with both standing at {t}");
+            }
+            // (the kick counts as landed until its next move has run a frame)
+            let still = f.fight.p[1].health < HEALTH && [0, 1].iter().all(|&k| f.fight.p[k].mv == f.lists[k].stance());
+            stood = if still { stood + 1 } else { 0 };
+        }
+        assert!((8..60).contains(&hurt.len()), "down for {hurt:?}");
+        assert_eq!(f.fight.p[1].health, HEALTH);
+        for t in 0..40 {
+            f.step([low(t < 3), Pad::default()]);
+            if f.fight.p[1].health < HEALTH {
+                f.fight.p[1].health = 0;
+                f.step([Pad::default(); 2]);
+                assert_eq!(f.fight.p[1].health, HEALTH, "run out");
+                return;
+            }
+        }
+        panic!("no second hit");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: knocked down by Paul's launcher, the dummy gets up its own way with each of its
+    /// recoveries; COUNTER ATTACK's hit takes a fifth more.
+    #[test]
+    fn practices_settings_reach_the_dummy() {
+        let Some(root) = pack() else { return };
+        let run = |does: u8, counter: bool| {
+            let mut f = T4Fight::load(&root, [0, 0], [1, 1], None, Arc::default()).unwrap();
+            f.practice(None);
+            (f.fight.dummy_does, f.counter_attack) = (does, counter);
+            for _ in 0..90 {
+                f.step([Pad { right: true, ..Default::default() }, Pad::default()]);
+            }
+            let (mut hurt, mut moves, mut froze) = (0, Vec::new(), 0);
+            for t in 0..240 {
+                // (d/f + 2, his launcher)
+                let on = (4..7).contains(&t);
+                f.step([Pad { buttons: if on { 2 } else { 0 }, down: on, right: on, ..Default::default() }, Pad::default()]);
+                hurt = hurt.max(HEALTH - f.fight.p[1].health);
+                froze += usize::from(f.fight.p[1].frozen);
+                if moves.last() != Some(&f.fight.p[1].mv) {
+                    moves.push(f.fight.p[1].mv);
+                }
+            }
+            (hurt, moves, froze)
+        };
+        let plain = run(0, false);
+        assert!(plain.0 > 0 && plain.2 > 5, "{plain:?}");
+        // (the rolls to the front and the back, the quick recovery, the backward roll)
+        let ways = [6, 7, 8, 9].map(|d| run(d, false).1[2]);
+        assert_eq!(ways, [750, 754, 773, 771]);
+        assert!(run(2, false).1.contains(&146), "crouches");
+        let counter = run(0, true);
+        assert_eq!(counter.0, plain.0 * 12 / 10);
+    }
+
+    /// TEKKEN FORCE's limit (0x225E40): a sound of a kind keeps the same one from anyone quiet in its frame and the next.
+    #[test]
+    fn a_crowds_sounds_do_not_pile_up() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [16, 0], [1, 1], None, Arc::default()).unwrap();
+        assert!(f.heard_alone(2) && f.heard_alone(2), "no limit outside it");
+        f.crowd = Some([0; 3]);
+        assert!(f.heard_alone(2) && !f.heard_alone(2) && f.heard_alone(0));
+        let mut on = || {
+            f.crowd = f.crowd.map(|c| c.map(|n| n.saturating_sub(1)));
+            f.heard_alone(2)
+        };
+        assert_eq!([on(), on(), on()], [false, true, false]);
+    }
+
     /// `OK_T4_PACK=<a Tekken 4 pack>`: Kazuya's win pose 903 is over at its effect 0x94 (frame 157), not at its motion's end
     /// (255); Paul's Burning Fist 292 burns with his own effect.
     #[test]
@@ -3109,7 +3225,7 @@ mod tests {
         let run = |button: u8, down: bool, guard: bool, frames: usize| {
             let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
             f.practice(Some(start));
-            f.fight.dummy_guards = guard;
+            f.fight.dummy_does = u8::from(guard);
             let mut out = Vec::new();
             for t in 0..frames {
                 let press = (10..13).contains(&t);
@@ -3213,7 +3329,7 @@ mod tests {
         };
         let mut f = T4Fight::load(&root, [8, 8], [3, 1], None, Arc::default()).unwrap();
         f.practice(Some(start));
-        f.fight.dummy_guards = true;
+        f.fight.dummy_does = 1;
         // (PCSX2's P2 hips x / z at records in the guard, at its end and along the drift after it)
         let ps2 = [(26, 607.5, 585.6), (51, 687.4, 664.3), (60, 797.7, 545.7), (70, 946.2, 549.1), (83, 998.8, 527.7)];
         let mut off = vec![];

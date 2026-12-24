@@ -533,8 +533,10 @@ impl T4Fight {
             self.history.clear();
             b.mates.history.clear();
         }
+        let (eye, at, _) = self.brawl_camera(&b);
         for f in [&mut *self, &mut b.mates] {
             f.step_chains();
+            f.effects.watch(eye, at);
             f.step_effects();
         }
         self.sounds.append(&mut b.mates.sounds);

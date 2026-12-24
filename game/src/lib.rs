@@ -376,8 +376,11 @@ struct T4Run {
     /// The effects' atlas (`t4/effects/effects.png`), then each side's own effect's (`t4/effects/attack_<k>.png`), by
     /// the sprites' sheet; filtered as the GS draws them.
     effects: [Option<Arc<gpu::Texture>>; 3],
-    /// PRACTICE's own HUD layout (its DAMAGE line).
+    /// PRACTICE's own HUD layout (its DAMAGE line) and its COMMAND CAPTURE.
     practice_hud: Option<t4front::PracticeHud>,
+    capture: tekken::t4::capture::Capture,
+    /// HIT ANALYSIS lights the fighters now.
+    analysed: bool,
     /// TAG BRAWL's setup (OpenKumite's own mode, [`crate::rules::t4::brawl`]): its setup screen again after the match;
     /// the mates' effect pictures as `effects`.
     brawl: Option<tagrun::TagSetup>,
@@ -565,6 +568,12 @@ pub fn skinned_character(r: &Renderer, c: &ok_pak_assets::Character, record: usi
         r.set_shadow(&mut model, &verts, c.indices.get(..c.blend_from).unwrap_or(&c.indices));
     }
     model
+}
+
+/// A Tekken 4 fighter's vertices; `analysed` (HIT ANALYSIS) those the arena lights lit by the model's own lights instead.
+fn analysis_vertices(v: &[ok_pak_assets::SkinVertex], analysed: bool) -> Vec<SkinVertex> {
+    let look = |l: [f32; 4]| if analysed && l[1] == 0.0 { [l[0], 5.0, 1.0, 0.0] } else { l };
+    v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: look(v.look) }).collect()
 }
 
 /// Copy the face animation's rectangles into a fighter's texture where `face` differs from what it shows (`shown`): the
@@ -3294,6 +3303,7 @@ impl App {
             // select, RETURN TO MODE SELECT for MODE SELECT
             let mode = self.t4.as_ref().and_then(|r| r.choice.as_ref()).map_or(if self.t4_practice { t4front::Mode::Practice } else { t4front::Mode::Vs }, |c| c.mode);
             let practice = matches!(mode, t4front::Mode::Practice | t4front::Mode::Training);
+            let held_select = self.select_held();
             // (P2: its script, else a second pad's player, else the CPU; ARCADE, TIME ATTACK: P2 the CPU; a challenger's
             // TEAM BATTLE: P2's pad)
             let human = two || !mode.ladder() && self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
@@ -3341,6 +3351,7 @@ impl App {
                 });
                 self.open_t4_pause(rows, roster, mode, cpu[1]);
                 if let Some(run) = self.t4.as_mut() {
+                    run.capture.stop();
                     (run.start_held, run.frame) = (true, run.frame + 1);
                 }
                 return;
@@ -3361,22 +3372,20 @@ impl App {
                 run.fight.set_cpu(cpu, level);
                 let p2 = sp2.unwrap_or_else(|| {
                     if practice {
-                        // the TRAINING DUMMY setting (0x2AFF48 -> table 0x30AED0): STAND GUARD holds back, CROUCH down,
-                        // CROUCH GUARD both, GUARD ALL (0x19ECD0) back against P1's level +0x154 & 0x10 (high, mid),
-                        // down-back against & 8 (low), CONTROLLER P2's pad; 0 / 5 the default (PCSX2 t4fx10)
-                        // shortcut: the rolls and SPRING FORWARD stand; upgrade from the dummy's own rule (0x19F704)
+                        // the TRAINING DUMMY setting (0x2AFF48 -> table 0x30AED0): STAND GUARD and GUARD ALL (0x19EBC4,
+                        // 0x19ECD0) hold back against P1's level +0x154 & 0x10 (high, mid), GUARD ALL down-back against
+                        // & 8 (low), CROUCH GUARD down-back, CONTROLLER P2's pad; 0 / 5 the default (PCSX2 t4fx10); the
+                        // others' pads are the fight's (`dummy_does`)
                         // (back: away from P1 on the screen, the right while on the right)
                         let back = Pad { left: run.fight.on_left(1), right: !run.fight.on_left(1), ..Pad::default() };
                         let level = run.fight.level(0);
                         let setting = self.t4front.as_ref().map_or(self.t4_dummy, |f| f.practice[0]);
                         // (0x1AC5B8: settings 5 and 10 give the dummy +0x1A1, its stance guarding from its next switch on)
                         run.fight.fight.p[1].auto_guard = matches!(setting, 5 | 10);
-                        run.fight.fight.dummy_guards = matches!(setting, 1 | 4);
+                        run.fight.fight.dummy_does = setting as u8;
                         match setting {
-                            1 => back,
-                            4 if level & 0x10 != 0 => back,
+                            1 | 4 if level & 0x10 != 0 => back,
                             4 if level & 8 != 0 => Pad { down: true, ..back },
-                            2 => Pad { down: true, ..Pad::default() },
                             3 => Pad { down: true, ..back },
                             10 => pads[1],
                             _ => Pad::default(),
@@ -3391,7 +3400,14 @@ impl App {
                 for &[k, frames, _] in self.t4_break.iter().filter(|b| b[2] as u64 == u64::from(run.rounds.iter().sum::<u32>())) {
                     run.fight.fight.breaks.hit(k as usize, frames);
                 }
+                // (FREESTYLE's COUNTER ATTACK and COMMAND CAPTURE: SELECT with the player's pad)
+                let set = self.t4front.as_ref().map_or([0; 5], |f| f.practice);
+                run.fight.counter_attack = set[1] == 1;
+                let (p1, beep) = if set[2] == 1 && run.practice_hud.is_some() { run.capture.step(p1, held_select) } else { (p1, false) };
                 run.fight.step([p1, p2]);
+                if beep {
+                    run.fight.se_id(0xA9);
+                }
                 if run.fight.phase == tekken::t4::Phase::Fight {
                     let k = run.fight.round.max(1) as usize;
                     if run.rounds.len() < k {
@@ -5675,6 +5691,8 @@ impl App {
                 rounds: Vec::new(),
                 effects,
                 practice_hud,
+                capture: Default::default(),
+                analysed: false,
                 names,
                 brawl: None,
                 mate_effects: Default::default(),
@@ -8092,6 +8110,13 @@ impl App {
             (None, Some(scene)) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_mut() else { return };
                 run.sync_force_models(r);
+                let analysed = run.practice_hud.is_some() && self.t4front.as_ref().is_some_and(|f| f.practice[4] == 1);
+                if run.analysed != analysed {
+                    run.analysed = analysed;
+                    for (k, model) in run.models.iter().take(2).enumerate() {
+                        r.update_vertices(model, 0, &analysis_vertices(&run.fight.character(k).vertices, analysed));
+                    }
+                }
                 let mut cloth = std::mem::take(&mut run.cloth);
                 for (f, k, model) in run.visible_models() {
                     let (mut pose, place) = f.pose(k);
@@ -8101,7 +8126,7 @@ impl App {
                     let skin = f.character(k).skin_matrices(&pose, place);
                     r.update_bones(model, &skin);
                     if let Some((first, v)) = f.cloth_vertices(k, &skin) {
-                        let v: Vec<SkinVertex> = v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look }).collect();
+                        let v = analysis_vertices(&v, analysed);
                         r.update_vertices(model, first, &v);
                     }
                 }
@@ -8122,6 +8147,13 @@ impl App {
                 people_cut = Some((cam.eye, forward, tekken::people_cut(cam.eye, forward, run.fight.grounds())));
                 // (the arena's fighter light: the ambient and three lights per vertex, VU1)
                 scene_lighting(&mut cam, scene);
+                // (FREESTYLE's HIT ANALYSIS, 0x1AE7AC: the fighters dark blue, one that no command can move now white)
+                if run.practice_hud.is_some() {
+                    for (k, model) in run.models.iter().take(2).enumerate() {
+                        let light = scene.light.filter(|_| analysed).map(|l| t4front::analysis_light(l, run.fight.fight.p[k].frozen));
+                        r.set_model_light(model, light);
+                    }
+                }
                 // (TEKKEN FORCE's event 14: the far end's 255 flattens the fog of the one stage that has it, 255 at near)
                 if run.fight.force.as_ref().is_some_and(|f| f.fog_off) {
                     cam.fog = None;
@@ -8682,7 +8714,10 @@ impl App {
                         f.hud_shown() && labels,
                         labels,
                         &f.banners,
-                        r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0), &f.combo, f.said().collect::<Vec<_>>())),
+                        r.practice_hud.as_ref().map(|p| {
+                            let set = self.t4front.as_ref().map_or([0, 0, 0, 1, 0], |f| f.practice);
+                            (p, f, set, (set[2] == 1).then_some(&r.capture), r.frame)
+                        }),
                     ))
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
@@ -8783,6 +8818,8 @@ impl App {
                         let v = art::Screen::fit(ctx.content_rect());
                         let hud_v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
                         // (TRAINING: no bars, names nor clock, PCSX2)
+                        // (ATTACK DATA by numbers: its totals in the bars' place, 0x1AE62C)
+                        let numbers = practice.as_ref().is_some_and(|p| p.2[3] == 2);
                         if *shown && t4_drill.is_none() {
                             match &h.force {
                                 Some(fh) => {
@@ -8793,13 +8830,24 @@ impl App {
                                         f.draw_force_name(&painter, &v, art, name, *at, *end);
                                     }
                                 }
+                                None if numbers => {}
                                 None => hud::t4(&painter, &hud_v, art, t4_root, doc, *plates, h),
                             }
-                            if let Some((p, damage, marks, lines, combo, said)) = practice {
+                            if let Some((p, f, set, capture, frame)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
-                                p.marks(&painter, &v, art, t4_root, marks, project);
-                                p.draw(&painter, &v, art, t4_root, *damage, *lines);
-                                p.combo(&painter, &v, art, t4_root, combo, said);
+                                if set[3] > 0 {
+                                    p.marks(&painter, &v, art, t4_root, &f.marks, project);
+                                    p.draw(&painter, &v, art, t4_root, f.damage, f.lines.map(|n| n > 0));
+                                    // (the moves' names over the health meter alone, 0x1AAEAC)
+                                    let said = if numbers { Vec::new() } else { f.said().collect() };
+                                    p.combo(&painter, &v, art, t4_root, &f.combo, &said);
+                                }
+                                if numbers {
+                                    p.totals(&painter, &v, art, t4_root, f.totals);
+                                }
+                                if let Some(c) = capture {
+                                    p.capture(&painter, &v, art, t4_root, c, *frame);
+                                }
                             }
                         }
                         let v = hud_v;
