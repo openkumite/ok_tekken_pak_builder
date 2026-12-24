@@ -319,6 +319,17 @@ pub struct T4Fight {
     pub aspect: f32,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
     pub solo: bool,
+    /// VS and TEAM BATTLE (0x2A9878 +8): a draw that takes both to the match is a drawn match, else the match is one's.
+    pub even: bool,
+    /// The rounds drawn: each counted for both, so the match is a round shorter (0x1BC110).
+    pub draws: u32,
+    /// START held last frame, each side's pad's; pressed now, by either (it ends an intro, the replay, the result).
+    start_held: [bool; 2],
+    skip: bool,
+    /// The result's frames: the length of the motion that ends it.
+    result_frames: u32,
+    /// The attack buttons each side's pad holds: they pick its win pose.
+    attack: [u8; 2],
     /// The arena's wall quads (fight space, mm: [`tekken_sim::t4::Wall`]), each new fight's.
     walls: Arc<[tekken_sim::t4::Wall]>,
     /// Each side's swinging attachments ([`Swing`]) and the frame count they last ran at.
@@ -633,6 +644,12 @@ impl T4Fight {
             show_loser: false,
             aspect: 4.0 / 3.0,
             solo: false,
+            even: true,
+            draws: 0,
+            start_held: [true; 2],
+            skip: false,
+            result_frames: 0,
+            attack: [0; 2],
             walls: Arc::new([]),
             swing: Default::default(),
             cloth: Default::default(),
@@ -1262,12 +1279,13 @@ impl T4Fight {
         self.banners.retain(|b| b.age < 2 * FADE + b.hold);
         // (the replay shows the past; the fight waits, and holds once the match's win move has run once: PCSX2 holds both
         // then, the loser back down in its lose move's second run)
+        self.skip = (0..2).any(|k| pads[k].start && !self.start_held[k]);
+        self.start_held = pads.map(|p| p.start);
+        self.attack = pads.map(|p| p.buttons & 15);
         let held = match self.phase {
             // (behind CONTINUE? too: the loser stays down through the count, PCSX2 story t4eng11 ksheet)
             Phase::Won(_) => true,
-            // (a TTT winner's win move is its own, not its stand-in's)
-            Phase::Result(Some(w), n) if self.is_extra(w) => self.wins[w] >= self.rounds_to_win && n > 0 && !self.extra_busy(w),
-            Phase::Result(Some(w), n) => self.wins[w] >= self.rounds_to_win && n >= self.list(w).motions.get(&self.list(w).motion_of(self.fight.p[w].mv)).map_or(u32::MAX, |m| m.frames),
+            Phase::Result(Some(w), n) => self.wins[w] >= self.rounds_to_win && n > 0 && n >= self.result_frames,
             _ => false,
         };
         if !matches!(self.phase, Phase::Replay(..)) && !held {
@@ -1530,9 +1548,28 @@ impl T4Fight {
         match self.phase {
             Phase::Intro(j, _) => j == k,
             Phase::Won(w) if self.show_loser => w != k,
-            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win => w == k || self.fight.p[w].crossover_paired(self.list(w)),
+            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win && !self.drawn() => w == k || self.fight.p[w].crossover_paired(self.list(w)),
             _ => true,
         }
+    }
+
+    /// Is the result over after its frame `n`: at its motion's end, START, or `round_end` frames (0x1BD9E0, 0x1BDBF0)?
+    fn result_over(&self, n: u32) -> bool {
+        n > 0 && (self.skip || n >= self.result_frames) || n + 1 >= self.ui["timeline"]["round_end"].as_u64().unwrap_or(0) as u32
+    }
+
+    /// The frames of the motion side `k` plays.
+    fn motion_frames(&self, k: usize) -> u32 {
+        if let Some(x) = &self.extra[k] {
+            return x.busy.max(150);
+        }
+        self.lists[k].motions.get(&self.lists[k].motion_of(self.fight.p[k].mv)).map_or(u32::MAX, |m| m.frames)
+    }
+
+    /// Is the match's result on (its music fades out over 120 frames from here: 0x1BD18C)?
+    pub fn match_ending(&self) -> bool {
+        let wins = |w: usize| self.brawl.as_ref().map_or(&self.wins[..], |b| &b.wins[..]).get(w).copied().unwrap_or(0);
+        matches!(self.phase, Phase::Result(Some(w), 1..) if wins(w) >= self.rounds_to_win)
     }
 
     /// Is the match won and its result's line (WINS, YOU WIN, ...) up? (PCSX2, VS: the select 5 s after it; TAG BRAWL's
@@ -1733,7 +1770,10 @@ impl T4Fight {
             return self.play_extra(k, key);
         }
         let r = self.random() as f64 / 32768.0;
-        let Some(outcomes) = self.data[k].rounds[key].as_array() else { return };
+        // (a held attack button picks the win pose)
+        let rounds = &self.data[k].rounds;
+        let held = (key == "win" && self.attack[k] != 0).then(|| rounds["win_button"][self.attack[k].trailing_zeros() as usize].as_array()).flatten();
+        let Some(outcomes) = held.filter(|o| !o.is_empty()).or_else(|| rounds[key].as_array()) else { return };
         let mut sum = 0.0;
         let pick = outcomes.iter().find(|o| {
             sum += o["p"].as_f64().unwrap_or(0.0);
@@ -1782,7 +1822,9 @@ impl T4Fight {
                 self.place_shot();
                 Phase::Intro(k, 1)
             }
-            Phase::Intro(k, n) if n < 900 && (n < 2 || if self.is_extra(k) { self.extra_busy(k) } else { self.fight.p[k].mv != self.lists[k].stance() }) => Phase::Intro(k, n + 1),
+            Phase::Intro(k, n) if n < 900 && !(self.skip && n > 1) && (n < 2 || if self.is_extra(k) { self.extra_busy(k) } else { self.fight.p[k].mv != self.lists[k].stance() }) => {
+                Phase::Intro(k, n + 1)
+            }
             Phase::Intro(0, _) => Phase::Intro(1, 0),
             Phase::Intro(..) => {
                 self.fight = self.start_fight();
@@ -1790,7 +1832,7 @@ impl T4Fight {
                 Phase::Start(0)
             }
             Phase::Start(n) => {
-                let last = 2 * self.rounds_to_win - 1;
+                let last = 2 * self.rounds_to_win - 1 - self.draws;
                 // (each round's READY? opens on a shot drawn by rand(), 0x21FE90 case 4 at scene state 4: PCSX2 t4eng31)
                 if n == 0 {
                     let draw = Some(self.fight.rand.rand());
@@ -1822,24 +1864,27 @@ impl T4Fight {
             }
             Phase::Fight => {
                 self.clock = self.clock.saturating_sub(1);
-                // the K.O. table 0x30B998: 0 K.O., 1 TIME UP, 2 DOUBLE K.O., 3 PERFECT (the winner untouched)
-                // shortcut: GREAT (4) is never picked: its rule is not traced
-                let ko = |w: usize| if health[w] >= self.max_health { 3 } else { 0 };
+                // the K.O. table 0x30C918 (0x1BB860 by 0x1BBEE8's flags): 0 K.O., 1 TIME UP, 2 DOUBLE K.O., 3 PERFECT (the
+                // winner untouched), 4 GREAT (under 5 % left; against the CPU the player's alone)
+                let percent = health.map(|h| h * 100 / self.max_health.max(1));
+                let ko = |w: usize| match percent[w] {
+                    100.. => 3,
+                    ..5 if w == 0 || !self.solo => 4,
+                    _ => 0,
+                };
                 match (health[0] <= 0, health[1] <= 0) {
                     (true, true) => Phase::Over(None, 2, 0),
                     (false, true) => Phase::Over(Some(0), ko(0), 0),
                     (true, false) => Phase::Over(Some(1), ko(1), 0),
-                    // time up: the one with more health
-                    _ if self.clock == 0 => Phase::Over((health[0] != health[1]).then_some(usize::from(health[1] > health[0])), 1, 0),
+                    // time up: the one with more health, a draw when as many percent
+                    _ if self.clock == 0 => Phase::Over((percent[0] != percent[1]).then_some(usize::from(health[1] > health[0])), 1, 0),
                     _ => Phase::Fight,
                 }
             }
             Phase::Over(w, ko, n) => {
                 let e = self.ui["ko_table"][ko].clone();
                 if n == 0 {
-                    if let Some(w) = w {
-                        self.wins[w] += 1;
-                    }
+                    self.count_round(w);
                     self.ended = health;
                     log::info!("Tekken 4 round {} over: winner {w:?}, health {health:?}, {} s left", self.round, self.clock / 60);
 
@@ -1856,14 +1901,14 @@ impl T4Fight {
                         self.replay_cam = tekken_sim::t4::ReplayCamera::new(&self.fight, [&*self.lists[0], &*self.lists[1]], w, self.stage);
                         Phase::Replay(w, 0)
                     }
-                    true => Phase::Result(w, 0),
+                    true => Phase::Result(self.taken(w), 0),
                     false => Phase::Over(w, ko, n + 1),
                 }
             }
-            Phase::Replay(w, n) if (n as usize + 1) < 2 * self.history.len() => Phase::Replay(w, n + 1),
-            Phase::Replay(w, _) => Phase::Result(w, 0),
+            Phase::Replay(w, n) if !self.skip && (n as usize + 1) < 2 * self.history.len() => Phase::Replay(w, n + 1),
+            Phase::Replay(w, _) => Phase::Result(self.taken(w), 0),
             Phase::Result(w, n) => {
-                let won = w.filter(|&w| self.wins[w] >= self.rounds_to_win);
+                let won = w.filter(|&w| self.wins[w] >= self.rounds_to_win).or_else(|| self.drawn().then(|| self.ahead()));
                 if n == 0 {
                     // both back in the stance where the next round starts, then each to its round move by the round's
                     // dispatcher (shortcut 0: PCSX2 traced both entering it on the result's first frame, the loser too:
@@ -1877,7 +1922,11 @@ impl T4Fight {
                     if let Some(w) = w {
                         self.play(w, if won.is_some() { "win" } else { "round_win" });
                         self.play(1 - w, if won.is_some() { "lose" } else { "round_lose" });
+                    } else {
+                        (0..2).for_each(|k| self.play(k, "draw"));
                     }
+                    // (till the winner's motion ends when the match is won, 0x198A60, else P2's, 0x198B98)
+                    self.result_frames = self.motion_frames(won.unwrap_or(1));
                     // (0x1BD6xx: the match going on case 6, won 7 (0x1BD120), SURVIVAL's won fight too: PCSX2 t4eng31 sv1, shot 6,
                     // then the win pose's own camera)
                     let case = if won.is_some() { 7 } else { 6 };
@@ -1913,7 +1962,7 @@ impl T4Fight {
                 if w.is_some() && !self.solo && n == t("result_text") + r["wins_delay"].as_u64().unwrap_or(0) as u32 {
                     self.se(0xC8);
                 }
-                match (n + 1 >= t("round_end"), won) {
+                match (self.result_over(n), won) {
                     (false, _) => Phase::Result(w, n + 1),
                     (true, Some(w)) => Phase::Won(w),
                     (true, None) => {
@@ -1927,6 +1976,41 @@ impl T4Fight {
             }
             Phase::Won(k) => Phase::Won(k),
         };
+    }
+
+    /// A round to its winner; a draw's to both (0x1BC0E8), the match then to the one ahead unless [`Self::even`].
+    fn count_round(&mut self, w: Option<usize>) {
+        if let Some(w) = w {
+            self.wins[w] += 1;
+            return;
+        }
+        let behind = 1 - self.ahead();
+        self.wins = self.wins.map(|n| n + 1);
+        self.draws += 1;
+        if !self.even && self.wins[behind] >= self.rounds_to_win {
+            self.wins[behind] -= 1;
+        }
+    }
+
+    /// The side with more rounds; as many, the CPU against one player (0x1BBE80).
+    /// shortcut: two players' is the last VS match's winner on the PS2, here P1 (it only picks who stays in a two-player
+    /// TEAM BATTLE after a drawn battle); upgrade when the front end keeps the VS winner.
+    fn ahead(&self) -> usize {
+        match self.wins[0].cmp(&self.wins[1]) {
+            std::cmp::Ordering::Greater => 0,
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Equal => usize::from(self.solo),
+        }
+    }
+
+    /// The match drawn: both to its rounds at once.
+    pub fn drawn(&self) -> bool {
+        self.wins.iter().all(|&n| n >= self.rounds_to_win)
+    }
+
+    /// Whose result it is: the round's winner, or who took the match by a drawn round.
+    fn taken(&self, w: Option<usize>) -> Option<usize> {
+        w.or_else(|| (0..2).find(|&k| self.wins[k] >= self.rounds_to_win && !self.drawn()))
     }
 
     /// The replay's camera ([`tekken_sim::t4::ReplayCamera`]) and the fight camera's rise over the floor's 0x2000 bands
@@ -3118,6 +3202,146 @@ mod tests {
         let target = (Vec3::from(f.fight.p[1].bone(4)) - drawn.w_axis.truncate()).normalize();
         assert!(drawn.x_axis.truncate().dot(target) > 0.98, "face {drawn:?}, target {target:?}");
         assert!((clip.x_axis - rules.x_axis).length() > 0.3, "the look-at turns the head off the motion's");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: whole matches of the CPU against itself, each fighter once on each side: no drawn
+    /// body stands still for longer than a hit's freeze, and a result ends with its motion, neither held on its last
+    /// frame nor started again (PCSX2's VS: a round's 150 frames, a match's win pose, then the select).
+    #[test]
+    fn no_pose_freezes_in_a_match() {
+        let Some(root) = pack() else { return };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| loop {
+                    let a = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if a >= 19 {
+                        return;
+                    }
+                    let ids = [a, (a + 7) % 19];
+                    let mut f = T4Fight::load(&root, ids, [1, 1], None, Arc::default()).unwrap();
+                    f.set_cpu([true; 2], Level { mode: 2, difficulty: 1, stage: 7 });
+                    f.phase = Phase::Intro(0, 0);
+                    let (mut last, mut still, mut results) = ([Vec::new(), Vec::new()], [0; 2], 0);
+                    for _ in 0..60 * 60 * 8 {
+                        f.step([Pad::default(); 2]);
+                        if matches!(f.phase, Phase::Won(_)) {
+                            break;
+                        }
+                        for k in 0..2 {
+                            let pose = if f.visible(k) { f.rigid_pose(k).0 } else { Vec::new() };
+                            still[k] = if !pose.is_empty() && pose == last[k] { still[k] + 1 } else { 0 };
+                            last[k] = pose;
+                            assert!(still[k] < 12, "{ids:?} side {k} still in {:?}, move {} frame {}", f.phase, f.shown().p[k].mv, f.shown().p[k].frame);
+                        }
+                        if let Phase::Result(w, n @ 1..) = f.phase {
+                            results += u32::from(n == 1);
+                            let k = w.filter(|&w| f.wins[w] >= f.rounds_to_win).unwrap_or(1);
+                            assert_eq!(f.fight.p[k].frame, n, "{ids:?} side {k}'s result motion in {:?}", f.phase);
+                        }
+                    }
+                    assert!(matches!(f.phase, Phase::Won(_)) && results >= f.rounds_to_win, "{ids:?}: {:?} after {results} results", f.phase);
+                });
+            }
+        });
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: how a round ends, by the health left (0x1BBEE8): PERFECT, GREAT under 5 % (not the
+    /// CPU's against a player), K.O.; at time up a draw when as many percent.
+    #[test]
+    fn a_round_ends_by_the_percent_left() {
+        let Some(root) = pack() else { return };
+        let mut ready = T4Fight::load(&root, [0, 5], [1, 1], None, Arc::default()).unwrap();
+        (ready.phase, ready.max_health) = (Phase::Fight, 200);
+        let end = |solo: bool, clock: u32, health: [i32; 2]| {
+            let mut f = ready.clone();
+            (f.solo, f.clock) = (solo, clock);
+            (f.fight.p[0].health, f.fight.p[1].health) = (health[0], health[1]);
+            f.step_round();
+            match f.phase {
+                Phase::Over(w, ko, 0) => (w, f.ui["ko_table"][ko]["text"].as_str().unwrap().to_string()),
+                p => panic!("{p:?}"),
+            }
+        };
+        let is = |w, text: &str| (w, text.to_string());
+        assert_eq!(end(true, 99, [200, 0]), is(Some(0), "PERFECT"));
+        assert_eq!(end(true, 99, [9, 0]), is(Some(0), "GREAT"));
+        assert_eq!(end(true, 99, [10, 0]), is(Some(0), "K.O."));
+        assert_eq!(end(true, 99, [0, 9]), is(Some(1), "K.O."));
+        assert_eq!(end(false, 99, [0, 9]), is(Some(1), "GREAT"));
+        assert_eq!(end(true, 99, [0, 0]), is(None, "DOUBLE K.O."));
+        assert_eq!(end(true, 1, [101, 100]), is(None, "TIME UP"));
+        assert_eq!(end(true, 1, [102, 100]), is(Some(0), "TIME UP"));
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: a drawn round counts for both (0x1BC0E8): the next is the final one, and the last
+    /// round drawn is the CPU's match against one player, a drawn match in VS.
+    #[test]
+    fn a_drawn_round_counts_for_both() {
+        let Some(root) = pack() else { return };
+        let mut ready = T4Fight::load(&root, [0, 5], [1, 1], None, Arc::default()).unwrap();
+        ready.phase = Phase::Fight;
+        for (solo, even) in [(true, false), (false, true), (true, true)] {
+            let mut f = ready.clone();
+            (f.solo, f.even) = (solo, even);
+            let (mut results, mut finals) = (Vec::new(), 0);
+            for _ in 0..8000 {
+                if f.phase == Phase::Fight {
+                    f.fight.p.iter_mut().for_each(|p| p.health = 0);
+                }
+                f.step([Pad::default(); 2]);
+                match f.phase {
+                    Phase::Result(w, 1) => results.push((w, f.wins)),
+                    Phase::Start(1) => finals += usize::from(2 * f.rounds_to_win - 1 - f.draws == f.round),
+                    Phase::Won(_) => break,
+                    _ => {}
+                }
+            }
+            let last = if even { (None, [2, 2]) } else { (Some(1), [1, 2]) };
+            assert_eq!(results, [(None, [1, 1]), last], "solo {solo}, even {even}");
+            assert_eq!((finals, f.phase), (1, Phase::Won(usize::from(solo))));
+        }
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: START pressed (not held on) ends an intro, the replay and the result, each
+    /// alone; a held attack button picks the match's win pose; a draw plays both sides' draw moves.
+    #[test]
+    fn start_skips_and_a_button_picks_the_win_pose() {
+        let Some(root) = pack() else { return };
+        let start = Pad { start: true, ..Pad::default() };
+        let mut f = T4Fight::load(&root, [0, 5], [1, 1], None, Arc::default()).unwrap();
+        f.phase = Phase::Intro(0, 0);
+        (0..30).for_each(|_| f.step([start, Pad::default()]));
+        assert!(matches!(f.phase, Phase::Intro(0, 30)), "held from before: {:?}", f.phase);
+        f.step([Pad::default(); 2]);
+        (0..5).for_each(|_| f.step([start, Pad::default()]));
+        assert!(matches!(f.phase, Phase::Intro(1, _)), "{:?}", f.phase);
+        f.step([Pad::default(); 2]);
+        f.step([Pad::default(), start]);
+        assert!(matches!(f.phase, Phase::Start(_)), "{:?}", f.phase);
+        let ready = f.clone();
+        for (bit, health) in [(0, [170, 0]), (1, [170, 0]), (2, [170, 0]), (3, [170, 0]), (0, [0, 0])] {
+            let mut f = ready.clone();
+            f.phase = Phase::Fight;
+            f.rounds_to_win = 1;
+            (f.fight.p[0].health, f.fight.p[1].health) = (health[0], health[1]);
+            let pad = Pad { buttons: 1 << bit, ..Pad::default() };
+            while !matches!(f.phase, Phase::Replay(..) | Phase::Result(..)) {
+                f.step([pad; 2]);
+            }
+            if matches!(f.phase, Phase::Replay(..)) {
+                f.step([Pad { start: true, ..pad }, pad]);
+            }
+            assert!(matches!(f.phase, Phase::Result(_, 0)), "{:?}", f.phase);
+            f.step([pad; 2]);
+            let of = |v: &Value| v.as_array().unwrap().iter().map(|o| o["chain"][0]["move"].as_u64().unwrap() as u32).collect::<Vec<_>>();
+            let draw = health == [0, 0];
+            let own = of(if draw { &f.data[0].rounds["draw"] } else { &f.data[0].rounds["win_button"][bit] });
+            assert!(own.contains(&f.fight.p[0].mv), "button {bit}: move {} not one of {own:?}", f.fight.p[0].mv);
+            assert!(!draw || of(&f.data[1].rounds["draw"]).contains(&f.fight.p[1].mv));
+            f.step([start, Pad::default()]);
+            assert!(!matches!(f.phase, Phase::Result(..)), "{:?}", f.phase);
+        }
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: VS against the CPU at MEDIUM (ARCADE's last stage's parameters: GAME DIFFICULTY 1,

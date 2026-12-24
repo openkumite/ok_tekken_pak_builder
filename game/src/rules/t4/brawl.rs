@@ -648,6 +648,16 @@ impl T4Fight {
                         b.melee.actors[a] = f.fight.p[k].clone();
                     }
                 }
+                if n == 0 {
+                    // (as VS's, till the longest of the winners' motions ends, and past the announcer's names)
+                    let named = |a: usize| b.own(self, a).roster.map_or(0, |r| self.ui["roster"][r]["wins_delay"].as_u64().unwrap_or(0) as u32);
+                    let calls = w.map_or(0, |w| b.members(w).map(named).sum::<u32>());
+                    let poses = w.into_iter().flat_map(|w| b.members(w)).filter_map(|a| {
+                        let l = b.own(self, a);
+                        l.motions.get(&l.motion_of(b.melee.actors[a].mv)).filter(|_| b.melee.standing(a)).map(|m| m.frames)
+                    });
+                    self.result_frames = poses.max().unwrap_or(150).max(t("result_text") + calls + 60);
+                }
                 let res = self.ui["banners"]["result"].clone();
                 match w {
                     None if n == t("result_text") => {
@@ -704,7 +714,8 @@ impl T4Fight {
                 if n == t("result_text") && won.is_some() {
                     self.banners.iter_mut().for_each(|x| x.hold += 600);
                 }
-                match (n + 1 >= t("round_end"), won) {
+                self.skip = skip;
+                match (self.result_over(n), won) {
                     (false, _) => Phase::Result(w, n + 1),
                     (true, Some(w)) => Phase::Won(w),
                     (true, None) => {
@@ -839,7 +850,7 @@ mod tests {
                     x.health = 0;
                 }
             }
-            // (the match's result line as VS's: the K.O.'s frames, then the result's to its line; the app's setup 300 later)
+            // (the match's result line as VS's: the K.O.'s frames, then the result's to its line)
             let timeline = f.ui["timeline"].clone();
             let t = |k: &str| timeline[k].as_u64().unwrap() as usize;
             let mut line = None;

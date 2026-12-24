@@ -26,7 +26,7 @@ pub struct Extra {
     history: VecDeque<(tekken::Snapshot, tekken::head::TagLook)>,
     gaze: tekken::head::TagLook,
     /// A round move under way (intro, win, lose): its frames left.
-    busy: u32,
+    pub(super) busy: u32,
     /// This frame's blows it gave or took, as its own game's sound player takes them (it is actor 0, the other 1), and
     /// that player's state.
     pub hits: Vec<tekken_sim::HitEvent>,

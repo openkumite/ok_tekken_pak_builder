@@ -2767,11 +2767,10 @@ impl App {
             b.game.rounds.is_none() && b.decided() && matches!(b.phase, Phase::Result { winner } | Phase::MatchOver { winner } if !winner.is_some_and(you_lose))
         });
         let joined = self.fight.as_ref().is_some_and(|f| f.challenger.is_some());
-        // Tekken 4's music out over 120 frames (0x2238C8): a match's over its last 2 s before the front end's next screen
-        // (0x1BD18C), the select's over its VS screen (0x1E509C)
+        // Tekken 4's music out over 120 frames (0x2238C8): a match's from its result on (0x1BD18C), the select's over its VS screen (0x1E509C)
         let out = self.t4front.as_ref().and_then(t4front::Front::music_out);
         let t4_out = match &self.t4 {
-            Some(r) if r.fight.force.is_none() && (181..=300).contains(&r.won) => Some(120),
+            Some(r) if r.fight.match_ending() => Some(120),
             _ => out,
         };
         if let Some(audio) = self.audio.as_mut() {
@@ -3156,8 +3155,8 @@ impl App {
             {
                 r.won += 1;
             }
-            // the match won: after its pose, back to the front end's select (PCSX2: VS, 5 s after the WINS)
-            let over = self.t4front.is_some() && self.t4.as_ref().is_some_and(|r| r.won > 300);
+            // the match won: as its win pose ends, back to the front end's select (PCSX2: VS, no pose held)
+            let over = self.t4front.is_some() && self.t4.as_ref().is_some_and(|r| matches!(r.fight.phase, tekken::t4::Phase::Won(_)));
             if over {
                 if let (Some(mut run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
                     let winner = match run.fight.phase {
@@ -3171,7 +3170,7 @@ impl App {
                         if winner == Some(0) || matches!(c.mode, t4front::Mode::Survival | t4front::Mode::Team) {
                             f.add_time(run.fought, winner, run.fight.ended, run.fight.max_health);
                         }
-                        f.count_usage(c.mode, winner, c.rosters);
+                        f.count_usage(c.mode, winner.filter(|_| !run.fight.drawn()), c.rosters);
                         f.after_match(c.mode, winner, c.rosters);
                     }
                     // (CONTINUE? over the lost match: its loser kept on the screen)
@@ -3279,9 +3278,6 @@ impl App {
             }
             if let Some(run) = self.t4.as_mut() {
                 run.start_held = pads[0].start;
-                if run.fight.match_won() {
-                    run.won += 1;
-                }
                 // (P2: its script, else a second pad's player, else the CPU)
                 let human = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
                 // (ARCADE, TIME ATTACK: P2 the CPU; a challenger's TEAM BATTLE: P2's pad)
@@ -5554,6 +5550,7 @@ impl App {
             }
             // (one player against the CPU, 0x2A9878 +0x27 = 1: YOU WIN / YOU LOSE; a challenger's TEAM BATTLE names the winner)
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder()) && !self.t4front.as_ref().is_some_and(|f| f.two_players());
+            fight.even = choice.as_ref().is_none_or(|c| !c.mode.ladder() || c.mode == t4front::Mode::Team);
             // (the mode's rounds and full health, the carried health: SURVIVAL's P1's, TEAM BATTLE's winner's)
             if let Some(c) = &choice {
                 (fight.rounds_to_win, fight.max_health) = (c.mode.rounds(), c.mode.full_health());
@@ -5873,14 +5870,11 @@ impl App {
         }
         run.fight.step_brawl(setup.pads(by_player));
         run.frame += 1;
-        if run.fight.match_won() {
-            run.won += 1;
-        }
         if let Some(a) = self.audio.as_mut() {
             run.fight.sounds.iter().for_each(|s| a.sound(s));
         }
-        // (5 s after the match's result line, as VS's: then its setup with the same picks)
-        if run.won > 300 {
+        // (as the win poses end, as VS's: then its setup with the same picks)
+        if matches!(run.fight.phase, tekken::t4::Phase::Won(_)) {
             (self.t4, self.scene) = (None, None);
             if let Some(f) = self.t4front.as_mut() {
                 f.brawl_again(setup);
