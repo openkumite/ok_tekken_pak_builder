@@ -4900,8 +4900,10 @@ impl ResultCamera {
     /// area (0x1A7430): ids 3 / 4 by side, 5, 6, and for 8 / 0x15 on an arena whose word +4 of 0x31ABB0 has the area's
     /// bit, the player's win pose found in 0x31C400 (by its move +0x14): its index % 9 picks shot 8 + that, else 7;
     /// `winner` the side whose +0x90 is 1.
-    /// shortcut: the other cases (0x11, 0x12 / 0x14, 0x16; the round start's 4 / 5 are [`Self::ready`]) are left out; upgrade
-    /// with their scene states.
+    /// 0x12 / 0x14 (TEKKEN FORCE's stage start and ending) the swing 0x11 (PCSX2: stages 1, 3 and 4 open on it, 2 after
+    /// its helicopter); the round start's 4 / 5 are [`Self::ready`].
+    /// shortcut: 0x16 (mode 8's scene restart: `player`'s side shot) is left out, no screen of ours restarts so; upgrade
+    /// with one that does.
     pub fn pick(case: u8, f: &Fight, l: [&MoveList; 2], stage: usize, area: usize, player: Option<usize>, won: Option<usize>) -> Option<Self> {
         let r = &f.camera_events.result;
         if r.keys.len() < 9 || r.offsets.len() < 5 {
@@ -4912,6 +4914,7 @@ impl ResultCamera {
             3 => 4,
             6 => 5,
             7 => 6,
+            0x12 | 0x14 => 0x11,
             8 | 0x15 => {
                 let bit = r.stages.get(stage).is_some_and(|&b| b >> area.min(15) & 1 != 0);
                 match player.filter(|_| bit) {
@@ -4966,6 +4969,7 @@ impl ResultCamera {
                 Some(w) => (Some(w), 5, (len(w) * 300.0 / 250.0) as u32),
                 None => (Some(0), 5, 300),
             },
+            0x11 => (Some(0), 5, 60),
             _ => (Some(won.unwrap_or(1)), if matches!(id, 9 | 0xA | 0xF | 0x10) { 8 } else { 7 }, 1500),
         };
         let at_by = if id <= 2 || id == 5 && won.is_none() { None } else { turn_by };
@@ -5006,7 +5010,8 @@ impl ResultCamera {
         if self.frames == 0
             && let Some(s) = self.turn_by
         {
-            self.turn = (f.p[s].turn20 * 65536.0 / TAU) as i32 as u16;
+            // (a stage's opening: the fighter just placed, its body not turned by a motion yet)
+            self.turn = if self.id == 0x11 { f.p[s].facing } else { (f.p[s].turn20 * 65536.0 / TAU) as i32 as u16 };
         }
         let mut base = match self.at_by {
             Some(s) => pts[s],

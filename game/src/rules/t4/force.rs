@@ -19,7 +19,7 @@ use super::*;
 use crate::rules as tekken;
 use tekken_sim::detmath::DetMath;
 use tekken_sim::t4::melee::Melee;
-use tekken_sim::t4::Fighter;
+use tekken_sim::t4::{Fighter, ResultCamera};
 
 /// The ending's soldiers' kneel, soldier list 0's move 806 (a 250-frame loop), then 807 (200 frames) and 808 (120) up
 /// to their CPU (PCSX2 job t4force3).
@@ -321,6 +321,8 @@ pub struct Force {
     rise: Vec<u16>,
     /// The drawn camera ([`Follow`]).
     follow: Follow,
+    /// The stage's opening shot (0x21FE90 case 0x12: 60 frames from the player's side round behind).
+    opening: Option<ResultCamera>,
     group: Option<GroupView>,
     /// FOV sampled with this frame's eye and target, before advancing the key.
     entrance_fov: Option<f32>,
@@ -401,7 +403,9 @@ impl Follow {
         // this one's line, else turned to the nearer bound)
         let (ex, ez) = (eye[0] - at[0], eye[2] - at[2]);
         let far = (ex * ex + ez * ez).sqrt();
-        let (vx, vz) = if first { (ex, ez) } else { (self.eye[0] - self.at[0], self.eye[2] - self.at[2]) };
+        // (after the stage's opening shot it goes on from that shot's view)
+        let fresh = self.eye == self.at;
+        let (vx, vz) = if fresh { (ex, ez) } else { (self.eye[0] - self.at[0], self.eye[2] - self.at[2]) };
         let off = wrap(vz.datan2(vx) - ez.datan2(ex)).to_degrees();
         let turn = if off < -40.0 {
             -40.0 - off
@@ -412,7 +416,7 @@ impl Follow {
         };
         let r = vz.datan2(vx) + turn.to_radians();
         eye = [at[0] + r.dcos() * far, eye[1], at[2] + r.dsin() * far];
-        if first {
+        if fresh {
             (self.eye, self.at) = (eye, at);
             return;
         }
@@ -642,6 +646,7 @@ impl T4Fight {
             ending: false,
             rise: vec![],
             follow: Follow::default(),
+            opening: None,
             group: None,
             entrance_fov: None,
             cast: vec![],
@@ -676,6 +681,7 @@ impl T4Fight {
         let p = f.at(0);
         f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
         // (the camera started on the player and the point ahead, as a round's start)
+        f.opening = ResultCamera::pick(0x12, &f.melee.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, None, None);
         self.force_camera(&mut f);
         let l = self.lists[0].clone();
         let under = eye_floor(self.floor.as_deref(), &f.melee.fight);
@@ -832,7 +838,7 @@ impl T4Fight {
             f.timer = TIME_CAP;
             // The first draw may precede the first step. Reset the old view before
             // sampling the boss room so the eye and aim never both sit at zero.
-            f.group = None;
+            (f.group, f.opening) = (None, None);
             f.follow = Follow::default();
             self.force_camera(&mut f);
             self.show_force(&mut f);
@@ -1744,6 +1750,18 @@ impl T4Fight {
             // (the lead's camera point, 0x21DE88: in the stance its root, else bone 0)
             let me = tekken_sim::t4::Camera::point(&a[lead], &l);
             let me = [me[0], me[1] + self.force_hips(&a[lead])[1] - a[lead].hips[1], me[2]];
+            if f.opening.as_ref().is_some_and(|c| c.over) {
+                f.opening = None;
+            }
+            if let Some(cam) = f.opening.as_mut() {
+                f.melee.fight.p[0] = a[lead].clone();
+                let eye = |q: [f32; 3]| tekken_sim::t4::camera_floor(self.stage, q, || fl.as_deref().and_then(|fl| fl.top(Vec3::new(q[0], 0.0, q[2]))).map_or(f32::MIN, |y| y - g));
+                cam.step(&f.melee.fight, [&l, &l], self.stage, eye);
+                let (e, t, _) = cam.view();
+                (f.follow.eye, f.follow.at) = ([e[0], e[1] + g, e[2]], [t[0], t[1] + g, t[2]]);
+                f.group = (f.players.len() > 1).then(|| self.group_view(f));
+                return;
+            }
             f.follow.step(me, foe, !f.boss && foe == 1, body, |q| fl.as_deref().map_or(g, |fl| fl.eye(Vec3::new(q[0], 0.0, q[2]), p[1] + g)));
         }
         f.group = (f.players.len() > 1 && !f.ending).then(|| self.group_view(f));
@@ -1813,7 +1831,7 @@ impl T4Fight {
             return false;
         }
         let Some(actor) = f.melee.actors.get(i) else { return false };
-        let eye = f.group.filter(|_| f.entrance_fov.is_none()).map_or_else(|| Vec3::from(f.follow.eye), |g| g.eye);
+        let eye = f.group.filter(|_| f.entrance_fov.is_none() && f.opening.is_none()).map_or_else(|| Vec3::from(f.follow.eye), |g| g.eye);
         flat2(eye.x - actor.hips[0], eye.z - actor.hips[2]) < 950.0 * 950.0 && (eye.y - self.force_hips(actor)[1]).abs() < 1300.0
     }
 
@@ -1822,6 +1840,9 @@ impl T4Fight {
         // (the entrance's key written into the camera this frame, its own fov)
         if let Some(fov) = f.entrance_fov {
             return (Vec3::from(f.follow.eye) / tekken::UNITS, Vec3::from(f.follow.at) / tekken::UNITS, Some(fov));
+        }
+        if f.opening.is_some() {
+            return (Vec3::from(f.follow.eye) / tekken::UNITS, Vec3::from(f.follow.at) / tekken::UNITS, None);
         }
         if let Some(g) = f.group {
             return (g.eye / tekken::UNITS, g.aim / tekken::UNITS, Some(g.fov));
@@ -2276,6 +2297,36 @@ mod tests {
             assert!(hips > 7.0, "the lead off the boss room's floor at frame {k}: {hips}");
             assert!((aim.y - hips).abs() < 1.5 && eye.y > g.ground / tekken::UNITS, "frame {k}: eye {eye}, aim {aim}, hips {hips}");
         }
+    }
+
+    /// `OK_T4_PACK=… cargo test --release stage_opens_on_its_shot`: stage 1 opens 4 m at the player's side, swings behind
+    /// for 60 frames and hands over to the follow camera without a cut (PCSX2's eye there from the player's start: -4000, 0,
+    /// 618 up, then -805, 2781, 534 up, the next frame 273 mm on).
+    #[test]
+    fn stage_opens_on_its_shot() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let floor = tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() };
+        let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        f.set_stage(12);
+        let (stage, kinds) = Force::load(&root, 12).unwrap();
+        f.force(stage, kinds);
+        let start = f.force.as_ref().unwrap().melee.actors[0].root;
+        let (mut eyes, mut heights) = (vec![], vec![]);
+        for _ in 0..61 {
+            let e = f.force.as_ref().unwrap().follow.eye;
+            heights.push(e[1]);
+            eyes.push([e[0] - start[0], e[2] - start[1]]);
+            f.step_force(&[Pad::default()]);
+        }
+        let off = |a: [f32; 2], b: [f32; 2]| flat2(a[0] - b[0], a[1] - b[1]).sqrt();
+        assert!((heights[0] - 618.0).abs() < 5.0 && (heights[59] - 534.0).abs() < 5.0, "{} to {}", heights[0], heights[59]);
+        assert!(off(eyes[0], [-4000.0, 0.0]) < 5.0 && off(eyes[59], [-805.0, 2781.0]) < 10.0, "{:?} to {:?}", eyes[0], eyes[59]);
+        assert!(f.force.as_ref().unwrap().opening.is_none() && off(eyes[60], eyes[59]) < 400.0, "{:?} after {:?}", eyes[60], eyes[59]);
     }
 
     /// `OK_T4_PACK=… OK_T4_CAM13=<t4force3_s/ps/cam13.jsonl> cargo test --release entrance_as_ps2`: stage 4's boss starts
