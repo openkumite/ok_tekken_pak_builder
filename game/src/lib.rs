@@ -356,6 +356,8 @@ struct T4Run {
     /// TEKKEN FORCE: each player's START held the frame before (2P..4P's joins).
     force_start: [bool; 4],
     force_seats: [usize; 4],
+    /// The Tekken Tag fighters' swaying nodes as last drawn ([`tekken::t4::T4Fight::sway`]).
+    cloth: [tekken::Cloth; 2],
 }
 
 /// A controller can join only once. Keep the occupied prefix in join order, and the
@@ -371,7 +373,7 @@ fn t4_force_join_order(mut seats: [usize; 4], players: usize, pad: usize) -> Opt
 
 /// TEKKEN FORCE's player `p` (0 1P) the CPU's (`--force --ai 1,2,…`, the players numbered from 1).
 fn t4_force_ai(p: usize) -> bool {
-    std::env::args().skip_while(|a| a != "--ai").nth(1).is_some_and(|v| v.split(',').any(|n| n.trim().parse() == Ok(p + 1)))
+    kumite_sdk::args().into_iter().skip_while(|a| a != "--ai").nth(1).is_some_and(|v| v.split(',').any(|n| n.trim().parse() == Ok(p + 1)))
 }
 
 /// Tekken 4's fighters the main game starts with: Steve (16) and Paul (0), the move lists' own numbers.
@@ -5488,8 +5490,8 @@ impl App {
     fn start_t4(&mut self) -> Result<()> {
         // (`--force`: TEKKEN FORCE's run through the front end, `--fighters` P1 first, else Kazuya, `--buttons` its
         // costume button; `--force-stage N` from stage N)
-        if std::env::args().any(|a| a == "--force") {
-            let arg = |k: &str| std::env::args().skip_while(|a| a != k).nth(1);
+        if kumite_sdk::args().into_iter().any(|a| a == "--force") {
+            let arg = |k: &str| kumite_sdk::args().into_iter().skip_while(|a| a != k).nth(1);
             let p1 = arg("--fighters").and_then(|v| v.split(',').next()?.parse().ok()).unwrap_or(14);
             let stage = arg("--force-stage").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
             let mut f = t4front::Front::load(&self.assets.root, self.records.t4.as_ref()).context("TEKKEN FORCE needs Tekken 4's front end")?;
@@ -5527,7 +5529,7 @@ impl App {
                 }
             }
             // (the sandbox: `--fighters A,B` Tekken 4's character ids, else [`T4_FIGHTERS`])
-            let arg: Option<Vec<usize>> = std::env::args().skip_while(|a| a != "--fighters").nth(1).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+            let arg: Option<Vec<usize>> = kumite_sdk::args().into_iter().skip_while(|a| a != "--fighters").nth(1).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
             let sandbox = arg.and_then(|v| Some([*v.first()?, *v.get(1)?])).or(self.t4_models).unwrap_or(T4_FIGHTERS);
             let (ids, buttons) = choice.as_ref().map_or((sandbox, self.t4_buttons.unwrap_or([1, 1])), |c| (c.fighters, c.buttons));
             // (EXTRA FIGHTERS: a Tekken Tag Tournament fighter's side stands in on a T4 fighter's data, the other side's or the
@@ -5547,7 +5549,7 @@ impl App {
             fight.set_stage(stage - ttt::T4_ARENA);
             fight.place = scene.t4_place;
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
-            let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
+            let area = choice.as_ref().map_or_else(|| kumite_sdk::args().into_iter().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
             let area = area.or_else(|| ttt::t4_entry(&self.assets.root, stage)?["start"].as_u64().map(|k| k as usize));
             if let Some(spots) = area.and_then(|k| ttt::t4_area(&self.assets.root, stage, k)) {
                 fight.set_area(spots);
@@ -5618,6 +5620,7 @@ impl App {
                 force_models: Vec::new(),
                 force_start: [false; 4],
                 force_seats: self.t4front.as_ref().and_then(|f| f.force.as_ref()).map_or([0, 1, 2, 3], |r| r.seats),
+                cloth: Default::default(),
             });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| tekken::sound::Track::plain(&self.assets.root.join(f), true));
@@ -5688,12 +5691,12 @@ impl App {
             run.fight.force_seat(0);
         }
         // (`--boss`: the stage's boss at once; `--tally`: the stage cleared at once, for its STAGE n CLEAR)
-        let shortcut = std::env::args().any(|a| a == "--boss");
+        let shortcut = kumite_sdk::args().into_iter().any(|a| a == "--boss");
         if shortcut {
             run.fight.force_boss();
         }
         // (`--boss-health N`: the boss's health +0x6BC set to N, as a PCSX2 state patched for a side-by-side run)
-        let health = std::env::args().skip_while(|a| a != "--boss-health").nth(1).and_then(|v| v.parse::<i32>().ok());
+        let health = kumite_sdk::args().into_iter().skip_while(|a| a != "--boss-health").nth(1).and_then(|v| v.parse::<i32>().ok());
         if let Some((f, h)) = run.fight.force.as_mut().zip(health)
             && let Some(b) = f.melee.actors.get_mut(1)
         {
@@ -5701,16 +5704,16 @@ impl App {
         }
         // (`--force-time N`: the timer held at N frames, as a PCSX2 cheat writing gp-0x6B0C each frame)
         if let Some(f) = run.fight.force.as_mut() {
-            f.hold_timer = std::env::args().skip_while(|a| a != "--force-time").nth(1).and_then(|v| v.parse().ok());
+            f.hold_timer = kumite_sdk::args().into_iter().skip_while(|a| a != "--force-time").nth(1).and_then(|v| v.parse().ok());
         }
         // (and the run's players from its earlier stages)
-        let more = std::env::args().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(players);
+        let more = kumite_sdk::args().into_iter().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(players);
         let seats = run.force_seats;
         for pad in seats.into_iter().take(more.min(4)).skip(1) {
             self.join_t4_force(pad);
         }
         // The results shortcut needs the same seats and HUD as the completed stage.
-        if let Some(f) = self.t4.as_mut().and_then(|run| run.fight.force.as_mut()).filter(|_| std::env::args().any(|a| a == "--tally")) {
+        if let Some(f) = self.t4.as_mut().and_then(|run| run.fight.force.as_mut()).filter(|_| kumite_sdk::args().into_iter().any(|a| a == "--tally")) {
             f.over = Some(true);
         }
         // The direct boss shortcut skips the stage script that would already
@@ -7973,8 +7976,12 @@ impl App {
             (None, Some(scene)) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_mut() else { return };
                 run.sync_force_models(r);
+                let mut cloth = std::mem::take(&mut run.cloth);
                 for (f, k, model) in run.visible_models() {
-                    let (pose, place) = f.pose(k);
+                    let (mut pose, place) = f.pose(k);
+                    if let Some(c) = cloth.get_mut(k) {
+                        f.sway(k, c, run.frame as u64, &mut pose, place);
+                    }
                     let skin = f.character(k).skin_matrices(&pose, place);
                     r.update_bones(model, &skin);
                     if let Some((first, v)) = f.cloth_vertices(k, &skin) {
@@ -7982,6 +7989,7 @@ impl App {
                         r.update_vertices(model, first, &v);
                     }
                 }
+                run.cloth = cloth;
                 // (the camera 0x1CCBF00's projection +0xC4: 640.49 for the 224 rows over the picture's middle, PCSX2;
                 // +0xC0 686.24 for its 320 columns, 50 degrees across the 4:3 picture)
                 let (e, t, fov) = run.fight.camera();

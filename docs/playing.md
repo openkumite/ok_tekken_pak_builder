@@ -43,8 +43,9 @@ during the VS screen.
 ## Tekken 4
 
 Tekken 4 uses its own move data, menus, arenas, walls and uneven floors. Choose STORY BATTLE, ARCADE,
-TIME ATTACK, VS BATTLE, TEAM BATTLE, SURVIVAL, PRACTICE or TEKKEN FORCE. Enable **Game options → Extra fighters**
-to add Tekken Tag Tournament fighters to the select screen outside Story Battle and Tekken Force.
+TIME ATTACK, VS BATTLE, TEAM BATTLE, SURVIVAL, PRACTICE or TEKKEN FORCE. If the pak
+has Tekken Tag Tournament, its fighters are on the select screen outside Story Battle and Tekken Force;
+turn them off with **Game options → Extra fighters**.
 For local **Tag Brawl**, press Right on VS BATTLE. For [online play](#online), including
 both Tag Brawl modes, press Right on TEAM BATTLE and choose **ONLINE**.
 In local Tag Brawl, press Right Shift or numpad Enter to join as player two on the keyboard.

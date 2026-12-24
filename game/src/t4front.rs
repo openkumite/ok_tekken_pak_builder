@@ -1397,14 +1397,15 @@ pub struct Options {
     pub soft: bool,
     pub display: [i32; 2],
     /// EXTRA FIGHTERS (OpenKumite's own, GAME OPTIONS' last row with the Tekken Tag Tournament pack): its fighters on the
-    /// select's second page.
+    /// select's second page; on by default. (Saved under a new name: saves before that hold the old default, off.)
+    #[serde(rename = "ttt_fighters")]
     pub extra_fighters: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         // shortcut: AUTO SAVE on (a fresh PS2 card's is off) so that nothing is lost by default; SOFT has no picture filter
-        Options { rounds: 2, time: 2, guard_damage: false, cursor_hold: false, quick: false, mono: false, bgm: 10, se: 10, auto_save: true, soft: true, display: [0, 0], extra_fighters: false }
+        Options { rounds: 2, time: 2, guard_damage: false, cursor_hold: false, quick: false, mono: false, bgm: 10, se: 10, auto_save: true, soft: true, display: [0, 0], extra_fighters: true }
     }
 }
 
@@ -6619,6 +6620,16 @@ mod tests {
         }
     }
 
+    /// On by default, for a save from before that (its `extra_fighters` false) too; turned off, it stays off.
+    #[test]
+    fn extra_fighters_are_on_until_turned_off() {
+        assert!(Options::default().extra_fighters);
+        let read = |s: &str| serde_json::from_str::<Options>(s).unwrap_or_else(|e| panic!("{e}"));
+        assert!(read(r#"{"rounds": 3, "extra_fighters": false}"#).extra_fighters);
+        let off = Options { extra_fighters: false, ..Options::default() };
+        assert_eq!(read(&serde_json::to_string(&off).unwrap_or_default()), off);
+    }
+
     #[test]
     fn extra_fighters_are_the_selects_second_page() {
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
@@ -6632,6 +6643,7 @@ mod tests {
         };
         let cell = |f: &Front| if let Screen::Select { sides, .. } = &f.screen { sides[0].cell } else { usize::MAX };
         // (off: right of the last column wraps on its page; on: the extras' page, its empty cells passed over)
+        f.progress.options.extra_fighters = false;
         f.select(Mode::Vs, [11, 10]);
         (0..40).for_each(|_| f.step([Pad::default(); 2], false));
         press(&mut f, right);
@@ -6660,6 +6672,7 @@ mod tests {
         f.extras = (0..3).map(|i| ExtraFighter { record: 573 + i, name: String::new(), face: String::new(), portrait: String::new() }).collect();
         let extra = |r: usize| r >= EXTRA_ROSTER;
         // (off: the cast only, in every ladder)
+        f.progress.options.extra_fighters = false;
         let l = f.new_ladder(Mode::Arcade, 0);
         assert!(!l.fights.iter().any(|x| extra(x.0)));
         f.progress.options.extra_fighters = true;

@@ -1548,7 +1548,7 @@ impl T4Fight {
         match self.phase {
             Phase::Intro(j, _) => j == k,
             Phase::Won(w) if self.show_loser => w != k,
-            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win && !self.drawn() => w == k || self.fight.p[w].crossover_paired(self.list(w)),
+            Phase::Result(Some(w), 1..) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win && !self.drawn() => w == k || self.fight.p[w].crossover_paired(self.list(w)),
             _ => true,
         }
     }
@@ -1561,7 +1561,7 @@ impl T4Fight {
     /// The frames of the motion side `k` plays.
     fn motion_frames(&self, k: usize) -> u32 {
         if let Some(x) = &self.extra[k] {
-            return x.busy.max(150);
+            return (x.busy + 1).max(150);
         }
         self.lists[k].motions.get(&self.lists[k].motion_of(self.fight.p[k].mv)).map_or(u32::MAX, |m| m.frames)
     }
@@ -2061,13 +2061,13 @@ impl T4Fight {
         let dist = place.distance(at);
         let aim = at - Vec3::Y * 0.009 * r;
         let eye = place + Vec3::Y * 1.2 * r;
-        if let Some((mut e, t, fov)) = self.shot_view().filter(|_| !self.show_loser && matches!(self.phase, Phase::Intro(..) | Phase::Result(Some(_), _) | Phase::Won(_))) {
+        if let Some((mut e, t, fov)) = self.shot_view().filter(|_| !self.show_loser && matches!(self.phase, Phase::Intro(..) | Phase::Result(Some(_), 1..) | Phase::Won(_))) {
             e.y = e.y.max(self.camera_floor(e) + 0.2);
             return (e, t, Some(fov));
         }
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
         // (the result camera over the fight's by its share, 0x2191C8 -> 0x21E320: the eye put at the eased distance)
-        if let Some((p, a, share)) = self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Start(_) | Phase::Result(..) | Phase::Won(_))).map(|c| c.view()) {
+        if let Some((p, a, share)) = self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Start(_) | Phase::Result(_, 1..) | Phase::Won(_))).map(|c| c.view()) {
             let up = |v: [f32; 3]| Vec3::from(v) / tekken::UNITS + Vec3::Y * ground;
             let (p, a) = (up(p), up(a));
             let (e, t) = (eye.lerp(p, share), aim.lerp(a, share));
@@ -2075,9 +2075,12 @@ impl T4Fight {
             return (t + (e - t).normalize_or_zero() * d, t, None);
         }
         match self.phase {
+            // (the result's fighters and camera are set on its next step: till then the picture before it, the replay's last
+            // or, after a time up, the fight's)
+            Phase::Result(_, 0) if self.clock > 0 => self.replay_view(ground),
             // (a round's result looks at the loser getting up from behind it, the winner beyond: PCSX2 ref_vs 4:47)
-            Phase::Result(Some(k), _) if self.wins[k] < self.rounds_to_win => with(self.behind(1 - k)),
-            Phase::Intro(k, n) | Phase::Result(Some(k), n) => with(self.front(k, n)),
+            Phase::Result(Some(k), 1..) if self.wins[k] < self.rounds_to_win => with(self.behind(1 - k)),
+            Phase::Intro(k, n) | Phase::Result(Some(k), n @ 1..) => with(self.front(k, n)),
             Phase::Won(k) if self.show_loser => with(self.front(1 - k, 255)),
             Phase::Won(k) => with(self.front(k, 255)),
             // (the replay's own camera, its field of view 37 degrees across the 4:3 picture to the fight's 50)
@@ -3335,10 +3338,13 @@ mod tests {
             while !matches!(f.phase, Phase::Replay(..) | Phase::Result(..)) {
                 f.step([pad; 2]);
             }
-            if matches!(f.phase, Phase::Replay(..)) {
-                f.step([Pad { start: true, ..pad }, pad]);
-            }
+            assert!(matches!(f.phase, Phase::Replay(..)), "{:?}", f.phase);
+            let replay = f.camera();
+            f.step([Pad { start: true, ..pad }, pad]);
             assert!(matches!(f.phase, Phase::Result(_, 0)), "{:?}", f.phase);
+            // (its fighters still lie where the replay left them: so does its camera)
+            assert!([0, 1].iter().all(|&k| f.visible(k)));
+            assert!(f.camera().0.distance(replay.0) < 0.2 && f.camera().1.distance(replay.1) < 0.2, "{:?} after {replay:?}", f.camera());
             f.step([pad; 2]);
             let of = |v: &Value| v.as_array().unwrap().iter().map(|o| o["chain"][0]["move"].as_u64().unwrap() as u32).collect::<Vec<_>>();
             let draw = health == [0, 0];
