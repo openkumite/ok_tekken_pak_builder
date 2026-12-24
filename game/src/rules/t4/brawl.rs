@@ -392,30 +392,36 @@ impl T4Fight {
         Some((b.members(w).find(|&a| b.melee.standing(a))?, n))
     }
 
-    /// TAG BRAWL's fighters the arena's people nearer than are hidden ([`crate::rules::people_cut`]), their places on the
-    /// floor (m): the living, or the winner its result's camera stands before (the main fight's two alone left people
-    /// between the eye and the others, the eye among the crowd); none standing, the main fight's.
-    pub fn brawl_grounds(&self) -> Option<Vec<Vec3>> {
-        let b = self.brawl.as_ref()?;
-        let ground = |a: usize| {
+    /// The fighters the arena keeps clear of the eye, their hips and their places on the floor (m): its railings and
+    /// walls fade before them and its people nearer than they are hidden ([`crate::rules::people_cut`]). Of TAG BRAWL's
+    /// four the living, or the winner its result's camera stands before; none standing, the main fight's.
+    pub fn watched(&self) -> Vec<(Vec3, Vec3)> {
+        let of = |f: &Self| {
+            let (h, g) = (f.hips(), f.grounds());
+            [(h[0], g[0]), (h[1], g[1])]
+        };
+        let main = of(self);
+        let Some(b) = self.brawl.as_ref() else { return main.to_vec() };
+        let mates = of(&b.mates);
+        let place = |a: usize| {
             let (h, k) = half(a);
-            if h == 0 {
-                self.grounds()[k]
-            } else {
-                b.mates.grounds()[k]
-            }
+            [main, mates][h][k]
         };
         if let Phase::Intro(k, _) = self.phase {
-            return Some(vec![ground(2 * k + usize::from(b.intro_mates))]);
+            return vec![place(2 * k + usize::from(b.intro_mates))];
         }
         if let (Phase::Replay(..), Some(pair)) = (self.phase, b.finisher) {
-            return Some(pair.map(ground).to_vec());
+            return pair.map(place).to_vec();
         }
-        Some(match self.brawl_winner(b) {
-            Some((a, _)) => vec![ground(a)],
-            None => (0..b.melee.actors.len()).filter(|&a| b.melee.standing(a)).map(ground).collect(),
-        })
-        .filter(|g| !g.is_empty())
+        let seen: Vec<_> = match self.brawl_winner(b) {
+            Some((a, _)) => vec![place(a)],
+            None => (0..b.melee.actors.len()).filter(|&a| b.melee.standing(a)).map(place).collect(),
+        };
+        if seen.is_empty() {
+            main.to_vec()
+        } else {
+            seen
+        }
     }
 
     /// The fights' bodies to draw (the first members', then the mates'): body `m`'s fight and side.
@@ -1127,7 +1133,7 @@ mod tests {
                 break;
             }
             let visible: Vec<_> = (0..4).filter(|&i| f.body(i).is_some_and(|(pair, k)| pair.visible(k))).collect();
-            assert_eq!(visible.len(), 1);
+            assert_eq!((visible.len(), f.watched().len()), (1, 1));
             seen[visible[0]] = true;
             let (e, t, _) = f.camera();
             assert!(e.is_finite() && t.is_finite() && e.distance(t) > 0.1);
@@ -1144,7 +1150,7 @@ mod tests {
             }
             f.step_brawl([Pad::default(); 4]);
         }
-        assert_eq!(f.phase, Phase::Fight);
+        assert_eq!((f.phase, f.watched().len()), (Phase::Fight, 4), "the arena keeps clear of all four");
         // A finisher by slot 4 against slot 1 crosses render groups. Test both
         // a complete playback and a synchronized skip from the fourth pad.
         let b = f.brawl.as_mut().unwrap();
@@ -1158,7 +1164,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(f.phase, Phase::Replay(Some(3), 0));
+        assert_eq!((f.phase, f.watched().len()), (Phase::Replay(Some(3), 0), 2));
         let mut short = f.clone();
         short.step_brawl(skip);
         assert_eq!(short.phase, Phase::Result(Some(3), 0));

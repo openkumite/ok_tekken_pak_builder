@@ -8448,7 +8448,7 @@ impl App {
                 stage_view(&mut cam, scene, run.fight.hips(), false);
                 // ... nor of its people stand before the fighters (its eye may stand among the crowd)
                 let forward = (cam.target - cam.eye).normalize_or_zero();
-                people_cut = Some((cam.eye, forward, tekken::people_cut(cam.eye, forward, run.fight.grounds())));
+                people_cut = Some((cam.eye, forward, tekken::people_cut(cam.eye, forward, run.fight.watched().into_iter().map(|(_, ground)| ground))));
                 // (the arena's fighter light: the ambient and three lights per vertex, VU1)
                 scene_lighting(&mut cam, scene);
                 // (FREESTYLE's HIT ANALYSIS, 0x1AE7AC: the fighters dark blue, one that no command can move now white)
@@ -8677,6 +8677,7 @@ impl App {
                 (Some(f), _) => (0..2).map(|i| f.bout.game.display.map_or(f.bout.game.fight.fighters[i].root(), |d| d[i].root) / tekken::UNITS + glam::Vec3::Y - s.arena).collect(),
                 // (TEKKEN FORCE: 0x2C75D0 (0x180794) takes each record whose bit 0x40 << k of gp-0x5190 is set, in Force
                 // both, the boss's record too while it is not drawn: stage 4's paper doors fade by it, PCSX2 t4force3 #11)
+                (None, Some(run)) if run.fight.brawl.is_some() => run.fight.watched().into_iter().map(|(hips, _)| hips - s.arena).collect(),
                 (None, Some(run)) => (run.fight.hips().into_iter().enumerate()).filter(|&(k, _)| run.fight.visible(k) || run.fight.force.is_some()).map(|(_, p)| p - s.arena).collect(),
                 _ => vec![],
             };
