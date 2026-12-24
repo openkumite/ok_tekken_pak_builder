@@ -379,6 +379,7 @@ struct T4Run {
     /// PRACTICE's own HUD layout (its DAMAGE line) and its COMMAND CAPTURE.
     practice_hud: Option<t4front::PracticeHud>,
     capture: tekken::t4::capture::Capture,
+    defence: tekken::t4::defence::Defence,
     /// HIT ANALYSIS lights the fighters now.
     analysed: bool,
     /// TAG BRAWL's setup (OpenKumite's own mode, [`crate::rules::t4::brawl`]): its setup screen again after the match;
@@ -3346,12 +3347,18 @@ impl App {
                         let moves = self.roster.ttt.as_ref().map(|d| d.commands(body)).unwrap_or_default();
                         (moves.into_iter().map(|(name, text)| (name, ttt_command(&text))).collect(), None)
                     } else {
-                        (t4_command_rows(&r.fight.lists[0]), r.fight.lists[0].roster)
+                        (t4_command_rows(&r.fight.lists[0], practice, false).0, r.fight.lists[0].roster)
                     }
                 });
                 self.open_t4_pause(rows, roster, mode, cpu[1]);
+                if let (Some(run), Some(p)) = (self.t4.as_ref(), self.t4front.as_mut().and_then(|f| f.pause.as_mut()).filter(|_| practice)) {
+                    let l = &run.fight.lists[1];
+                    let (rows, ids) = t4_command_rows(l, true, true);
+                    p.dummy = (rows, l.roster, ids);
+                }
                 if let Some(run) = self.t4.as_mut() {
                     run.capture.stop();
+                    run.defence.stop();
                     (run.start_held, run.frame) = (true, run.frame + 1);
                 }
                 return;
@@ -3369,7 +3376,16 @@ impl App {
             if let Some(run) = self.t4.as_mut() {
                 run.start_held = start;
                 let level = self.t4front.as_ref().map(|f| f.cpu_level(mode)).or(self.t4_cpu).unwrap_or(tekken_sim::t4::cpu::Level { mode: 2, difficulty: 1, stage: 0 });
-                run.fight.set_cpu(cpu, level);
+                // (PRACTICE's mode: 1 VS CPU TRAINING, 2 DEFENSIVE TRAINING)
+                let training = self.t4front.as_ref().filter(|_| practice && run.practice_hud.is_some()).map(|f| &f.training);
+                let sub = training.map_or(0, |t| t.mode);
+                match training.filter(|t| t.mode == 1) {
+                    Some(t) => run.fight.set_cpu([false, true], t.cpu()),
+                    None => run.fight.set_cpu(cpu, level),
+                }
+                if practice {
+                    run.fight.fight.dummy = sub != 1;
+                }
                 let p2 = sp2.unwrap_or_else(|| {
                     if practice {
                         // the TRAINING DUMMY setting (0x2AFF48 -> table 0x30AED0): STAND GUARD and GUARD ALL (0x19EBC4,
@@ -3380,10 +3396,18 @@ impl App {
                         let back = Pad { left: run.fight.on_left(1), right: !run.fight.on_left(1), ..Pad::default() };
                         let level = run.fight.level(0);
                         let setting = self.t4front.as_ref().map_or(self.t4_dummy, |f| f.practice[0]);
+                        let setting = if sub == 0 { setting } else { 0 };
                         // (0x1AC5B8: settings 5 and 10 give the dummy +0x1A1, its stance guarding from its next switch on)
                         run.fight.fight.p[1].auto_guard = matches!(setting, 5 | 10);
                         run.fight.fight.dummy_does = setting as u8;
                         match setting {
+                            _ if sub == 2 => {
+                                let list = run.fight.lists[1].clone();
+                                let picked: Vec<_> = training.iter().flat_map(|t| &t.picked).filter_map(|&k| list.rows.get(k)).collect();
+                                let interval = training.map_or(1, |t| t.interval);
+                                let seen = run.fight.defence_seen();
+                                run.defence.step(held_select, &picked, interval, seen, &mut run.fight.fight.rand)
+                            }
                             1 | 4 if level & 0x10 != 0 => back,
                             4 if level & 8 != 0 => Pad { down: true, ..back },
                             3 => Pad { down: true, ..back },
@@ -3402,8 +3426,8 @@ impl App {
                 }
                 // (FREESTYLE's COUNTER ATTACK and COMMAND CAPTURE: SELECT with the player's pad)
                 let set = self.t4front.as_ref().map_or([0; 5], |f| f.practice);
-                run.fight.counter_attack = set[1] == 1;
-                let (p1, beep) = if set[2] == 1 && run.practice_hud.is_some() { run.capture.step(p1, held_select) } else { (p1, false) };
+                run.fight.counter_attack = set[1] == 1 && sub != 1;
+                let (p1, beep) = if set[2] == 1 && sub == 0 && run.practice_hud.is_some() { run.capture.step(p1, held_select) } else { (p1, false) };
                 run.fight.step([p1, p2]);
                 if beep {
                     run.fight.se_id(0xA9);
@@ -5678,6 +5702,9 @@ impl App {
             let e = &fight.effects;
             let effects = [atlas(e.data.as_ref().map(|d| &d.picture)), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
             let practice_hud = (fight.practice && fight.drill.is_none()).then(|| t4front::PracticeHud::load(&self.assets.root));
+            if let Some(f) = self.t4front.as_mut() {
+                f.training.begin();
+            }
             self.t4 = Some(T4Run {
                 fight: fight.into(),
                 models,
@@ -5692,6 +5719,7 @@ impl App {
                 effects,
                 practice_hud,
                 capture: Default::default(),
+                defence: Default::default(),
                 analysed: false,
                 names,
                 brawl: None,
@@ -5870,7 +5898,7 @@ impl App {
             playing && seats[..players].iter().any(|&i| pads[i].start && !r.force_start[i])
         });
         if pressed && self.t4front.is_some() {
-            let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| (t4_command_rows(&r.fight.lists[0]), r.fight.lists[0].roster));
+            let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| (t4_command_rows(&r.fight.lists[0], false, false).0, r.fight.lists[0].roster));
             self.open_t4_pause(rows, roster, t4front::Mode::Force, true);
             if let Some(run) = self.t4.as_mut() {
                 run.force_start = pads.map(|p| p.start);
@@ -6012,7 +6040,7 @@ impl App {
             // (the COMMAND LIST: 1P's fighter's, else the first slot's)
             let a = setup.slots.iter().position(|s| s.player == Some(0)).unwrap_or(0);
             let list = run.fight.brawl.as_ref().map(|b| if a.is_multiple_of(2) { &run.fight.lists[a / 2] } else { &b.mates.lists[a / 2] });
-            let (rows, roster) = list.map_or((Vec::new(), None), |l| (t4_command_rows(l), l.roster));
+            let (rows, roster) = list.map_or((Vec::new(), None), |l| (t4_command_rows(l, false, false).0, l.roster));
             self.open_t4_pause(rows, roster, t4front::Mode::Vs, false);
             return;
         }
@@ -8716,7 +8744,9 @@ impl App {
                         &f.banners,
                         r.practice_hud.as_ref().map(|p| {
                             let set = self.t4front.as_ref().map_or([0, 0, 0, 1, 0], |f| f.practice);
-                            (p, f, set, (set[2] == 1).then_some(&r.capture), r.frame)
+                            let sub = self.t4front.as_ref().map_or(0, |f| f.training.mode);
+                            let defence = self.t4front.as_ref().filter(|_| sub == 2 && !paused).map(|f| (f.pick_moves().map(str::to_string), r.defence.running));
+                            (p, f, set, (set[2] == 1 && sub == 0).then_some(&r.capture), defence, r.frame)
                         }),
                     ))
                 });
@@ -8833,7 +8863,7 @@ impl App {
                                 None if numbers => {}
                                 None => hud::t4(&painter, &hud_v, art, t4_root, doc, *plates, h),
                             }
-                            if let Some((p, f, set, capture, frame)) = practice {
+                            if let Some((p, f, set, capture, defence, frame)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
                                 if set[3] > 0 {
                                     p.marks(&painter, &v, art, t4_root, &f.marks, project);
@@ -8847,6 +8877,9 @@ impl App {
                                 }
                                 if let Some(c) = capture {
                                     p.capture(&painter, &v, art, t4_root, c, *frame);
+                                }
+                                if let Some((text, running)) = defence {
+                                    p.defence(&painter, &v, art, t4_root, text.as_deref(), *running);
                                 }
                             }
                         }
@@ -10036,10 +10069,22 @@ fn parse_keys(s: &str) -> Result<Vec<(u64, usize, Option<Key>)>> {
     Ok(out)
 }
 
-/// Tekken 4's pause's COMMAND LIST rows of `l` (name, command): not the dummy's (type 10) nor the sample combos (8):
-/// PCSX2, Kazuya's 065; the commands as pictures where the pack has them.
-fn t4_command_rows(l: &tekken_sim::t4::MoveList) -> Vec<(String, String)> {
-    l.rows.iter().filter(|w| w.name != "Dummy" && !matches!(w.kind, 8 | 10)).map(|w| (w.name.clone(), if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() })).collect()
+/// Fighter `l`'s COMMAND LIST (0x1AB160): each row's name and command as drawn, and its number in the move list. Kinds 3,
+/// 4 and 7 are never listed, Violet's under Lee's names and his own by whom he plays as, the sample combos in PRACTICE;
+/// `defence`: only what DEFENSIVE TRAINING can play. Combot has none of its own.
+fn t4_command_rows(l: &tekken_sim::t4::MoveList, practice: bool, defence: bool) -> (Vec<(String, String)>, Vec<usize>) {
+    const COMBOT: [usize; 2] = [15, 16];
+    let combot = l.roster.is_some_and(|r| COMBOT.contains(&r));
+    let lee = l.roster == Some(t4front::LEE);
+    let listed = |w: &tekken_sim::t4::Row| match w.kind {
+        0 | 5 | 6 => true,
+        1 => lee || combot,
+        2 => !lee && !combot,
+        8 => practice,
+        _ => false,
+    };
+    let rows = l.rows.iter().enumerate().filter(|(_, w)| w.name != "Dummy" && listed(w) && if defence { w.pick() != 0 } else { !combot });
+    rows.map(|(k, w)| ((w.name.clone(), if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() }), k)).unzip()
 }
 
 /// A Tekken Tag Tournament command list text (0x3DFA00's codes) in Tekken 4's (0xF0 xx icons): its arrows 0xDC-0xEB
@@ -10551,6 +10596,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// The COMMAND LIST's rows (0x1AB160): PCSX2 counts 065 for Kazuya in PRACTICE, his three recordings with them; Combot
+    /// has none but in DEFENSIVE TRAINING.
+    #[test]
+    fn t4_command_lists_leave_out_the_hidden_rows() {
+        let Some(root) = std::env::var_os("OK_T4_PACK") else { return };
+        let list = |n: usize| tekken_sim::t4::MoveList::load(&std::path::PathBuf::from(&root).join(format!("assets/t4/fighters/{n:02}.json"))).unwrap();
+        let kazuya = list(14);
+        assert_eq!([(true, false), (false, false), (true, true)].map(|(p, d)| t4_command_rows(&kazuya, p, d).0.len()), [62, 57, 53]);
+        let mut violet = list(15);
+        let first = |l: &tekken_sim::t4::MoveList| t4_command_rows(l, false, false).0.iter().filter(|r| r.0.starts_with("Lee ")).count();
+        assert_eq!(first(&violet), 0);
+        violet.roster = Some(t4front::LEE);
+        assert!(first(&violet) > 3);
+        let combot = list(18);
+        assert_eq!(t4_command_rows(&combot, true, false).1.len(), 0);
+        assert!(!t4_command_rows(&combot, true, true).1.is_empty());
+    }
 
     /// Force's bosses over a run, for every character and 1, 2 and 4 players: Tekken 3 alone has the PS1's table's
     /// (0x800B685C), else no boss of an earlier stage comes again and none twice in a stage, in co-op none a player's own;

@@ -207,6 +207,30 @@ pub struct Row {
     pub icons: String,
     #[serde(default, rename = "type")]
     pub kind: u16,
+    /// How DEFENSIVE TRAINING plays it (+0x34: 0 never) and its demonstrations' records, each one's frames of `demo` last;
+    /// none in an older pack.
+    #[serde(default)]
+    pub pick: u16,
+    #[serde(default)]
+    pub plays: Vec<[u16; 8]>,
+}
+
+impl Row {
+    /// +0x34; an older pack's moves all once.
+    pub fn pick(&self) -> u16 {
+        if self.plays.is_empty() {
+            u16::from(self.kind < 3 && !self.demo.is_empty())
+        } else {
+            self.pick
+        }
+    }
+
+    /// The pad of its demonstration `k`.
+    pub fn play(&self, k: usize) -> &[u16] {
+        let Some(p) = self.plays.get(k) else { return &self.demo };
+        let at = self.plays[..k].iter().map(|p| usize::from(p[7])).sum::<usize>();
+        self.demo.get(at..at + usize::from(p[7])).unwrap_or(&[])
+    }
 }
 
 /// A fighter's move list (the pack's `t4/fighters/NN.json`).
@@ -708,7 +732,7 @@ pub struct Fighter {
     /// The variables +0x2D6, +0x2D8, +0x2DA, +0x2DC, +0x2DE, +0x16A, +0x2E0 the effects set.
     var: [u16; 7],
     /// My attack hit this frame (+0x258), and whom this move already hit (+0x104: three kept, 0x1A4E08 / 0x1A4E50).
-    hit: bool,
+    pub hit: bool,
     /// +0x2AC. A damaging contact suppresses further contacts until
     /// the next move switch or four updates, whichever comes first.
     pub hit_lock: u8,
@@ -1212,6 +1236,21 @@ fn in_quad(q: &[[f32; 3]; 4], n: [f32; 3], p: [f32; 3]) -> bool {
 pub const HEALTH: i32 = 165;
 
 impl Fighter {
+    /// I am down (+0xC8 & 4).
+    pub fn is_down(&self) -> bool {
+        self.state() & 4 != 0
+    }
+
+    /// The opponent is in front of me (+0x82 < 0x2AAA).
+    pub fn faces(&self) -> bool {
+        self.off.unsigned_abs() < 0x2AAA
+    }
+
+    /// My move was entered by its own end's destination (+0x15C = its +0x10).
+    pub fn returned(&self, l: &MoveList) -> bool {
+        self.came == l.word(self.mv, 4).unwrap_or(0) & 0xFFFF
+    }
+
     /// Sweep a guest throw's two roots through the arena together. The
     /// same translation must be used for the captured pose and the release.
     pub fn pair_correction(&self, before: [[f32; 3]; 2], after: [[f32; 3]; 2]) -> [f32; 2] {
