@@ -317,9 +317,7 @@ impl Melee {
             f.input_phase = if self.cpu_control { 2 } else { 0 };
         }
         let struck: Vec<(usize, usize)> = self.hits.iter().map(|h| (h.0, h.1)).collect();
-        self.links.retain(|&(a, b)| {
-            [a, b].iter().any(|&k| self.actors[k].pair != 0 || self.actors[k].thrown) || [a, b].iter().all(|&k| self.guest.get(k).is_some_and(Option::is_some))
-        });
+        self.links.retain(|&(a, b)| [a, b].iter().any(|&k| self.actors[k].pair != 0 || self.actors[k].thrown) || [a, b].iter().all(|&k| self.guest.get(k).is_some_and(Option::is_some)));
         self.retarget(&struck);
         for (i, own) in own.iter().enumerate().take(n) {
             let Some(view) = self.guest.get(i).cloned().flatten() else { continue };
