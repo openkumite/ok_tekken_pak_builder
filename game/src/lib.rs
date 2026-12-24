@@ -5801,7 +5801,9 @@ impl App {
                 a.music(self.t4front.as_ref().and_then(|f| f.song("force_boss")).as_ref());
             }
         }
-        if run.won > 120 {
+        // (the clear's tally 2 s on, CONTINUE? 3 s [V PCSX2 ko.py, lose3.py: frames 118 and 181])
+        let cleared = run.fight.force.as_ref().is_some_and(|f| f.over == Some(true));
+        if run.won > if cleared { 120 } else { 180 } {
             run.fight.show_loser = true;
             let Some(f) = run.fight.force.as_ref() else { return };
             let health = f.players.iter().map(|&a| f.melee.actors[a].health).max().unwrap_or(0);
@@ -5812,6 +5814,9 @@ impl App {
                         front.force_cast(f.boss_by.clone(), f.cast.clone());
                     }
                     front.force_over(over.0, over.1, over.2);
+                    if !cleared {
+                        run.fight.force_beaten();
+                    }
                     // (CONTINUE?'s song)
                     if let (Some(a), true) = (self.audio.as_mut(), front.music_changed()) {
                         a.music(front.music.as_ref());
@@ -8124,7 +8129,7 @@ impl App {
                     // its head (0x2618C0: a soldier's pose pool bone 2, ours' game bone 4 at the same place; the boss's bone 4,
                     // 0x261978) (200 mm left with 1P on the right), 100 mm up and 300 mm nearer the eye, 16 px over it)
                     // shortcut: unfaded by its distance (0x261458)
-                    s.force_name = run.fight.force.as_deref().filter(|f| f.hold == 0).and_then(|f| {
+                    s.force_name = run.fight.force.as_deref().filter(|f| f.hold == 0 && !f.beaten).and_then(|f| {
                         let t = f.hud_target()?;
                         let front = self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front))?;
                         let foe = f.melee.actors.get(t).filter(|a| a.health > 0)?;
