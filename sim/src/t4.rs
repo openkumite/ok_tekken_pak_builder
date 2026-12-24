@@ -5737,7 +5737,7 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     // a shortcut my list's, else the hitter's) has +0x28 & 0x800, or does not end in 0x8001 / 0x8002 and has +4 & 4 or a
     // +0x1D) [V PCSX2 r3_mash 198 / 304]
     let ko = |r: u32| {
-        let (rl, m) = if r & 0x8000 != 0 { (lo, lo.dest(r)) } else { (ls, r) };
+        let (rl, m) = if r & 0x8000 != 0 { resolve(lo, lo.dest(r)) } else { (ls, r) };
         let w = |k: usize| rl.word(m, k).unwrap_or(0);
         w(10) & 0x800 == 0 && (matches!(w(4) & 0xFFFF, 0x8001 | 0x8002) || w(1) & 4 == 0 && w(7) >> 8 & 0xFF == 0)
     };
