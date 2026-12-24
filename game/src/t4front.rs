@@ -136,13 +136,13 @@ fn at(v: &art::Screen, x: f32, y: f32) -> Pos2 {
     v.pos(x * art::SCREEN_W / 640.0, y * art::SCREEN_H / 448.0)
 }
 
-/// Text `msg` in the help font `f` (front.json's `font`: font 6, 0x234CA8 / 0x2350E0's pen, colour 7, 20-pixel lines)
+/// Text `msg` in the help font `f` (front.json's `font`: font 6, 0x234CA8 / 0x2350E0's pen, 20-pixel lines) in its `colour`
 /// from the pen (x0, y0) at `alpha`; `icon` draws an icon 0xF0 xx at the pen and gives its advance.
 #[allow(clippy::too_many_arguments)]
-fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f: &Value, msg: &str, (x0, y0): (f32, f32), alpha: f32, mut icon: impl FnMut(u32, f32, f32) -> f32) {
+fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f: &Value, msg: &str, (x0, y0): (f32, f32), alpha: f32, colour: usize, mut icon: impl FnMut(u32, f32, f32) -> f32) {
     let Some(image) = f["image"].as_str() else { return };
     let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
-    let col = f["colours"][7].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
+    let col = f["colours"][colour].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
     let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
     let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
     let mut y = y0;
@@ -499,7 +499,7 @@ impl PracticeHud {
         for &(n, name) in said {
             let y = (328 - (120 - n as i32) / 2) as f32;
             let alpha = ((n as i32 - 1) * 254 / 120).min(127) as f32 / 128.0;
-            font_text(painter, v, art, &self.2, &self.1, name, (50.0, y), alpha, |_, _, _| 0.0);
+            font_text(painter, v, art, &self.2, &self.1, name, (50.0, y), alpha, 7, |_, _, _| 0.0);
         }
     }
 
@@ -551,6 +551,19 @@ impl PracticeHud {
             Tape::Playing | Tape::Still if lit => at(230, 220),
             _ => {}
         }
+    }
+
+    /// DEFENSIVE TRAINING's line (0x24E548): with nothing picked where to pick, else SELECT and START, or STOP while it runs
+    /// (0x24E5A0: on COMMAND CAPTURE's first line).
+    pub fn defence(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, text: Option<&str>, running: bool) {
+        let l = &self.0;
+        if let Some(text) = text {
+            return font_text(painter, v, art, &self.2, &self.1, text, (36.0, 361.0), 1.0, 7, |_, _, _| 0.0);
+        }
+        [221, 223].into_iter().for_each(|id| sprite(painter, v, art, root, l, id, Look::default()));
+        let word = if running { 310 } else { 230 };
+        let ([x, y], [px, py]) = (centre(l, word), centre(l, 220));
+        sprite(painter, v, art, root, l, word, Look { dx: px - x, dy: py - y, ..Look::default() });
     }
 
     /// DAMAGE (node 140, its brackets 141), the damage's digits (160-162, units first) and the percent's (150-152), each
@@ -1964,6 +1977,8 @@ const CHANGED: [f32; 4] = [0.78, 0.78, 0.0, 0.4];
 /// Panda, Heihachi and Lee, Combot (roster bits).
 const REWARDS: [u32; 9] = [1 << 6, 1 << 21, 1 << 17, 1 << 14, 1 << 2, 1 << 7, 1 << 10 | 1 << 11, 1 << 5 | 1 << 13, 1 << 15 | 1 << 16];
 /// Each roster index's character block (the slot table PAL 0x30F080: word 0, slot / 4).
+/// Violet as Lee Chaolan.
+pub const LEE: usize = 13;
 const BLOCK: [u32; 24] = [16, 17, 12, 8, 6, 13, 9, 10, 14, 3, 11, 11, 1, 15, 2, 18, 18, 5, 0, 7, 4, 15, 8, 7];
 
 impl Progress {
@@ -2189,6 +2204,7 @@ pub struct Front {
     /// The fight pause's row, kept for its next opening (0x35A7A0+0x38; RETURN TO MODE SELECT's goes back to the first).
     pause_at: usize,
     pub practice: [usize; 5],
+    pub training: Training,
     /// THEATER's command list under way (0x210000: a page set, a movie) and its cell to come back to.
     theater: Option<(usize, std::collections::VecDeque<Show>)>,
     /// TAG BRAWL's setup done (taken by the app), 3P's and 4P's pads (the app's, each step) and their last.
@@ -2216,14 +2232,16 @@ pub struct Pause {
     /// The COMMAND LIST's rows (name, command as drawn: 0xF0 xx its pictures) and P1's roster index (its face and name).
     rows: Vec<(String, String)>,
     roster: Option<usize>,
+    /// The dummy's rows DEFENCE can play, its roster index and each row's number in its move list.
+    pub dummy: (Vec<(String, String)>, Option<usize>, Vec<usize>),
     list: Option<usize>,
-    /// Its rows (FREESTYLE's [`ALL_ROWS`], else [`FIGHT_ROWS`], [`FORCE_PAUSE`] or [`TRAINING_ROWS`]).
+    /// Its rows (PRACTICE's [`ALL_ROWS`], [`CPU_ROWS`] and [`DEFENCE_ROWS`], else [`FIGHT_ROWS`], [`FORCE_PAUSE`] or [`TRAINING_ROWS`]).
     shown: &'static [usize],
     /// The mode, for its colours.
     mode: Mode,
     /// Frames of its intro gone ([`PAUSE_INTRO`]: over; again after a page).
     intro: u32,
-    /// RETURN TO MODE SELECT's question (Some(true): YES picked).
+    /// RETURN TO MODE SELECT's question, PRACTICE's CHARACTER SELECT's too (Some(true): YES picked).
     ask: Option<bool>,
     /// TEKKEN FORCE's HOW TO PLAY page open.
     how: bool,
@@ -2297,6 +2315,37 @@ fn setup_step(controls: &mut Controls, held: &[Vec<PadButton>; 2], setup: &mut [
     (exit, if exit { Some(8) } else { se })
 }
 
+/// PRACTICE's mode and its two other modes' settings (0x2AFC78).
+#[derive(Clone, Debug)]
+pub struct Training {
+    /// +0x280: 0 FREESTYLE, 1 VS CPU TRAINING, 2 DEFENSIVE TRAINING.
+    pub mode: usize,
+    /// CPU LEVEL (+0x2D8) and INTERVAL (+0x2C8).
+    pub level: usize,
+    pub interval: usize,
+    /// The rows of the dummy's move list DEFENCE plays (+0x328).
+    pub picked: Vec<usize>,
+}
+
+impl Default for Training {
+    fn default() -> Self {
+        Self { mode: 0, level: 1, interval: 1, picked: Vec::new() }
+    }
+}
+
+impl Training {
+    /// A fight of PRACTICE begins (0x1AC770): FREESTYLE, nothing picked; CPU LEVEL stays.
+    pub fn begin(&mut self) {
+        *self = Self { level: self.level, ..Self::default() };
+    }
+
+    /// VS CPU's CPU (0x1AC3E8): CPU LEVEL's difficulty and stage.
+    pub fn cpu(&self) -> tekken_sim::t4::cpu::Level {
+        let (difficulty, stage) = [(0, 3), (1, 2), (1, 5), (2, 5), (3, 7)][self.level.min(4)];
+        tekken_sim::t4::cpu::Level { mode: Mode::Practice.number(), difficulty, stage }
+    }
+}
+
 /// What the pause menu chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseAction {
@@ -2324,6 +2373,11 @@ const DIFFICULTY_PICS: [i32; 5] = [11, 10, 12, 13, 14];
 const PAUSE_INTRO: u32 = 17;
 /// RETURN TO MODE SELECT's square, YES / NO not picked.
 const GREY: [f32; 3] = [0.314; 3];
+/// PRACTICE's modes (+0x280) besides FREESTYLE: VS CPU TRAINING (0x2E1C18) and DEFENSIVE TRAINING (0x2E1C38), the other
+/// rows' places left empty; row 3 is CPU LEVEL and INTERVAL in them.
+const CPU_ROWS: [usize; 8] = [0, 1, 2, 3, 6, 7, 8, 9];
+const DEFENCE_ROWS: [usize; 9] = [0, 1, 2, 3, 4, 6, 7, 8, 9];
+const PRACTICE_ROWS: [&[usize]; 3] = [&ALL_ROWS, &CPU_ROWS, &DEFENCE_ROWS];
 const SETTING_ROWS: [usize; 5] = [3, 4, 5, 6, 7];
 const VALUES: [&[(i32, usize)]; 5] = [
     &[(18, 3), (20, 4), (21, 5), (22, 6), (23, 7), (24, 8), (25, 9), (26, 10), (27, 11), (28, 12), (29, 13)],
@@ -2332,10 +2386,18 @@ const VALUES: [&[(i32, usize)]; 5] = [
     &[(19, 16), (31, 17), (32, 18)],
     &[(19, 19), (30, 52)],
 ];
-/// The other rows' help lines: MODE SELECT, CANCEL, COMMAND LIST, CHARACTER SELECT, RETURN TO MODE SELECT.
-const ROW_HELP: [(usize, usize); 5] = [(0, 0), (1, 1), (2, 2), (8, 20), (9, 21)];
-/// The values' green (PCSX2, by eye) and the COMMAND LIST page's rows on it.
-const VALUE: [f32; 4] = [0.08, 0.75, 0.08, 0.5];
+/// CPU LEVEL's and INTERVAL's, as [`VALUES`]; the MEDIUM (1) and NORMAL (1) of each are green.
+const LEVELS: [(i32, usize); 5] = [(33, 25), (34, 26), (35, 27), (36, 28), (37, 29)];
+const INTERVALS: [(i32, usize); 3] = [(40, 39), (39, 40), (38, 41)];
+/// COUNTER ATTACK's, ATTACK DATA's and HIT ANALYSIS's help lines in VS CPU TRAINING and DEFENSIVE TRAINING (0x26F408, 0x26F53C).
+const MODE_HELP: [[&[usize]; 3]; 2] = [[&[], &[30, 31, 32], &[33, 53]], [&[42, 54], &[43, 44, 45], &[46, 55]]];
+/// The other rows' help lines in each mode: MODE SELECT, CANCEL, COMMAND LIST, CHARACTER SELECT, RETURN TO MODE SELECT.
+const ROW_HELP: [[usize; 5]; 3] = [[0, 1, 2, 20, 21], [22, 23, 24, 34, 35], [36, 37, 38, 34, 48]];
+/// CHARACTER SELECT's and RETURN's question: its help lines (NO first), its YES and NO nodes.
+const PRACTICE_ASK: [([usize; 2], [i32; 2]); 2] = [([58, 59], [526, 527]), ([60, 61], [528, 529])];
+/// The values' colours (0x26E550's): the first one of each setting green, the others orange.
+const VALUE: [f32; 4] = [0.0, 0.784, 0.0, 0.5];
+const ALTERED: [f32; 4] = [0.784, 0.251, 0.0, 0.8];
 const LIST_ROWS: usize = 4;
 
 /// Subtract picture `file` (a PNG) times `k` over `rect`, which egui's own blends cannot.
@@ -2449,6 +2511,7 @@ impl Front {
             pause: None,
             pause_at: 0,
             practice: [0, 0, 0, 1, 0],
+            training: Training::default(),
             theater: None,
             brawl: None,
             online: false,
@@ -3018,7 +3081,7 @@ impl Front {
     /// `end`: the name ends at `at` (0x261D40's mode 1: 1P on the right, its +0x19D set), else starts there.
     pub fn draw_force_name(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, name: &str, at: [f32; 2], end: bool) {
         let x = if end { at[0] - self.text_width(name) } else { at[0] };
-        font_text(painter, v, art, &self.a.root, &self.a.font, name, (x, at[1]), 1.0, |_, _, _| 0.0);
+        font_text(painter, v, art, &self.a.root, &self.a.font, name, (x, at[1]), 1.0, 7, |_, _, _| 0.0);
     }
 
     /// The short, uppercase boss label shown over the opponent in Force.
@@ -3056,7 +3119,7 @@ impl Front {
     /// COMMAND LIST (name, command) of the fighter `roster`.
     pub fn open_pause(&mut self, rows: Vec<(String, String)>, roster: Option<usize>, mode: Mode, cpu: bool) {
         let shown: &'static [usize] = match mode {
-            Mode::Practice => &ALL_ROWS,
+            Mode::Practice => PRACTICE_ROWS[self.training.mode],
             Mode::Force => &FORCE_PAUSE,
             Mode::Training | Mode::TimeAttack | Mode::Survival => &TRAINING_ROWS,
             _ if cpu => &FIGHT_ROWS,
@@ -3064,11 +3127,16 @@ impl Front {
         };
         // (0x1A9610: the row kept but for the last one; FREESTYLE's is MODE SELECT)
         let at = if mode == Mode::Practice || self.pause_at + 1 >= shown.len() { 0 } else { self.pause_at };
-        self.pause = Some(Pause { cursor: shown[at], frame: 0, rows, roster, list: None, shown, setup: None, mode, intro: 0, ask: None, how: false });
+        self.pause = Some(Pause { cursor: shown[at], frame: 0, rows, roster, dummy: Default::default(), list: None, shown, setup: None, mode, intro: 0, ask: None, how: false });
         // (the START that opened it is held)
         self.prev = [Pad { start: true, ..Pad::default() }; 2];
         self.sounds.clear();
         self.se(8);
+    }
+
+    /// DEFENSIVE TRAINING with nothing picked yet: where to pick (file 11's line 49).
+    pub fn pick_moves(&self) -> Option<&str> {
+        self.training.picked.is_empty().then(|| self.a.practice_messages.get(49).map_or("", String::as_str))
     }
 
     /// RETURN TO MODE SELECT from a pause (0x1DE220): the run given up.
@@ -3186,7 +3254,7 @@ impl Front {
     pub fn step_pause(&mut self, pads: [Pad; 2]) -> Option<PauseAction> {
         let prev = self.prev;
         let hit = |f: fn(&Pad) -> bool| f(&pads[0]) && !f(&prev[0]);
-        let (ok, back, start) = (hit(|p| p.buttons & 1 != 0), hit(|p| p.buttons & 4 != 0), hit(|p| p.start));
+        let (cross, start) = (hit(|p| p.buttons & 4 != 0), hit(|p| p.start));
         let (up, down, left, right) = (hit(|p| p.up), hit(|p| p.down), hit(|p| p.left), hit(|p| p.right));
         self.prev = pads;
         self.sounds.clear();
@@ -3197,6 +3265,8 @@ impl Front {
         if let Some(p) = self.pause.as_mut() {
             p.frame += 1;
             let ready = p.intro >= PAUSE_INTRO;
+            let practice = p.mode == Mode::Practice;
+            let defence = practice && self.training.mode == 2;
             if p.list.is_none() && p.setup.is_none() {
                 p.intro = (p.intro + 1).min(PAUSE_INTRO);
             }
@@ -3217,7 +3287,7 @@ impl Front {
                 match p.list.as_mut() {
                     // the COMMAND LIST page: up / down a row, left / right four, a button or START back to the menu
                     Some(top) => {
-                        let last = p.rows.len().saturating_sub(1);
+                        let last = if defence { p.dummy.0.len() } else { p.rows.len() }.saturating_sub(1);
                         // (left / right a page of four)
                         if up || down || left || right {
                             *top = if up {
@@ -3230,19 +3300,35 @@ impl Front {
                                 (*top + LIST_ROWS).min(last)
                             };
                             se = Some(11);
-                        } else if ok || back {
+                        } else if cross && defence {
+                            // (0x1AB7A0: the move picked, or no more)
+                            if let Some(&id) = p.dummy.2.get(*top).filter(|_| !pads[0].left && !pads[0].right) {
+                                let picked = &mut self.training.picked;
+                                se = Some(match picked.iter().position(|&i| i == id) {
+                                    Some(at) => {
+                                        picked.remove(at);
+                                        0xA8
+                                    }
+                                    None => {
+                                        picked.push(id);
+                                        0xA9
+                                    }
+                                });
+                            }
+                        } else if face {
                             (p.list, p.intro) = (None, 0);
                             se = Some(8);
                         }
                     }
                     None if !ready => {}
-                    None if p.shown != ALL_ROWS && (up || down) => {
+                    None if up || down => {
                         let (n, at) = (p.shown.len(), p.shown.iter().position(|&r| r == p.cursor).unwrap_or(0));
                         (p.cursor, p.frame, p.ask) = (p.shown[(at + if up { n - 1 } else { 1 }) % n], 0, None);
                         se = Some(11);
                     }
-                    None if p.shown != ALL_ROWS => match (p.cursor, p.ask) {
+                    None => match (p.cursor, p.ask) {
                         (_, Some(yes)) if left && !yes || right && yes => (p.ask, se) = (Some(left), Some(11)),
+                        (8, Some(true)) if face => (out, se) = (Some(PauseAction::CharacterSelect), Some(8)),
                         (_, Some(true)) if face => (out, se) = (Some(PauseAction::ModeSelect), Some(8)),
                         (_, Some(false)) if face => (p.ask, se) = (None, Some(11)),
                         // (0x1A9A40: the GAME DIFFICULTY itself, the CPU's at once)
@@ -3255,40 +3341,25 @@ impl Front {
                         (2, _) if face => (p.list, se) = (Some(0), Some(8)),
                         (12, _) if face => (p.how, p.intro, se) = (true, 0, Some(8)),
                         (10, _) if face => (p.setup, se) = (Some([(0, None); 2]), Some(8)),
-                        (9, None) if face => (p.ask, se) = (Some(false), Some(11)),
+                        (8 | 9, None) if face => (p.ask, se) = (Some(false), Some(11)),
+                        // (0x1BEA10)
+                        (0, _) if practice && (left || right) => {
+                            self.training.mode = (self.training.mode + if left { 2 } else { 1 }) % 3;
+                            (p.shown, se) = (PRACTICE_ROWS[self.training.mode], Some(11));
+                        }
+                        (row, _) if practice && (left || right) => {
+                            if let Some(k) = SETTING_ROWS.iter().position(|&r| r == row) {
+                                let (value, n) = match (k, self.training.mode) {
+                                    (0, 1) => (&mut self.training.level, LEVELS.len()),
+                                    (0, 2) => (&mut self.training.interval, INTERVALS.len()),
+                                    _ => (&mut self.practice[k], VALUES[k].len()),
+                                };
+                                *value = (*value + if left { n - 1 } else { 1 }) % n;
+                                se = Some(8);
+                            }
+                        }
                         _ => {}
                     },
-                    None => {
-                        if up || down {
-                            let (n, at) = (p.shown.len(), p.shown.iter().position(|&r| r == p.cursor).unwrap_or(0));
-                            p.cursor = p.shown[(at + if up { n - 1 } else { 1 }) % n];
-                            se = Some(11);
-                        } else if left || right {
-                            if let Some(k) = SETTING_ROWS.iter().position(|&r| r == p.cursor && p.shown.contains(&r)) {
-                                let n = VALUES[k].len();
-                                self.practice[k] = (self.practice[k] + if left { n - 1 } else { 1 }) % n;
-                                se = Some(11);
-                            }
-                        } else if back {
-                            out = Some(PauseAction::Resume);
-                        } else if ok {
-                            out = match p.cursor {
-                                1 => Some(PauseAction::Resume),
-                                2 => {
-                                    p.list = Some(0);
-                                    None
-                                }
-                                8 => Some(PauseAction::CharacterSelect),
-                                9 => Some(PauseAction::ModeSelect),
-                                10 => {
-                                    p.setup = Some([(0, None); 2]);
-                                    None
-                                }
-                                _ => None,
-                            };
-                            se = Some(10);
-                        }
-                    }
                 }
             }
         }
@@ -3297,7 +3368,7 @@ impl Front {
         }
         if out.is_some()
             && let Some(p) = self.pause.take()
-            && p.shown != ALL_ROWS
+            && p.mode != Mode::Practice
         {
             self.pause_at = p.shown.iter().position(|&r| r == p.cursor).unwrap_or(0);
         }
@@ -3322,20 +3393,28 @@ impl Front {
         if let Some(setup) = &p.setup {
             return self.draw_setup(painter, v, art, setup, p.frame, false);
         }
-        if p.shown != ALL_ROWS {
+        if p.mode != Mode::Practice {
             return self.draw_fight_pause(painter, v, art, p, grown);
         }
         let l = &a.freestyle;
         // (0x2700C8: the title in from x -204 and the help's box grown over 8 frames, a row a frame from the 6th, its line
         // from the bottom up, the rest at the end)
         let come = p.intro.min(8) as f32 / 8.0;
+        // (the other modes' titles and row 3's labels stand off the screen till they replace FREESTYLE's)
+        let mode = self.training.mode;
+        let put = |id: i32, place: i32, dx: f32, look: Look| {
+            let ([x, y], [px, py]) = (centre(l, id), centre(l, place));
+            s(l, id, Look { dx: px - x + dx, dy: py - y, ..look });
+        };
+        let label = |r: usize| if r == 3 { [203, 210, 211][mode] } else { 200 + r as i32 };
         let dx = (-204.0 - l.nodes.get(&5).map_or(0.0, |n| n.m[3][0])) * (1.0 - come);
-        s(l, 5, Look { dx, ..Look::default() });
+        put([5, 11, 12][mode], 5, dx, Look::default());
         s(l, 7, Look { sy: Some(come), ..Look::default() });
         if p.intro < PAUSE_INTRO {
-            for i in 0..PAUSE_ROWS.min(p.intro.saturating_sub(6) as usize) {
-                s(l, 109 - i as i32, Look::default());
-                s(l, 200 + i as i32, Look { color: Some(NORM), ..Look::default() });
+            for i in 0..p.shown.len().min(p.intro.saturating_sub(6) as usize) {
+                s(l, 100 + p.shown[p.shown.len() - 1 - i] as i32, Look::default());
+                let r = p.shown[i];
+                put(label(r), 200 + r as i32, 0.0, Look { color: Some(NORM), ..Look::default() });
             }
             return;
         }
@@ -3344,9 +3423,9 @@ impl Front {
         if let Some(hl) = l.nodes.get(&110) {
             s(l, 110, Look { dy: -(sep_y(p.cursor) + 3.0) + hl.m[3][1], alpha: Some(pulse), ..Look::default() });
         }
-        for (i, &r) in p.shown.iter().enumerate() {
-            s(l, 100 + i as i32, Look::default());
-            s(l, 200 + r as i32, Look { dy: sep_y(r) - sep_y(i), color: Some(if r == p.cursor { SEL } else { NORM }), ..Look::default() });
+        for &r in p.shown {
+            s(l, 100 + r as i32, Look::default());
+            put(label(r), 200 + r as i32, 0.0, Look { color: Some(if r == p.cursor { SEL } else { NORM }), ..Look::default() });
         }
         for (k, b) in [1, 2, 8, 9].iter().enumerate() {
             s(l, 400 + k as i32, Look { alpha: Some(if *b == p.cursor { 1.0 } else { 0.6 }), ..Look::default() });
@@ -3354,14 +3433,27 @@ impl Front {
         if let Some(arrow) = l.nodes.get(&300) {
             s(l, 300, Look { dy: -(sep_y(p.cursor) + 11.0) + arrow.m[3][1], ..Look::default() });
         }
-        for (k, &row) in SETTING_ROWS.iter().enumerate() {
-            let (pic, _) = VALUES[k][self.practice[k].min(VALUES[k].len() - 1)];
-            s(l, 500 + k as i32, Look { image: Some(pic), color: Some(if row == p.cursor { SEL } else { VALUE }), ..Look::default() });
+        let mut help = [0, 1, 2, 8, 9].iter().position(|&r| r == p.cursor).map_or(0, |k| ROW_HELP[mode][k]);
+        for (k, &row) in SETTING_ROWS.iter().enumerate().filter(|(_, r)| p.shown.contains(r)) {
+            let (values, value, first): (&[(i32, usize)], _, _) = match (k, mode) {
+                (0, 1) => (&LEVELS, self.training.level, 1),
+                (0, 2) => (&INTERVALS, self.training.interval, 1),
+                // (ATTACK DATA's is the health bars')
+                _ => (VALUES[k], self.practice[k], usize::from(k == 3)),
+            };
+            let value = value.min(values.len() - 1);
+            let (pic, line) = values[value];
+            s(l, 500 + k as i32, Look { image: Some(pic), color: Some(if value == first { VALUE } else { ALTERED }), ..Look::default() });
+            if row == p.cursor {
+                help = if mode > 0 && k > 0 { MODE_HELP[mode - 1][[0, 0, 0, 1, 2][k]].get(value).copied().unwrap_or(line) } else { line };
+            }
         }
-        let help = match SETTING_ROWS.iter().position(|&r| r == p.cursor) {
-            Some(k) => VALUES[k][self.practice[k].min(VALUES[k].len() - 1)].1,
-            None => ROW_HELP.iter().find(|h| h.0 == p.cursor).map_or(0, |h| h.1),
-        };
+        if let (Some(yes), Some((lines, nodes))) = (p.ask, p.cursor.checked_sub(8).and_then(|k| PRACTICE_ASK.get(k))) {
+            help = lines[usize::from(yes)];
+            for (id, on) in nodes.iter().zip([yes, !yes]) {
+                s(l, *id, Look { color: Some(if on { SEL } else { [0.5, 0.5, 0.5, 0.25] }), ..Look::default() });
+            }
+        }
         // (its box 24 lower than MODE SELECT's: PCSX2)
         self.text(painter, v, art, a.practice_messages.get(help).map_or("", String::as_str), 36.0, 361.0);
     }
@@ -3525,41 +3617,48 @@ impl Front {
         s(5, Look::default());
         // (the panel, red as P1's)
         rect(23.0, 77.0, 617.0, 391.0, Color32::from_rgba_unmultiplied(150, 30, 30, 110));
-        let n = p.rows.len();
+        let defence = p.mode == Mode::Practice && self.training.mode == 2;
+        let (rows, roster) = if defence { (&p.dummy.0, p.dummy.1) } else { (&p.rows, p.roster) };
+        let n = rows.len();
+        let picked = |k: usize| p.dummy.2.get(k).is_some_and(|id| self.training.picked.contains(id));
         let top = cursor.saturating_sub(2).min(n.saturating_sub(LIST_ROWS));
-        for (k, (name, cmd)) in p.rows.iter().enumerate().skip(top).take(LIST_ROWS) {
+        for (k, (name, cmd)) in rows.iter().enumerate().skip(top).take(LIST_ROWS) {
             let y = 80.0 + 78.0 * (k - top) as f32;
             if k == cursor {
                 rect(23.0, y - 3.0, 617.0, y + 75.0, Color32::from_rgba_unmultiplied(200, 50, 50, 90));
             }
             rect(184.0, y + 74.0, 617.0, y + 75.5, Color32::from_rgba_unmultiplied(230, 230, 230, 150));
-            self.text(painter, v, art, name, 196.0, y + 2.0);
-            let w = self.command_width(cmd);
-            self.text(painter, v, art, cmd, 596.0 - w, y + 50.0);
+            // (DEFENCE: a move not picked in grey, 0x24C214)
+            let dim = defence && !picked(k);
+            let write = |msg: &str, x: f32, y: f32, colour: usize| {
+                font_text(painter, v, art, &a.root, &a.font, msg, (x, y), 1.0, if dim { colour } else { 7 }, |code, x, y| self.icon(painter, v, art, code, x, y));
+            };
+            write(name, 196.0, y + 2.0, 11);
+            write(cmd, 596.0 - self.command_width(cmd), y + 50.0, 10);
         }
         // the counter: the cursor's row and the count, three digits each
         s(330, Look::default());
         let digit = |d: usize| if d == 0 { 12 } else { 13 + d as i32 };
         for (k, id) in [333, 332, 331].into_iter().enumerate() {
-            s(id, Look { image: Some(digit((cursor + 1) / 10usize.pow(2 - k as u32) % 10)), ..Look::default() });
+            s(id, Look { image: Some(digit((cursor + 1).min(n) / 10usize.pow(2 - k as u32) % 10)), ..Look::default() });
         }
         s(337, Look::default());
         for (k, id) in [336, 335, 334].into_iter().enumerate() {
             s(id, Look { image: Some(digit(n / 10usize.pow(2 - k as u32) % 10)), ..Look::default() });
         }
         // P1's face (the VS select's cell picture) in its frame, its name plate under it
-        if let Some(cell) = p.roster.and_then(|r| CELL_ROSTER.iter().position(|&c| c == Some(r))) {
+        if let Some(cell) = roster.and_then(|r| CELL_ROSTER.iter().position(|&c| c == Some(r))) {
             s(200, Look::default());
             if let Some(n) = f.nodes.get(&201) {
                 let (x, y) = (320.0 + n.m[3][0], 224.0 - n.m[3][1]);
                 sprite_picture(painter, v, art, &a.root, &a.select, 3 + cell as i32, [x - 28.0, y - 25.5, x + 28.0, y + 25.5]);
             }
         }
-        if let Some(plate) = p.roster.and_then(|r| self.hud["plate_of_roster"][r].as_u64()).and_then(|k| self.hud["plates"][k as usize]["file"].as_str()) {
+        if let Some(plate) = roster.and_then(|r| self.hud["plate_of_roster"][r].as_u64()).and_then(|k| self.hud["plates"][k as usize]["file"].as_str()) {
             quad(painter, v, art, &a.root, Some((plate, [128.0, 18.0])), [[40.0, 195.0], [168.0, 195.0], [40.0, 213.0], [168.0, 213.0]], [0.0, 0.0, 128.0, 18.0], [128.0; 3], 1.0, "alpha");
         }
         s(7, Look::default());
-        let help = a.command_messages.first().map_or("", String::as_str);
+        let help = if defence { a.practice_messages.get(56 + usize::from(picked(cursor))) } else { a.command_messages.first() }.map_or("", String::as_str);
         self.text(painter, v, art, help, 320.0 - self.command_width(help) / 2.0, 403.0);
     }
 
@@ -5715,7 +5814,7 @@ impl Front {
     /// [`Self::text`] at `alpha`.
     #[allow(clippy::too_many_arguments)]
     fn text_at(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, msg: &str, x0: f32, y0: f32, alpha: f32) {
-        font_text(painter, v, art, &self.a.root, &self.a.font, msg, (x0, y0), alpha, |code, x, y| self.icon(painter, v, art, code, x, y));
+        font_text(painter, v, art, &self.a.root, &self.a.font, msg, (x0, y0), alpha, 7, |code, x, y| self.icon(painter, v, art, code, x, y));
     }
 
     /// Icon `code` (0xF0 xx: a pad's buttons and directions, 0x1DC7E8) at the pen (x, y) from file 7's pictures by the
@@ -7358,6 +7457,53 @@ mod tests {
         press(&mut f, circle);
         assert!(f.pause.as_ref().is_some_and(|p| p.how));
         assert_eq!(press(&mut f, start), Some(PauseAction::Resume));
+    }
+
+    /// PRACTICE's three modes (0x1BEA10): their rows, CPU LEVEL and INTERVAL in the dummy setting's place, the moves
+    /// DEFENSIVE TRAINING picks from the dummy's COMMAND LIST, CHARACTER SELECT asked with NO first.
+    #[test]
+    fn practices_modes() {
+        let Some(root) = std::env::var_os("OK_T4_PACK") else { return };
+        let mut f = Front::load(&Path::new(&root).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        let none = Pad::default();
+        let (down, up, right, left) = (Pad { down: true, ..none }, Pad { up: true, ..none }, Pad { right: true, ..none }, Pad { left: true, ..none });
+        let (square, cross) = (Pad { buttons: 1, ..none }, Pad { buttons: 4, ..none });
+        f.open_pause(Vec::new(), None, Mode::Practice, true);
+        f.pause.as_mut().unwrap().dummy = (vec![Default::default(); 3], None, vec![4, 7, 9]);
+        (0..=PAUSE_INTRO).for_each(|_| assert_eq!(f.step_pause([none; 2]), None));
+        let press = |f: &mut Front, p: Pad| {
+            let out = f.step_pause([p, none]);
+            out.or_else(|| f.step_pause([none; 2]))
+        };
+        let shown = |f: &Front| f.pause.as_ref().map(|p| p.shown.len());
+        press(&mut f, right);
+        assert_eq!((f.training.mode, shown(&f)), (1, Some(8)));
+        (0..3).for_each(|_| assert_eq!(press(&mut f, down), None));
+        press(&mut f, right);
+        assert_eq!((f.training.level, f.training.cpu().difficulty, f.training.cpu().stage, f.practice[0]), (2, 1, 5, 0));
+        (0..3).for_each(|_| assert_eq!(press(&mut f, up), None));
+        press(&mut f, right);
+        assert_eq!((f.training.mode, shown(&f)), (2, Some(9)));
+        (0..2).for_each(|_| assert_eq!(press(&mut f, down), None));
+        press(&mut f, square);
+        press(&mut f, cross);
+        press(&mut f, down);
+        press(&mut f, cross);
+        assert_eq!(f.training.picked, [4, 7]);
+        press(&mut f, cross);
+        assert_eq!(f.training.picked, [4]);
+        press(&mut f, square);
+        (0..=PAUSE_INTRO).for_each(|_| assert_eq!(f.step_pause([none; 2]), None));
+        press(&mut f, down);
+        press(&mut f, left);
+        assert_eq!((f.training.interval, f.practice[0]), (0, 0));
+        (0..4).for_each(|_| assert_eq!(press(&mut f, down), None));
+        assert_eq!((press(&mut f, square), press(&mut f, square)), (None, None), "NO");
+        press(&mut f, square);
+        press(&mut f, left);
+        assert_eq!(press(&mut f, square), Some(PauseAction::CharacterSelect));
+        f.training.begin();
+        assert_eq!((f.training.mode, f.training.level, f.training.interval, f.training.picked.len()), (0, 2, 1, 0));
     }
 
     #[test]

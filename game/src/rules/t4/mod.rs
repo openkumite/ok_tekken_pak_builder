@@ -222,6 +222,7 @@ pub fn costume(list: &MoveList, c: usize, button: u8, other: Option<usize>) -> u
 pub mod brawl;
 pub mod capture;
 mod cross_scale;
+pub mod defence;
 mod extra;
 pub use extra::{Extra, TTT, TTT_SCALE};
 pub mod force;
@@ -1107,6 +1108,12 @@ impl T4Fight {
     /// Is side `k` on the screen's left (the fight camera's screen side, 0x216E30)?
     pub fn on_left(&self, k: usize) -> bool {
         !self.shown().p[k].right
+    }
+
+    /// What DEFENSIVE TRAINING's dummy goes by (0x1AE250: knocked down in aliases 4-14).
+    pub fn defence_seen(&self) -> defence::Seen {
+        let (p, l) = (&self.fight.p[1], &self.lists[1]);
+        defence::Seen { hit: self.fight.p[0].hit, down: p.is_down() && (4..=14).any(|k| p.mv == l.alias(k)), stance: p.mv == l.stance(), back: p.returned(l), faces: p.faces(), left: self.on_left(1) }
     }
 
     /// Side `k`'s hit level +0x154.
