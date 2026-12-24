@@ -84,6 +84,7 @@ impl Fight {
         // counterpart has not followed movement since the previous pair;
         // restart it on today's actors before easing into the throw event.
         self.event = None;
+        self.fading.clear();
         self.cam.step((&self.p[0], lists[0]), (&self.p[1], lists[1]), true, None);
     }
 
@@ -107,7 +108,7 @@ impl Fight {
             f.floor.clone_from(&self.camera_events.floor);
         }
         if self.sides {
-            let shown = self.event.as_ref().filter(|e| e.w > 0.99).map(|_| self.camera().0);
+            let shown = self.shown_eye();
             self.cam.step((&self.p[0], l[0]), (&self.p[1], l[1]), false, shown);
             self.events(l);
         }

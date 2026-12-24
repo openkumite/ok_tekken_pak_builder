@@ -2740,10 +2740,40 @@ mod tests {
             fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
             (1..=row.demo.len() + 60).find_map(|k| {
                 fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
-                fight.event_id().map(|e| e.0)
+                fight.event_ids().last().map(|e| e.0)
             })
         };
         assert_eq!((id(Some(Arc::new(floor))), id(None)), (Some(15), Some(280)));
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: a throw without a camera code has the director's plain shot (0x21AAD0 kind 1),
+    /// from the catch to the throw's end: Steve's rows as PCSX2's (the frames it runs, one
+    /// earlier than its records).
+    #[test]
+    fn a_plain_throw_has_its_shot() {
+        let Some(root) = pack() else { return };
+        let f = T4Fight::load(&root, [16, 16], [1, 1], None, Arc::default()).unwrap();
+        let l = &*f.lists[0];
+        let run = |row: usize| {
+            let demo = &l.rows[row].demo;
+            let mut fight = Fight::new([l, l], [0.0; 2], 0, 900.0, false);
+            (fight.dummy, fight.camera_events) = (true, f.camera_events.clone());
+            fight.practice_camera();
+            fight.walks([l, l], [demo.first().copied().unwrap_or(0), 0]);
+            let mut fov = vec![];
+            for k in 1..=demo.len() + 90 {
+                fight.step([l, l], [demo.get(k).copied().unwrap_or(0), 0]);
+                if fight.event_camera() {
+                    fov.push((k, fight.view().2));
+                }
+            }
+            fov
+        };
+        for (row, first, last) in [(71, 37, 133), (76, 112, 306), (78, 31, 180), (79, 33, 153)] {
+            let fov = run(row);
+            assert_eq!((fov[0].0, fov[fov.len() - 1].0, fov.len()), (first, last, last - first + 1), "row {row}");
+            assert!(fov.iter().any(|f| (41.0..=44.0).contains(&f.1)), "row {row}: {fov:?}");
+        }
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: a chain throw's scripted camera eases in (0x219710, +0x20): King's Struggle
@@ -2763,15 +2793,18 @@ mod tests {
         (fight.dummy, fight.camera_events) = (true, Arc::new(events));
         fight.practice_camera();
         fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
-        let mut shares = vec![];
+        let (mut shares, mut under) = (vec![], vec![]);
         for k in 1..=row.demo.len() + 200 {
             fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
-            if let Some((103, w)) = fight.event_id() {
-                shares.push(w);
+            if let [older @ .., (103, w)] = &fight.event_ids()[..] {
+                shares.push(*w);
+                under.push(older.last().map_or(0.0, |e| e.1));
             }
         }
         let want: Vec<f32> = (0..63).map(|k: u16| (f32::from(k.saturating_sub(1)) / 60.0).min(1.0)).collect();
         assert!(shares.len() > 63 && shares.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3), "{shares:?}");
+        // (the first throw's fades out under it: 1 / 0.983 / 0.617 / none at its 0 / 1 / 23 / 60)
+        assert!([(0, 1.0), (1, 0.983), (23, 0.617), (60, 0.0)].iter().all(|&(k, w)| (under[k] - w as f32).abs() < 1e-3), "{under:?}");
     }
 
     /// The replay: 150 frames at the fight's speed, 150 at 0.4 (PCSX2: its camera for 528 frames); a short round's slow at
