@@ -828,6 +828,8 @@ pub struct Fighter {
     view: u16,
     opp_side: u16,
     opp_state: u32,
+    /// The opponent is in its counter window (+0x261) or about to strike (+0x267): no throw takes it.
+    opp_unthrowable: bool,
     /// The opponent's move's first and last active frames (+0x30 / +0x31) and its frame +0x94; its entry class (+0x324 &
     /// 0x3C00, requirement 0x21), hit level (+0x154), move id (its +0x14) and +0x16A.
     opp_act: [u32; 3],
@@ -3709,6 +3711,7 @@ impl Fighter {
         self.opp_act = [a & 0xFF, a >> 8 & 0xFF, o.frame];
         (self.opp_class, self.opp_level, self.opp_id, self.opp_16a, self.opp_char) = (o.opt & 0x3C00, o.level, lo.word(o.mv, 5).unwrap_or(0) & 0xFFFF, o.var[5], lo.character);
         self.opp_kind = lo.word(o.mv, 2).unwrap_or(0) >> 8 & 0xFF;
+        self.opp_unthrowable = o.counter || o.landing;
         self.opp_grounded = o.state() & 4 != 0 && lo.word(o.mv, 7).unwrap_or(0) & 0xFF00 == 0;
     }
 
@@ -3761,6 +3764,8 @@ impl Fighter {
             0xB3 => self.speed == i32::from(p as i16),
             // my attack connected (+0x258) and the opponent's class ([`Self::class`]) within p (+0x1C4); 0x14-0x17 take
             // class 2 / 6 .. 5 / 9 (0x1B55D0)
+            // (0x1B5434) no throw on one in its counter window or about to strike
+            2..=0x17 if self.opp_unthrowable => false,
             2..=0x13 => self.hit && self.class() == Some(c) && self.dist <= f32::from(p),
             0x14..=0x17 => self.hit && self.class().is_some_and(|k| k == c - 0x12 || k == c - 0xE) && self.dist <= f32::from(p),
             0x18 | 0x1A => self.dist <= f32::from(p),
