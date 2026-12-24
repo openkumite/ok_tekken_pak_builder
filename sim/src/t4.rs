@@ -4041,6 +4041,8 @@ pub struct Fight {
     pub breaks: crate::breaks::Breaks,
     /// GAME OPTIONS' GUARD DAMAGE (0x35A46C, 0x197C28 from the save's +3 at the mode's start).
     pub guard_damage: bool,
+    /// The frames left of the push-out's throw weighting (gp-0x5324, [`push_out`]).
+    throw_push: u8,
 }
 
 impl Fight {
@@ -4094,6 +4096,7 @@ impl Fight {
             walls: std::sync::Arc::new([]),
             breaks: crate::breaks::Breaks::default(),
             guard_damage: false,
+            throw_push: 0,
         }
     }
 
@@ -4334,6 +4337,8 @@ impl Fight {
         // the updates (0x1B0E78: P1's, then P2's, which reads P1's hips as P1's update moved them, before its pose); then
         // each pose (0x197FF0), the look-at taking the opponent's head as it stands
         let mut hips = [self.p[1].hips, self.p[0].hips];
+        // (0x1A58E0: +0x25E while either is in a throw)
+        let mut apart = self.p.iter().any(|f| f.pair != 0);
         for k in 0..2 {
             if k == 1 {
                 hips[1] = self.p[0].before;
@@ -4342,9 +4347,10 @@ impl Fight {
             let height = aim_height(l[1 - k]) + self.p[1 - k].drop;
             let f = &mut self.p[k];
             (f.opp_head, f.opp_evade, f.opp_height) = (head, evade, height);
-            // (0x1A58E0 clears +0x25E before the timed effects)
-            f.no_push = false;
+            // (+0x25E, one for the two: effect 0x56 sets both)
+            f.no_push = apart;
             f.timed_effects(l[k]);
+            apart = f.no_push;
             f.update(l[k], hips[k]);
         }
         {
@@ -4413,8 +4419,8 @@ impl Fight {
         a.end_points(l[0]);
         b.end_points(l[1]);
         let attacking = l.iter().zip([&*a, &*b]).all(|(l, f)| l.word(f.mv, 12).unwrap_or(0) & 0xFF != 0);
-        // (none while either's +0x25E: the effect 0x56, or a throw's +0x14C)
-        let push = if [&*a, &*b].iter().any(|f| f.no_push || f.thrown) { ([0.0; 2], [0.0; 2]) } else { push_out(&a.body(), &b.body(), attacking) };
+        // (none while +0x25E: either in a throw, +0x14C, until its effect 0x56)
+        let push = if apart { ([0.0; 2], [0.0; 2]) } else { push_out(&a.body(), &b.body(), attacking, Some((a.pair != 0 || b.pair != 0, &mut self.throw_push))) };
         for (f, p) in [(&mut *a, push.0), (&mut *b, push.1)] {
             f.pushed = p != [0.0; 2];
             // (the anchor +0x14 stays where the pose put it: a switch's root is from it before the push-out)
@@ -5946,7 +5952,9 @@ fn slerp_q(p: [f32; 4], mut r: [f32; 4], t: f32) -> [f32; 4] {
 /// points 200 ahead of the hips crossed push 400 at least, at once; else half of it a frame, each fighter along its
 /// facing (turned back when the other is more than 90 degrees off it), the one whose hips moved more this frame
 /// pushed more, and each carried along by the other's movement.
-fn push_out(a: &Body, b: &Body, attacking: bool) -> ([f32; 2], [f32; 2]) {
+/// `throw`: whether either is still in a throw, and the frames left of its weighting (gp-0x5324, 16 from the last such
+/// push): each one then takes its own share of the movement and 0.2 instead of the half.
+fn push_out(a: &Body, b: &Body, attacking: bool, throw: Option<(bool, &mut u8)>) -> ([f32; 2], [f32; 2]) {
     let mut depth = 0.0f32;
     for s in &a.spheres {
         for t in &b.spheres {
@@ -5976,9 +5984,18 @@ fn push_out(a: &Body, b: &Body, attacking: bool) -> ([f32; 2], [f32; 2]) {
         return ([0.0; 2], [0.0; 2]);
     }
     let (na, nb) = shove(a, b, depth);
-    // shortcut: the 16-frame +0x14C weighting (gp-0x5324) of throws is left out
-    let k = if whole { 1.0 } else { 0.5 };
-    (na.map(|v| v * k), nb.map(|v| v * k))
+    let (mut ka, mut kb) = if whole { (1.0, 1.0) } else { (0.5, 0.5) };
+    if let Some((now, left)) = throw.filter(|_| !whole) {
+        if now {
+            *left = 16;
+        }
+        if *left > 0 {
+            *left -= 1;
+            let (wa, wb) = shares(a, b);
+            (ka, kb) = (wa + 0.2, wb + 0.2);
+        }
+    }
+    (na.map(|v| v * ka), nb.map(|v| v * kb))
 }
 
 /// Two TEKKEN FORCE soldiers' push-out (0x1C06B0): their hips' spheres (3) as 800 together, each moved as by
@@ -5996,6 +6013,12 @@ fn crowd(a: &Body, b: &Body, at: [f32; 3]) -> ([f32; 2], [f32; 2]) {
     let (na, nb) = shove(a, b, depth);
     let (ka, kb) = if dist3(b.hips(), at) < dist3(a.hips(), at) { (0.9, 0.1) } else { (0.1, 0.9) };
     (na.map(|v| v * ka), nb.map(|v| v * kb))
+}
+
+/// Each one's share of how far the two's hips moved since their copy (both still: halves).
+fn shares(a: &Body, b: &Body) -> (f32, f32) {
+    let (ma, mb) = (dist3(a.hips(), a.before), dist3(b.hips(), b.before));
+    if ma + mb == 0.0 { (0.5, 0.5) } else { (ma / (ma + mb), mb / (ma + mb)) }
 }
 
 /// Push-out `depth` parted by how far each one's hips moved since their copy (both still: halves), each along its
@@ -6017,9 +6040,8 @@ fn shove(a: &Body, b: &Body, depth: f32) -> ([f32; 2], [f32; 2]) {
         }
     };
     let (sa, sb) = (rad(side(turn(a.facing), to)), rad(side(turn(b.facing), to + 0x800)));
-    let (wa, wb) = if ma == 0.0 && mb == 0.0 { (1.0, 1.0) } else { (ma, mb) };
-    let s = if wa + wb == 0.0 { 1.0 } else { wa + wb };
-    let (fa, fb) = (depth * wa / s, depth * wb / s);
+    let (wa, wb) = shares(a, b);
+    let (fa, fb) = (depth * wa, depth * wb);
     let na = [sb.dcos() * mb - sa.dcos() * fa, sb.dsin() * mb - sa.dsin() * fa];
     let nb = [sa.dcos() * ma - sb.dcos() * fb, sa.dsin() * ma - sb.dsin() * fb];
     (na, nb)

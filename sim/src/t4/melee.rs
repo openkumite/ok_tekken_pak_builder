@@ -508,7 +508,7 @@ impl Melee {
                 if [&*x, &*y].iter().any(|f| f.no_push || f.thrown) {
                     continue;
                 }
-                let push = push_out(&x.body(), &y.body(), attacking);
+                let push = push_out(&x.body(), &y.body(), attacking, None);
                 for (f, p) in [(&mut *x, push.0), (&mut *y, push.1)] {
                     f.pushed |= p != [0.0; 2];
                     f.root = [f.root[0] + p[0], f.root[1] + p[1]];
@@ -692,7 +692,7 @@ impl Melee {
                     crowd(bx, by, at)
                 } else {
                     let attacking = [a, b].iter().all(|&k| l[k].word(self.actors[k].mv, 12).unwrap_or(0) & 0xFF != 0);
-                    push_out(bx, by, attacking)
+                    push_out(bx, by, attacking, None)
                 };
                 if push == ([0.0; 2], [0.0; 2]) {
                     continue;
