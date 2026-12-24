@@ -12,12 +12,11 @@
 //!
 //! The stage's doors ([`Object`]): shut at the start, opened (event 5) and closed (event 6) by the script, each moving
 //! over its motion's frames with its nodes and its walls (0x202158, 0x201D50).
-//!
-//! Items currently lie where they fall.
 
 use super::*;
 use crate::rules as tekken;
 use tekken_sim::detmath::DetMath;
+use tekken_sim::input::{TAG, TARGET};
 use tekken_sim::t4::melee::Melee;
 use tekken_sim::t4::{Fighter, ResultCamera};
 
@@ -52,6 +51,11 @@ const PARKED: f32 = 1.0e6;
 /// SET GAME DIFFICULTY (0x197C18): MEDIUM, as VS against the CPU.
 const DIFFICULTY: usize = 1;
 
+/// The way from `me` to `p` on the floor (binary angle; the distances cut to whole mm first, 0x298AE8 x 10430.378).
+fn bearing(me: [f32; 3], p: [f32; 3]) -> i16 {
+    (((p[0] - me[0]) as i32 as f32).datan2((p[2] - me[2]) as i32 as f32) * 10430.378) as i32 as i16
+}
+
 /// A stage's script and places (`stage_NN.json`, src/force.rs of ok_tekken4_converter).
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Stage {
@@ -65,6 +69,9 @@ pub struct Stage {
     /// The doors' sound (SE 0x110C on stage 1, 0x110D on 3 and 4; none on 2).
     #[serde(default)]
     pub door_sound: Option<DoorSound>,
+    /// Force's own SE by id (path, volume); none in an older pack.
+    #[serde(default)]
+    pub se: std::collections::HashMap<u16, (String, f32)>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -213,11 +220,40 @@ pub struct Enemy {
 pub struct Item {
     pub kind: u16,
     pub amount: u16,
+    /// Its foot (its middle [`Item::half`] over it), and what it moves a frame.
     pub at: [f32; 3],
+    pub vel: [f32; 3],
     /// Frames left (0: for ever).
     pub left: u16,
     /// Frames on the floor: its turn (0x25DEC8: 0.05 rad a frame about y from none, 0x1D5D60).
     pub age: u16,
+}
+
+impl Item {
+    /// Its middle over its foot by kind (0x2DD178).
+    pub fn half(&self) -> f32 {
+        [150.0, 200.0, 300.0, 250.0, 150.0].get(usize::from(self.kind)).copied().unwrap_or(0.0)
+    }
+
+    /// Its fall (0x25DB9C) over the floor at `floor` (none: no floor under it): a bounce keeps 0.7 of its speed, one
+    /// slower than 19.6 none; `walled` ends its way along the floor.
+    /// shortcut: at a wall it stays where it was, the PS2 (0x261FC8) sets it a radius off; upgrade if one sinks in
+    fn fall(&mut self, floor: Option<f32>, walled: impl Fn([f32; 3], [f32; 3]) -> bool) {
+        match floor.filter(|&y| self.at[1] < y) {
+            Some(y) => {
+                self.at[1] = y;
+                self.vel[1] = if self.vel[1] > -19.6 { 0.0 } else { self.vel[1].abs() * 0.7 };
+            }
+            None => self.vel[1] -= 6.533_333,
+        }
+        (self.vel[0], self.vel[2]) = (self.vel[0] * 0.95, self.vel[2] * 0.95);
+        let (at, v) = (self.at, self.vel);
+        let far = 1.0 + self.half() / (v[0] * v[0] + v[2] * v[2]).sqrt().max(1.0);
+        if walled(at, [at[0] + v[0] * far, at[1], at[2] + v[2] * far]) {
+            (self.vel[0], self.vel[2]) = (0.0, 0.0);
+        }
+        (0..3).for_each(|k| self.at[k] += self.vel[k]);
+    }
 }
 
 /// A popup: kind 0 a struck soldier's 10 points at `at` (FM+0x1B50's list, 20 at most with the time bonuses:
@@ -304,6 +340,10 @@ pub struct Force {
     pub bar: Option<usize>,
     /// The players' pads were held last frame (gp-0x5360).
     held: bool,
+    /// 1P's L1 / R1 ([`TARGET`] / [`TAG`]) last frame, and pressed on this one (+0x6CE's 0x800 / 0x1000).
+    shoulders: (u8, u8),
+    /// They turned 1P to another foe this frame (SE 0x1112).
+    switched: bool,
     /// Frames the CPUs' pads are held (FM+0x1DB0, event 17: -1 for ever, 18 lets go; 0x19FA30).
     cpu_hold: i32,
     /// Stage 2's ATTACK hint (FM+0x1DD8): 1 from its first barrier's event 12, one more a frame with 1P near it, 0 once
@@ -667,6 +707,8 @@ impl T4Fight {
             hold: 0,
             bar: Some(1),
             held: false,
+            shoulders: (0, 0),
+            switched: false,
             cpu_hold: 0,
             hint: 0,
             boss_move: 0,
@@ -1113,9 +1155,29 @@ impl T4Fight {
                 }
             }
             4 => {
-                let at = if e.at(0xA) == 0 { point.map(|p| p.at) } else { Some(f.fell) };
+                // (at its point over the floor, at rest; or from where the last one fell, thrown any way (+0x12 1) or toward
+                // the player, by three rand draws: 0x25FC24)
+                let at = if e.at(0xA) == 0 { point.map(|p| [p.at[0], p.at[1] + self.floor_top(p.at).unwrap_or(0.0), p.at[2]]) } else { Some(f.fell) };
                 if let (Some(at), true) = (at, f.items.len() < ITEMS) {
-                    f.items.push(Item { kind: e.at(0xC), amount: e.at(0xE), at, left: e.at(0x10), age: 0 });
+                    match e.at(0xC) {
+                        1 => self.force_se(f, 0x111),
+                        2 => self.force_se(f, 0x110),
+                        _ => {}
+                    }
+                    let mut it = Item { kind: e.at(0xC), amount: e.at(0xE), at, vel: [0.0; 3], left: e.at(0x10), age: 0 };
+                    if e.at(0xA) != 0 {
+                        it.at[1] -= it.half();
+                        let to = f.melee.actors[f.lead()].hips;
+                        let r = [(); 3].map(|()| f.melee.fight.rand.rand() as f32 / 2_147_483_648.0);
+                        it.vel = if e.at(0x12) == 1 {
+                            [(r[0] - 0.5) * 200.0, r[1] * 100.0, (r[2] - 0.5) * 200.0]
+                        } else {
+                            let d = [to[0] - at[0], to[2] - at[2]];
+                            let n = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1.0);
+                            [d[0] / n * (r[0] * 75.0 + 25.0), r[1] * 100.0, d[1] / n * (r[2] * 75.0 + 25.0)]
+                        };
+                    }
+                    f.items.push(it);
                 }
             }
             9 => {
@@ -1268,7 +1330,7 @@ impl T4Fight {
 
     /// 1P's foe +0x68 (0x1B4410 -> 0x1B3938, after the records and the script, before the CPUs): a soldier (or the
     /// boss) it turns to, else the phantom (FM+0x7E0) at the look point (FM+0x7B0) or on the way round a wall to one.
-    /// shortcut: +0x6CE's turns (0x1B3640), 1P's pending throw entries (+0x334 classes 0x1800 / 0x1C00) and game state
+    /// shortcut: 1P's pending throw entries (+0x334 classes 0x1800 / 0x1C00) and game state
     /// 0xE are left out (a throw under way stands for them); upgrade if a diff shows them
     fn choose_foe(&self, f: &mut Force) {
         let m = &f.melee;
@@ -1287,10 +1349,17 @@ impl T4Fight {
             None => true,
             Some(a) => !held(a) && !busy,
         };
-        let any = checks && f.pending.is_none() && f.detour.is_none() && !flag && order.iter().any(|&a| open(a));
+        let mut switched = false;
+        if f.shoulders.1 != 0 && !flag && !busy {
+            let c = Self::turn_to(f, f.shoulders.1 & TARGET != 0);
+            choice = Some(c);
+            switched = c.is_some_and(|c| f.foe != Some(c)) && (!f.boss || m.actors[1].health > 0);
+        }
+        let any = choice.is_none() && checks && f.pending.is_none() && f.detour.is_none() && !flag && order.iter().any(|&a| open(a));
         if any {
             choice = Some(Self::pick(f));
-        } else if let Some(a) = f.foe
+        } else if choice.is_none()
+            && let Some(a) = f.foe
             && !held(a)
             && !busy
             && !flag
@@ -1299,6 +1368,7 @@ impl T4Fight {
             choice = Some(None);
             f.ghost = f.look;
         }
+        f.switched = switched;
         let away = |to: [f32; 3]| (2000.0 * 2000.0..5000.0 * 5000.0).contains(&d2(me.hips, to)) && me.blocked(to);
         if let Some(c) = choice.filter(|_| !f.boss || m.actors[1].health > 0) {
             f.pending = Some(c);
@@ -1346,13 +1416,28 @@ impl T4Fight {
         placed && s.health > 0 && !(young && s.hips[1] - f.melee.actors[0].hips[1] >= 1000.0 && s.dist < 1500.0)
     }
 
+    /// The foe L1 (`left`) or R1 turns 1P to (0x1B3640): of those within 6000 mm the first or the last round 1P from the
+    /// one it fights; none: [`Self::pick`]'s.
+    fn turn_to(f: &Force, left: bool) -> Option<usize> {
+        let (m, foe) = (&f.melee, f.foe);
+        let base = bearing(m.actors[0].hips, foe.map_or(f.ghost, |a| m.actors[a].hips));
+        let mut best = (if left { 0xFFFF_u16 } else { 0 }, None);
+        for a in std::iter::once(1).chain((2..2 + RECORDS).rev()).filter(|&a| Self::open(f, a) && foe != Some(a) && m.actors[a].dist <= 6000.0) {
+            let d = bearing(m.actors[0].hips, m.actors[a].hips).wrapping_sub(base) as u16;
+            if if left { d < best.0 } else { d > best.0 } {
+                best = (d, Some(a));
+            }
+        }
+        best.1.or_else(|| Self::pick(f))
+    }
+
     /// 1P's next foe (0x1B3380): the one within 2000 mm nearest the way to its foe, under 90 degrees off it; else
     /// 0x1B31D8 the nearest, else the boss.
     fn pick(f: &Force) -> Option<usize> {
         let (m, foe) = (&f.melee, f.foe);
         let me = m.actors[0].hips;
         let order = std::iter::once(1).chain((2..2 + RECORDS).rev()).filter(|&a| Self::open(f, a) && foe != Some(a));
-        let angle = |p: [f32; 3]| (((p[0] - me[0]) as i32 as f32).datan2((p[2] - me[2]) as i32 as f32) * 10430.378) as i32 as i16;
+        let angle = |p: [f32; 3]| bearing(me, p);
         let base = angle(foe.map_or(f.ghost, |a| m.actors[a].hips));
         let mut best = (0xFFFF_u16, None);
         for a in order.clone().filter(|&a| m.actors[a].dist <= 2000.0) {
@@ -1387,6 +1472,11 @@ impl T4Fight {
         }
     }
 
+    /// The floor's height under `p` (0x189D18; 0 on a stage without one).
+    fn floor_top(&self, p: [f32; 3]) -> Option<f32> {
+        self.floor.as_ref().map_or(Some(0.0), |fl| fl.top(Vec3::new(p[0], 0.0, p[2])))
+    }
+
     /// Actor `a`'s hips in the stage's space (the rules' heights are over the floor under them, 0x189D18).
     pub fn force_hips(&self, a: &Fighter) -> [f32; 3] {
         let h = a.hips;
@@ -1414,7 +1504,12 @@ impl T4Fight {
             // past the 90-frame gate in the frame])
             f.enemies.iter_mut().flatten().for_each(|e| e.age = e.age.saturating_add(1));
             f.boss_age = f.boss_age.wrapping_add(1);
+            let b = pads.first().filter(|_| playing && f.hold == 0).map_or(0, |p| p.buttons & (TAG | TARGET));
+            f.shoulders = (b, b & !f.shoulders.0);
             self.choose_foe(&mut f);
+            if std::mem::take(&mut f.switched) {
+                self.force_se(&f, 0x112);
+            }
             let lists: Vec<Arc<MoveList>> = (0..n).map(|a| Self::force_list(&f, self, a)).collect();
             let own: Vec<&MoveList> = lists.iter().map(|l| &**l).collect();
             // (one playing its foe's list after a throw (+0xB8): that list lent, as TAG BRAWL's, so its own moves take it
@@ -1749,6 +1844,7 @@ impl T4Fight {
         let max = self.max_health;
         let mut kept = vec![];
         for mut it in std::mem::take(&mut f.items) {
+            it.fall(self.floor_top(it.at), |a, b| f.melee.actors[0].walled(a, b));
             // (co-op: the first player standing within reach)
             let by = f.players.iter().copied().find(|&a| {
                 let p = f.melee.actors[a].hips;
@@ -1756,10 +1852,15 @@ impl T4Fight {
             });
             if let Some(by) = by {
                 f.taken[usize::from(it.kind).min(4)] += 1;
+                self.force_se(f, [0xA7, 0xA7, 0xD3, 0xA6, 0x115][usize::from(it.kind).min(4)]);
                 if it.kind < 3 {
                     let a = &mut f.melee.actors[by];
                     a.health = (a.health + i32::from(it.amount)).min(max);
                     f.score = (f.score + u32::from(it.amount)).min(999_999);
+                }
+                // (0x1B4458: CHARGE)
+                if it.kind == 3 {
+                    f.melee.actors[by].charged = 600;
                 }
                 f.popups.push(Popup { kind: 2 + it.kind.min(4) as u8, value: it.amount, at: it.at, left: 60, row: 0 });
                 continue;
@@ -1774,6 +1875,14 @@ impl T4Fight {
             kept.push(it);
         }
         f.items = kept;
+    }
+
+    /// SE `id`: Force's own bank's (0x10C on) or the global one.
+    fn force_se(&mut self, f: &Force, id: u16) {
+        match f.stage.se.get(&id) {
+            Some((file, volume)) => self.sounds.push(Sound { file: self.root.join(file), volume: *volume, speed: 1.0, voice: None, loop_at: None }),
+            None => self.se_id(id),
+        }
     }
 
     /// A door's sound as it starts to move, but not in the stage's first 3 frames (FM+0x1DD4, 0x25F7B0 / 0x2610xx).
@@ -2938,6 +3047,65 @@ mod tests {
         assert!(g.melee.fight.breaks.hidden().count() > standing);
         f.event(&mut g, &ev(24, 100));
         assert!(!g.melee.fight.breaks.ended(b) && g.melee.fight.breaks.hidden().count() == standing);
+    }
+
+    /// `OK_T4_PACK=… cargo test --release shoulders_turn`: R1 and L1 turn 1P to the foes round it (0x1B3640), a CHARGE
+    /// makes its hits strong for 600 frames (0x1B4458), and an item is heard as it is taken (0x25DB40).
+    #[test]
+    fn shoulders_turn_and_charge() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let mut f = T4Fight::load(&root, [0, 13], [1, 1], None, Arc::default()).unwrap();
+        let (stage, kinds) = Force::load(&root, 12).unwrap();
+        f.force(stage, kinds);
+        let near = |f: &T4Fight| {
+            let g = f.force.as_ref().unwrap();
+            (2..2 + RECORDS).filter(|&a| g.foe != Some(a) && T4Fight::open(g, a) && g.melee.actors[a].dist <= 6000.0).count()
+        };
+        for _ in 0..1200 {
+            f.step_force(&[Pad::default()]);
+            f.force.as_mut().unwrap().melee.actors[0].health = f.max_health;
+            if f.force.as_ref().unwrap().foe.is_some() && near(&f) >= 1 && f.force.as_ref().unwrap().pending.is_none() {
+                break;
+            }
+        }
+        assert!(near(&f) >= 1, "never two soldiers near 1P");
+        let g = f.force.as_ref().unwrap();
+        let (was, right, left) = (g.foe, T4Fight::turn_to(g, false), T4Fight::turn_to(g, true));
+        assert!(right.is_some() && left.is_some() && right != was && left != was);
+        f.step_force(&[Pad { buttons: TAG, ..Pad::default() }]);
+        let g = f.force.as_ref().unwrap();
+        assert!(g.pending == Some(right) || g.foe == right, "{was:?} -> {right:?}: {:?} {:?}", g.pending, g.foe);
+        // (held: no second turn)
+        f.step_force(&[Pad { buttons: TAG, ..Pad::default() }]);
+        assert_eq!(f.force.as_ref().unwrap().shoulders, (TAG, 0));
+        let mut g = f.force.take().unwrap();
+        let h = g.melee.actors[0].hips;
+        g.items = vec![Item { kind: 3, amount: 50, at: h, vel: [0.0; 3], left: 0, age: 0 }];
+        f.sounds.clear();
+        f.force_items(&mut g);
+        assert!(g.items.is_empty() && g.melee.actors[0].charged == 600 && f.sounds.len() == 1);
+        f.force = Some(g);
+        f.step_force(&[Pad::default()]);
+        assert_eq!(f.force.as_ref().unwrap().melee.actors[0].charged, 599);
+        // (sparks at both hands every other frame)
+        let hands = [(); 4].map(|()| {
+            f.step_force(&[Pad::default()]);
+            f.force.as_ref().unwrap().melee.actors[0].sparks.iter().filter(|s| s.kind == 4).count()
+        });
+        assert_eq!(hands, [2, 0, 2, 0]);
+        // a thrown item bounces, comes to rest on the floor, and stops at a wall
+        let mut it = Item { kind: 1, amount: 20, at: [0.0, 1000.0, 0.0], vel: [80.0, 90.0, 0.0], left: 0, age: 0 };
+        let mut up = 0;
+        for _ in 0..600 {
+            let was = it.vel[1];
+            it.fall(Some(0.0), |_, b| b[0] > 900.0);
+            up += u32::from(was < 0.0 && it.vel[1] > 0.0);
+        }
+        assert!(up >= 3 && it.at[1].abs() < 20.0 && it.vel[0] == 0.0 && (400.0..900.0).contains(&it.at[0]), "{up} bounces, {it:?}");
     }
 
     /// `OK_T4_PACK=… cargo test --release ending_scene`: the ending's scene on stage 4's arena (0x260970): 1P out and
