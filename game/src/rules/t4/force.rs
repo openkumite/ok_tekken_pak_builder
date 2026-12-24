@@ -1981,13 +1981,15 @@ impl T4Fight {
         let height = aim.y + 1850.0 + (4250.0 - eye.distance(aim)).max(0.0) * 0.35;
         eye.y = f.group.map_or(height, |g| g.eye.y + (height - g.eye.y) * 0.12);
         // (OpenKumite's own: a body at the eye (co-op's players, a soldier the eye was held behind) has it over its head:
-        // 1.6 m over the hips within 600 mm across, none from 1200 mm)
+        // 1.6 m over the hips within 600 mm across, none from 1200 mm; one wholly above it, on another level, not)
+        let most = f.group.map_or(f32::MAX, |g| g.eye.y + 400.0);
         for a in (0..f.melee.actors.len()).filter(|&a| f.melee.actors[a].hips[0] < PARKED - 1000.0 && (a != 1 || f.boss) && f.enemies.get(a.wrapping_sub(2)).is_none_or(Option::is_some)) {
             let b = &f.melee.actors[a];
             let d = flat2(b.hips[0] - eye.x, b.hips[2] - eye.z);
-            if d < 1200.0 * 1200.0 {
-                let over = self.force_hips(b)[1] + 1600.0 * (1.0 - ((d.sqrt() - 600.0) / 600.0).clamp(0.0, 1.0));
-                eye.y = eye.y.max(over);
+            let hips = self.force_hips(b)[1];
+            if d < 1200.0 * 1200.0 && hips - 1000.0 < eye.y {
+                let over = hips + 1600.0 * (1.0 - ((d.sqrt() - 600.0) / 600.0).clamp(0.0, 1.0));
+                eye.y = eye.y.max(over.min(most));
             }
         }
         // Fit the team inside the 4:3 safe area. Widen quickly for a new arrival,
