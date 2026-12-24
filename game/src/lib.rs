@@ -356,6 +356,8 @@ struct T4Run {
     /// TEKKEN FORCE: each player's START held the frame before (2P..4P's joins).
     force_start: [bool; 4],
     force_seats: [usize; 4],
+    /// The Tekken Tag fighters' swaying nodes as last drawn ([`tekken::t4::T4Fight::sway`]).
+    cloth: [tekken::Cloth; 2],
 }
 
 /// A controller can join only once. Keep the occupied prefix in join order, and the
@@ -371,7 +373,7 @@ fn t4_force_join_order(mut seats: [usize; 4], players: usize, pad: usize) -> Opt
 
 /// TEKKEN FORCE's player `p` (0 1P) the CPU's (`--force --ai 1,2,…`, the players numbered from 1).
 fn t4_force_ai(p: usize) -> bool {
-    std::env::args().skip_while(|a| a != "--ai").nth(1).is_some_and(|v| v.split(',').any(|n| n.trim().parse() == Ok(p + 1)))
+    kumite_sdk::args().into_iter().skip_while(|a| a != "--ai").nth(1).is_some_and(|v| v.split(',').any(|n| n.trim().parse() == Ok(p + 1)))
 }
 
 /// Tekken 4's fighters the main game starts with: Steve (16) and Paul (0), the move lists' own numbers.
@@ -2394,6 +2396,14 @@ impl SceneSource<'_> {
             (json["people"], json["walk"]) = (set["people"].clone(), set["walk"].clone());
         }
         let Some(list) = json["people"].as_array() else { return vec![] };
+        // (a Tekken 4 crowd's own light, 0x209588: mode 5 in its vertices' look; a pack before it draws them unlit)
+        let light = json["crowd_light"].is_object().then(|| {
+            let v = |a: &serde_json::Value| glam::Vec3::new(art::num(&a[0]), art::num(&a[1]), art::num(&a[2]));
+            let l = &json["crowd_light"];
+            let lit = |k: usize| (v(&l["lights"][k]["rgb"]) / 128.0, v(&l["lights"][k]["dir"]));
+            let ((key, toward), more) = (lit(0), Some([lit(1), lit(2)]));
+            gpu::StageLight { ambient: v(&l["ambient"]) / 128.0, key, toward, material: glam::Vec3::ONE, fill: glam::Vec3::ZERO, pulse: None, more }
+        });
         // each person's models: its own and its steps' (0x3D87A8)
         let wears = |q: &serde_json::Value| -> Vec<u64> {
             let base = q["model"].as_u64().unwrap_or(0);
@@ -2439,8 +2449,13 @@ impl SceneSource<'_> {
                 if clips.is_empty() {
                     continue;
                 }
-                let verts: Vec<SkinVertex> = ch.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look }).collect();
+                let verts: Vec<SkinVertex> = ch
+                    .vertices
+                    .iter()
+                    .map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: if light.is_some() { [0.0, 5.0, 1.0, 0.0] } else { v.look } })
+                    .collect();
                 let model = r.skinned(&verts, &ch.indices, ch.blend_from, ch.layers, r.texture(ch.texture.width, ch.texture.height, &ch.texture.rgba));
+                r.set_model_light(&model, light);
                 let corner = |f: fn(glam::Vec3, glam::Vec3) -> glam::Vec3| ch.vertices.iter().map(|v| glam::Vec3::from(v.pos)).reduce(f).unwrap_or_default();
                 let bounds = [corner(glam::Vec3::min), corner(glam::Vec3::max)];
                 bodies.push((k as usize, ch, model, clips, bounds));
@@ -2767,11 +2782,10 @@ impl App {
             b.game.rounds.is_none() && b.decided() && matches!(b.phase, Phase::Result { winner } | Phase::MatchOver { winner } if !winner.is_some_and(you_lose))
         });
         let joined = self.fight.as_ref().is_some_and(|f| f.challenger.is_some());
-        // Tekken 4's music out over 120 frames (0x2238C8): a match's over its last 2 s before the front end's next screen
-        // (0x1BD18C), the select's over its VS screen (0x1E509C)
+        // Tekken 4's music out over 120 frames (0x2238C8): a match's from its result on (0x1BD18C), the select's over its VS screen (0x1E509C)
         let out = self.t4front.as_ref().and_then(t4front::Front::music_out);
         let t4_out = match &self.t4 {
-            Some(r) if r.fight.force.is_none() && (181..=300).contains(&r.won) => Some(120),
+            Some(r) if r.fight.match_ending() => Some(120),
             _ => out,
         };
         if let Some(audio) = self.audio.as_mut() {
@@ -3156,8 +3170,8 @@ impl App {
             {
                 r.won += 1;
             }
-            // the match won: after its pose, back to the front end's select (PCSX2: VS, 5 s after the WINS)
-            let over = self.t4front.is_some() && self.t4.as_ref().is_some_and(|r| r.won > 300);
+            // the match won: as its win pose ends, back to the front end's select (PCSX2: VS, no pose held)
+            let over = self.t4front.is_some() && self.t4.as_ref().is_some_and(|r| matches!(r.fight.phase, tekken::t4::Phase::Won(_)));
             if over {
                 if let (Some(mut run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
                     let winner = match run.fight.phase {
@@ -3171,8 +3185,9 @@ impl App {
                         if winner == Some(0) || matches!(c.mode, t4front::Mode::Survival | t4front::Mode::Team) {
                             f.add_time(run.fought, winner, run.fight.ended, run.fight.max_health);
                         }
-                        f.count_usage(c.mode, winner, c.rosters);
-                        f.after_match(c.mode, winner, c.rosters);
+                        f.count_usage(c.mode, winner.filter(|_| !run.fight.drawn()), c.rosters);
+                        // (0x1E91B8: a drawn VS match is nobody's)
+                        f.after_match(c.mode, winner.filter(|_| c.mode != t4front::Mode::Vs || !run.fight.drawn()), c.rosters);
                     }
                     // (CONTINUE? over the lost match: its loser kept on the screen)
                     if f.over_fight() {
@@ -3234,6 +3249,7 @@ impl App {
                 if matches!(action, Some(t4front::PauseAction::CharacterSelect | t4front::PauseAction::ModeSelect)) {
                     if let (Some(run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
                         match (action, &run.choice) {
+                            (Some(t4front::PauseAction::CharacterSelect), Some(c)) if c.mode == t4front::Mode::Vs => f.select_again(c.mode, c.rosters),
                             (Some(t4front::PauseAction::CharacterSelect), Some(c)) => f.after_match(c.mode, None, c.rosters),
                             _ => f.mode_select(),
                         }
@@ -3279,9 +3295,6 @@ impl App {
             }
             if let Some(run) = self.t4.as_mut() {
                 run.start_held = pads[0].start;
-                if run.fight.match_won() {
-                    run.won += 1;
-                }
                 // (P2: its script, else a second pad's player, else the CPU)
                 let human = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
                 // (ARCADE, TIME ATTACK: P2 the CPU; a challenger's TEAM BATTLE: P2's pad)
@@ -5477,8 +5490,8 @@ impl App {
     fn start_t4(&mut self) -> Result<()> {
         // (`--force`: TEKKEN FORCE's run through the front end, `--fighters` P1 first, else Kazuya, `--buttons` its
         // costume button; `--force-stage N` from stage N)
-        if std::env::args().any(|a| a == "--force") {
-            let arg = |k: &str| std::env::args().skip_while(|a| a != k).nth(1);
+        if kumite_sdk::args().into_iter().any(|a| a == "--force") {
+            let arg = |k: &str| kumite_sdk::args().into_iter().skip_while(|a| a != k).nth(1);
             let p1 = arg("--fighters").and_then(|v| v.split(',').next()?.parse().ok()).unwrap_or(14);
             let stage = arg("--force-stage").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
             let mut f = t4front::Front::load(&self.assets.root, self.records.t4.as_ref()).context("TEKKEN FORCE needs Tekken 4's front end")?;
@@ -5516,7 +5529,7 @@ impl App {
                 }
             }
             // (the sandbox: `--fighters A,B` Tekken 4's character ids, else [`T4_FIGHTERS`])
-            let arg: Option<Vec<usize>> = std::env::args().skip_while(|a| a != "--fighters").nth(1).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+            let arg: Option<Vec<usize>> = kumite_sdk::args().into_iter().skip_while(|a| a != "--fighters").nth(1).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
             let sandbox = arg.and_then(|v| Some([*v.first()?, *v.get(1)?])).or(self.t4_models).unwrap_or(T4_FIGHTERS);
             let (ids, buttons) = choice.as_ref().map_or((sandbox, self.t4_buttons.unwrap_or([1, 1])), |c| (c.fighters, c.buttons));
             // (EXTRA FIGHTERS: a Tekken Tag Tournament fighter's side stands in on a T4 fighter's data, the other side's or the
@@ -5536,7 +5549,7 @@ impl App {
             fight.set_stage(stage - ttt::T4_ARENA);
             fight.place = scene.t4_place;
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
-            let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
+            let area = choice.as_ref().map_or_else(|| kumite_sdk::args().into_iter().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
             let area = area.or_else(|| ttt::t4_entry(&self.assets.root, stage)?["start"].as_u64().map(|k| k as usize));
             if let Some(spots) = area.and_then(|k| ttt::t4_area(&self.assets.root, stage, k)) {
                 fight.set_area(spots);
@@ -5554,6 +5567,7 @@ impl App {
             }
             // (one player against the CPU, 0x2A9878 +0x27 = 1: YOU WIN / YOU LOSE; a challenger's TEAM BATTLE names the winner)
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder()) && !self.t4front.as_ref().is_some_and(|f| f.two_players());
+            fight.even = choice.as_ref().is_none_or(|c| !c.mode.ladder() || c.mode == t4front::Mode::Team);
             // (the mode's rounds and full health, the carried health: SURVIVAL's P1's, TEAM BATTLE's winner's)
             if let Some(c) = &choice {
                 (fight.rounds_to_win, fight.max_health) = (c.mode.rounds(), c.mode.full_health());
@@ -5606,6 +5620,7 @@ impl App {
                 force_models: Vec::new(),
                 force_start: [false; 4],
                 force_seats: self.t4front.as_ref().and_then(|f| f.force.as_ref()).map_or([0, 1, 2, 3], |r| r.seats),
+                cloth: Default::default(),
             });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| tekken::sound::Track::plain(&self.assets.root.join(f), true));
@@ -5676,12 +5691,12 @@ impl App {
             run.fight.force_seat(0);
         }
         // (`--boss`: the stage's boss at once; `--tally`: the stage cleared at once, for its STAGE n CLEAR)
-        let shortcut = std::env::args().any(|a| a == "--boss");
+        let shortcut = kumite_sdk::args().into_iter().any(|a| a == "--boss");
         if shortcut {
             run.fight.force_boss();
         }
         // (`--boss-health N`: the boss's health +0x6BC set to N, as a PCSX2 state patched for a side-by-side run)
-        let health = std::env::args().skip_while(|a| a != "--boss-health").nth(1).and_then(|v| v.parse::<i32>().ok());
+        let health = kumite_sdk::args().into_iter().skip_while(|a| a != "--boss-health").nth(1).and_then(|v| v.parse::<i32>().ok());
         if let Some((f, h)) = run.fight.force.as_mut().zip(health)
             && let Some(b) = f.melee.actors.get_mut(1)
         {
@@ -5689,16 +5704,16 @@ impl App {
         }
         // (`--force-time N`: the timer held at N frames, as a PCSX2 cheat writing gp-0x6B0C each frame)
         if let Some(f) = run.fight.force.as_mut() {
-            f.hold_timer = std::env::args().skip_while(|a| a != "--force-time").nth(1).and_then(|v| v.parse().ok());
+            f.hold_timer = kumite_sdk::args().into_iter().skip_while(|a| a != "--force-time").nth(1).and_then(|v| v.parse().ok());
         }
         // (and the run's players from its earlier stages)
-        let more = std::env::args().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(players);
+        let more = kumite_sdk::args().into_iter().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(players);
         let seats = run.force_seats;
         for pad in seats.into_iter().take(more.min(4)).skip(1) {
             self.join_t4_force(pad);
         }
         // The results shortcut needs the same seats and HUD as the completed stage.
-        if let Some(f) = self.t4.as_mut().and_then(|run| run.fight.force.as_mut()).filter(|_| std::env::args().any(|a| a == "--tally")) {
+        if let Some(f) = self.t4.as_mut().and_then(|run| run.fight.force.as_mut()).filter(|_| kumite_sdk::args().into_iter().any(|a| a == "--tally")) {
             f.over = Some(true);
         }
         // The direct boss shortcut skips the stage script that would already
@@ -5873,14 +5888,11 @@ impl App {
         }
         run.fight.step_brawl(setup.pads(by_player));
         run.frame += 1;
-        if run.fight.match_won() {
-            run.won += 1;
-        }
         if let Some(a) = self.audio.as_mut() {
             run.fight.sounds.iter().for_each(|s| a.sound(s));
         }
-        // (5 s after the match's result line, as VS's: then its setup with the same picks)
-        if run.won > 300 {
+        // (as the win poses end, as VS's: then its setup with the same picks)
+        if matches!(run.fight.phase, tekken::t4::Phase::Won(_)) {
             (self.t4, self.scene) = (None, None);
             if let Some(f) = self.t4front.as_mut() {
                 f.brawl_again(setup);
@@ -7964,8 +7976,12 @@ impl App {
             (None, Some(scene)) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_mut() else { return };
                 run.sync_force_models(r);
+                let mut cloth = std::mem::take(&mut run.cloth);
                 for (f, k, model) in run.visible_models() {
-                    let (pose, place) = f.pose(k);
+                    let (mut pose, place) = f.pose(k);
+                    if let Some(c) = cloth.get_mut(k) {
+                        f.sway(k, c, run.frame as u64, &mut pose, place);
+                    }
                     let skin = f.character(k).skin_matrices(&pose, place);
                     r.update_bones(model, &skin);
                     if let Some((first, v)) = f.cloth_vertices(k, &skin) {
@@ -7973,6 +7989,7 @@ impl App {
                         r.update_vertices(model, first, &v);
                     }
                 }
+                run.cloth = cloth;
                 // (the camera 0x1CCBF00's projection +0xC4: 640.49 for the 224 rows over the picture's middle, PCSX2;
                 // +0xC0 686.24 for its 320 columns, 50 degrees across the 4:3 picture)
                 let (e, t, fov) = run.fight.camera();
@@ -8576,6 +8593,21 @@ impl App {
                     let n = n + if won { r.fight.wins[0] as usize } else { 0 };
                     (n, after, matches!(r.fight.phase, Phase::Replay(..)), self.t4front.as_ref().and_then(|f| f.survival_rank(n)))
                 });
+                // The winner's count (0x1EB378), its side and wins: SURVIVAL's, and two players' VS session's (+0x27), this match's
+                // from its win pose on; none in the replay
+                let t4_streak = match t4_survival {
+                    Some((n, after, replay, _)) => (after && !replay).then_some((0, n as u32)),
+                    None => self.t4front.as_ref().zip(self.t4.as_ref()).filter(|(_, r)| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Vs)).and_then(|(f, r)| {
+                        use crate::rules::t4::Phase;
+                        let t = &r.fight;
+                        match t.phase {
+                            Phase::Replay(..) => None,
+                            Phase::Result(..) | Phase::Won(_) => Some(t.decided().map_or(f.streak, |w| t4front::streak(f.streak, w))),
+                            _ => Some(f.streak),
+                        }
+                    }),
+                }
+                .filter(|s| s.1 > 0);
                 // TRAINING's drill (0x1D4318): the row to do (its number, the drill's rows), the clock (mm:ss:cc from 150
                 // frames on, 0x1E9FC0; 99:59:99 at most) and the row's name and commands (a chain's rows' first: +0x2C's list),
                 // none once done
@@ -8668,7 +8700,7 @@ impl App {
                         // (PCSX2: SURVIVAL's WINS:n (WIN:1) in green and SURVIVAL over the bars, through the result and the
                         // replay too (t4eng27), and the count big bottom left from a won K.O. through the next fight, none in the
                         // replay)
-                        if let Some((n, after, replay, rank)) = t4_survival.filter(|s| *labels || s.1) {
+                        if let Some((n, _, _, rank)) = t4_survival.filter(|s| *labels || s.1) {
                             let v = art::Screen::fit(ctx.content_rect());
                             let wins = if n == 1 { "WIN:1".to_string() } else { format!("WINS:{n}") };
                             t4front::glyphs(&painter, &v, art, t4_root, doc, &wins, 23, (Some(166.0), 11.0), 0.52, egui::Color32::from_rgb(55, 230, 150));
@@ -8680,11 +8712,15 @@ impl App {
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &label, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(255, 255, 112));
                             }
                             t4front::glyphs(&painter, &v, art, t4_root, doc, "SURVIVAL", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
-                            if after && !replay {
-                                let big = if n == 1 { "WIN: 1".to_string() } else { format!("WINS:{n}") };
-                                let mid = 34.0 + big.chars().count() as f32 * 27.0 * 0.9 / 2.0;
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, &big, 23, (Some(mid), 398.0), 0.9, egui::Color32::from_rgba_unmultiplied(160, 200, 205, 200));
-                            }
+                        }
+                        // (P1's at the left, P2's so far from the right as its digits need)
+                        if let Some((side, n)) = t4_streak {
+                            let v = art::Screen::fit(ctx.content_rect());
+                            let big = if n == 1 { "WIN: 1".to_string() } else { format!("WINS:{n}") };
+                            let digits = n.to_string().len() as f32;
+                            let left = if side == 0 { 34.0 } else { 552.0 - 34.0 * (digits + 1.0) };
+                            let mid = left + big.chars().count() as f32 * 27.0 * 0.9 / 2.0;
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, &big, 23, (Some(mid), 398.0), 0.9, egui::Color32::from_rgba_unmultiplied(160, 200, 205, 200));
                         }
                         // (PCSX2 t4eng28: TRAINING where SURVIVAL is; the row's number big and its drill's rows top left, the clock
                         // top right, the row's box at the bottom; only TRAINING once the drill is done)

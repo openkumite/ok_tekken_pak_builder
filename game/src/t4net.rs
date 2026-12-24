@@ -422,7 +422,8 @@ impl State {
         self.playback.iter().flat_map(|p| &p.history).enumerate().map(|(k, s)| (format!("{}P", k + 1), s)).collect()
     }
     fn done(&self) -> bool {
-        self.end >= if self.force.is_some() { 120 } else { 300 }
+        // (past the prediction window: late inputs settle first)
+        self.end >= if self.force.is_some() { 120 } else { 30 }
     }
     pub fn playback_step(&mut self) {
         let Some(p) = self.playback.as_mut() else { return };
@@ -461,7 +462,7 @@ impl State {
         } else {
             self.step(i.pads);
         }
-        // The outcome is held much longer than the prediction window. Late
+        // The outcome is held longer than the prediction window. Late
         // inputs cannot change it by the time the room changes session.
         if self.force.as_ref().map_or_else(|| matches!(self.phase, T4Phase::Won(_)), |f| f.over.is_some()) {
             self.end += 1;

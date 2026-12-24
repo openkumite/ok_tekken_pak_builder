@@ -205,6 +205,16 @@ fn quad(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, file: 
     painter.add(m);
 }
 
+/// The VS session's streak after a match `winner` won (None: drawn, 0x1DEA30): one more, at most 999, or the other side's
+/// first (0x1DEA68).
+pub fn streak((side, n): (usize, u32), winner: Option<usize>) -> (usize, u32) {
+    match winner {
+        Some(w) if w == side => (w, (n + 1).min(999)),
+        Some(w) => (w, 1),
+        None => (side, 0),
+    }
+}
+
 /// A rectangle of the screen in one colour (fades).
 /// A line of the glyph font (hud.json's `banners.glyphs`: type 2's 30 x 30 glyphs 27 apart, at `scale`) in palette
 /// `palette` times `tint`, its middle at (`x`, `y`) (`x` None: the screen's).
@@ -1387,14 +1397,15 @@ pub struct Options {
     pub soft: bool,
     pub display: [i32; 2],
     /// EXTRA FIGHTERS (OpenKumite's own, GAME OPTIONS' last row with the Tekken Tag Tournament pack): its fighters on the
-    /// select's second page.
+    /// select's second page; on by default. (Saved under a new name: saves before that hold the old default, off.)
+    #[serde(rename = "ttt_fighters")]
     pub extra_fighters: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         // shortcut: AUTO SAVE on (a fresh PS2 card's is off) so that nothing is lost by default; SOFT has no picture filter
-        Options { rounds: 2, time: 2, guard_damage: false, cursor_hold: false, quick: false, mono: false, bgm: 10, se: 10, auto_save: true, soft: true, display: [0, 0], extra_fighters: false }
+        Options { rounds: 2, time: 2, guard_damage: false, cursor_hold: false, quick: false, mono: false, bgm: 10, se: 10, auto_save: true, soft: true, display: [0, 0], extra_fighters: true }
     }
 }
 
@@ -1742,6 +1753,8 @@ pub struct Front {
     seed: u32,
     /// The wins of the VS session (P1, P2, draws).
     wins: [u32; 3],
+    /// The side that won the VS session's last match and its wins in a row (0x35A460, gp-0x5310).
+    pub streak: (usize, u32),
     /// The fight UI's document (`t4/ui/hud.json`: the banners' font for the VS screen's title).
     pub hud: Value,
     /// A movie to play now (`t4/video/NN`; taken by the app), then this front end again.
@@ -1997,6 +2010,7 @@ impl Front {
             music: None,
             music_new: false,
             wins: [0; 3],
+            streak: (0, 0),
             hud: tekken_sim::data::load(&root.join("t4/ui/hud.json")).unwrap_or_default(),
             movie: None,
             bg: None,
@@ -2212,6 +2226,8 @@ impl Front {
     }
 
     fn mode_select_at(&mut self, cursor: usize) {
+        // (0x1E1390: a mode entered from here starts a new streak)
+        self.streak = (0, 0);
         self.screen = Screen::Mode { cursor, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(cursor, 2, 0)], diff: None };
         (self.music, self.music_new, self.bg) = (None, true, None);
     }
@@ -2341,7 +2357,13 @@ impl Front {
         }
         if mode == Mode::Vs {
             self.wins[winner.unwrap_or(2)] += 1;
+            self.streak = streak(self.streak, winner);
         }
+        self.select_again(mode, last);
+    }
+
+    /// The select with the last match's fighters under the cursors.
+    pub fn select_again(&mut self, mode: Mode, last: [usize; 2]) {
         let cell = |r: usize| r.checked_sub(EXTRA_ROSTER).map_or_else(|| CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9), |i| 20 + i);
         self.select(mode, [cell(last[0]), cell(last[1])]);
     }
@@ -6371,6 +6393,15 @@ mod tests {
     }
 
     #[test]
+    fn a_streak_is_the_last_winners_and_a_draw_ends_it() {
+        let after = |w: &[Option<usize>]| w.iter().fold((0, 0), |s, &w| streak(s, w));
+        assert_eq!(after(&[Some(0), Some(0)]), (0, 2));
+        assert_eq!(after(&[Some(0), Some(0), Some(1)]), (1, 1));
+        assert_eq!(after(&[Some(1), None]).1, 0);
+        assert_eq!(streak((1, 999), Some(1)), (1, 999));
+    }
+
+    #[test]
     fn a_challenger_brings_both_teams_select_then_a_two_player_ladder() {
         // (PCSX2 t4eng28 j0-j6: P2's START in a battle, A NEW CHALLENGER!!, each side's size P1's so far)
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
@@ -6589,6 +6620,16 @@ mod tests {
         }
     }
 
+    /// On by default, for a save from before that (its `extra_fighters` false) too; turned off, it stays off.
+    #[test]
+    fn extra_fighters_are_on_until_turned_off() {
+        assert!(Options::default().extra_fighters);
+        let read = |s: &str| serde_json::from_str::<Options>(s).unwrap_or_else(|e| panic!("{e}"));
+        assert!(read(r#"{"rounds": 3, "extra_fighters": false}"#).extra_fighters);
+        let off = Options { extra_fighters: false, ..Options::default() };
+        assert_eq!(read(&serde_json::to_string(&off).unwrap_or_default()), off);
+    }
+
     #[test]
     fn extra_fighters_are_the_selects_second_page() {
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
@@ -6602,6 +6643,7 @@ mod tests {
         };
         let cell = |f: &Front| if let Screen::Select { sides, .. } = &f.screen { sides[0].cell } else { usize::MAX };
         // (off: right of the last column wraps on its page; on: the extras' page, its empty cells passed over)
+        f.progress.options.extra_fighters = false;
         f.select(Mode::Vs, [11, 10]);
         (0..40).for_each(|_| f.step([Pad::default(); 2], false));
         press(&mut f, right);
@@ -6630,6 +6672,7 @@ mod tests {
         f.extras = (0..3).map(|i| ExtraFighter { record: 573 + i, name: String::new(), face: String::new(), portrait: String::new() }).collect();
         let extra = |r: usize| r >= EXTRA_ROSTER;
         // (off: the cast only, in every ladder)
+        f.progress.options.extra_fighters = false;
         let l = f.new_ladder(Mode::Arcade, 0);
         assert!(!l.fights.iter().any(|x| extra(x.0)));
         f.progress.options.extra_fighters = true;

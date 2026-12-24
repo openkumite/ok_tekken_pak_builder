@@ -26,7 +26,7 @@ pub struct Extra {
     history: VecDeque<(tekken::Snapshot, tekken::head::TagLook)>,
     gaze: tekken::head::TagLook,
     /// A round move under way (intro, win, lose): its frames left.
-    busy: u32,
+    pub(super) busy: u32,
     /// This frame's blows it gave or took, as its own game's sound player takes them (it is actor 0, the other 1), and
     /// that player's state.
     pub hits: Vec<tekken_sim::HitEvent>,
@@ -622,6 +622,15 @@ impl T4Fight {
         Some((pose, place))
     }
 
+    /// A TTT fighter's hair, belts and skirts in its drawn `pose`, moved by its own game's rule ([`tekken::Cloth`]) once a
+    /// drawn game `frame`, over the floor it stands on and before the arena's walls.
+    pub fn sway(&self, k: usize, cloth: &mut tekken::Cloth, frame: u64, pose: &mut [Mat4], place: Mat4) {
+        let Some(x) = self.extra.get(k).and_then(Option::as_ref) else { return };
+        let floor = Mat4::from_translation(Vec3::NEG_Y * self.floor_y(k) / tekken::UNITS);
+        let walls = x.game.fight.walls.as_ref().map_or(&[][..], |w| &w.segments[..]);
+        cloth.apply(&x.game.bodies[0].character, frame, floor * place, pose, walls);
+    }
+
     /// Side `k`'s TTT fighter's pose and placement (m) at [`TTT_SCALE`] about its feet.
     fn extra_rig(&self, k: usize) -> Option<(Vec<Mat4>, Mat4)> {
         let g = &self.extra[k].as_ref()?.game;
@@ -654,6 +663,33 @@ mod tests {
             texts.extend(f.banners.iter().map(|b| b.text.clone()));
         }
         assert!(texts.iter().any(|t| t == "ANNA") && texts.iter().any(|t| t == "WINS") && !texts.iter().any(|t| t == "PAUL"), "{texts:?}");
+    }
+
+    /// `OK_T4_PACK` and `OK_TTT_ASSETS`: Anna's hair and dress lag behind her walk, in one piece, and rest when she stands.
+    #[test]
+    fn a_ttt_fighters_hair_sways() {
+        let (Some(t4), Some(ttt)) = (std::env::var_os("OK_T4_PACK"), std::env::var_os("OK_TTT_ASSETS")) else { return };
+        let root = std::path::Path::new(&t4).join("assets");
+        let mut f = T4Fight::load(&root, [0, 0], [1, 1], None, Arc::default()).unwrap();
+        let assets = ok_pak_assets::Assets::new(std::path::Path::new(&ttt)).unwrap();
+        f.set_extra(0, tekken::Game::load(&assets, [573, 573]).unwrap(), "ANNA".into(), None);
+        f.phase = Phase::Fight;
+        let mut cloth = tekken::Cloth::default();
+        // (the farthest a swaying node's end turned from its place in the motion, m)
+        let mut turned = |f: &T4Fight, frame: u64| {
+            let (still, place) = f.pose(0);
+            let mut pose = still.clone();
+            f.sway(0, &mut cloth, frame, &mut pose, place);
+            assert!(pose.iter().all(|m| m.is_finite()));
+            (f.character(0).cloth.iter()).map(|c| pose[c.node].transform_point3(Vec3::X * c.length).distance(still[c.node].transform_point3(Vec3::X * c.length))).fold(0.0, f32::max)
+        };
+        let mut most = 0.0f32;
+        for frame in 0..240 {
+            f.step([Pad { left: frame / 30 % 2 == 0, right: frame / 30 % 2 == 1, ..Pad::default() }, Pad::default()]);
+            most = most.max(turned(&f, frame));
+        }
+        eprintln!("Anna's farthest sway {most:.3} m");
+        assert!((0.02..1.0).contains(&most), "{most}");
     }
 
     /// `OK_T4_PACK` and `OK_TTT_ASSETS`: a TTT fighter walking back is stopped by the arena's walls (a walk grid
