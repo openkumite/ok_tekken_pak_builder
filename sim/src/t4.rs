@@ -401,7 +401,7 @@ impl MoveList {
         &l[..l.iter().position(|c| c[0] == 0).unwrap_or(l.len())]
     }
 
-    fn alias(&self, k: u32) -> u32 {
+    pub fn alias(&self, k: u32) -> u32 {
         match &self.home {
             Some(h) => h.alias(k) | OWN,
             None => self.moves.aliases.get(k as usize).copied().unwrap_or(0),
@@ -943,7 +943,11 @@ pub struct Fighter {
     /// gave the objects (0x1B7AB0: object, frames).
     wall_brk: std::sync::Arc<[Option<usize>]>,
     head_on: f32,
+    /// The touched wall's angle as [`Self::head_on`] was raised (+0x290 then), and the objects touched before my move's
+    /// first active frame (0x1B7A30, +0x110: object, frames, that angle): given on it.
+    head_wall: u16,
     broke: Vec<usize>,
+    owed: Vec<(usize, u32, u16)>,
     took: u16,
     smash: bool,
     brk_hits: Vec<(usize, u32)>,
@@ -1038,6 +1042,7 @@ fn wall_point(
     yaw: u16,
     heading: u16,
     head_on: &mut f32,
+    head_wall: &mut u16,
     touched: &mut Vec<(usize, f32)>,
 ) -> Option<WallHit> {
     use std::f32::consts::TAU;
@@ -1114,7 +1119,10 @@ fn wall_point(
                 let within = |lo: u32, w: u32| s.wrapping_sub(lo) < w;
                 out.bits |= u8::from(!(0x4390..=0xFC6F).contains(&s)) | u8::from(within(0x3C71, 0x471F)) << 1 | u8::from(within(0x7C71, 0x471F)) << 2 | u8::from(!(0x390..=0xBC70).contains(&s)) << 3;
                 out.wall.get_or_insert(wall as u16);
-                *head_on = head_on.max((1.3 - off as f32 / 9104.0).min(1.0));
+                let straight = (1.3 - off as f32 / 9104.0).min(1.0);
+                if straight >= *head_on {
+                    (*head_on, *head_wall) = (straight, wall as u16);
+                }
             }
             out.point = [x[0], out.point[1], x[2]];
             (moved, object.1) = (true, true);
@@ -1159,7 +1167,7 @@ impl Fighter {
             let was = d;
             for (old, at) in before.into_iter().zip(after) {
                 let next = [at[0] + d[0], at[1], at[2] + d[1]];
-                if let Some(h) = wall_point(&self.walls, &[], next, old, WALL_RADII[0], at, 0, 0, &mut 0.0, &mut Vec::new()) {
+                if let Some(h) = wall_point(&self.walls, &[], next, old, WALL_RADII[0], at, 0, 0, &mut 0.0, &mut 0, &mut Vec::new()) {
                     d[0] += h.point[0] - next[0];
                     d[1] += h.point[2] - next[2];
                 }
@@ -1485,7 +1493,7 @@ impl Fighter {
         for _ in 0..100 {
             let mut moved = false;
             for k in (0..6).filter(|&k| !soldier || k == 0 || k == 5) {
-                let h = wall_point(&walls, &brk, p[k], last[k], WALL_RADII[k], start[0], self.yaw, heading, &mut self.head_on, &mut touched);
+                let h = wall_point(&walls, &brk, p[k], last[k], WALL_RADII[k], start[0], self.yaw, heading, &mut self.head_on, &mut self.head_wall, &mut touched);
                 for (o, head_on) in touched.drain(..) {
                     if let Some(f) = self.wall_break(l, o, head_on) {
                         self.brk_hits.push((o, f));
@@ -1726,9 +1734,10 @@ impl Fighter {
 
     /// What breakable object `o`'s walls moving me give it (0x1B7AB0, `head_on` my +0x208 then): with my move's damage
     /// (+0x152) x 1.5 or my last hit's (+0x166), whichever is larger, 4 x that x `head_on`, less as my reaction goes on
-    /// (frames 10-40: by (frame - 10) / 30), none while my own move is active; once a move for each object (+0xEC, 3
-    /// kept). Effect 0x5C's break at once (+0x192) gives 100000 when the rest gives none. None: nothing given.
-    /// shortcut: the log of its hits (0x1B7A30: +0x110) and the sound 0x700D (gp-0x6A9C) are left out; upgrade with them.
+    /// (frames 10-40: by (frame - 10) / 30), else only while my own move is active: touched before, they are owed till
+    /// its first active frame ([`Self::pay_walls`]), after it none; once a move for each object (+0xEC, 3 kept).
+    /// Effect 0x5C's break at once (+0x192) gives 100000 when the rest gives none. None: nothing given.
+    /// shortcut: the sound 0x700D (gp-0x6A9C) is left out; upgrade with it.
     fn wall_break(&mut self, l: &MoveList, o: usize, head_on: f32) -> Option<u32> {
         let at_once = self.smash.then_some(100_000);
         let d = ((self.dmg as f32 * 1.5) as i32).max(i32::from(self.took));
@@ -1740,14 +1749,33 @@ impl Fighter {
         let k = if self.took != 0 {
             (self.frame as f32 - 10.0) / 30.0
         } else if (act & 0xFF..=act >> 8 & 0xFF).contains(&self.frame) {
-            1.0
-        } else {
             0.0
+        } else {
+            if self.frame < act & 0xFF && self.owed.len() < 4 && !self.owed.iter().any(|w| w.0 == o) {
+                self.owed.push((o, frames, self.head_wall));
+            }
+            1.0
         };
         if self.broke.len() < 3 {
             self.broke.push(o);
         }
         Some((frames as f32 * (1.0 - k.clamp(0.0, 1.0))) as u32)
+    }
+
+    /// On my move's first active frame the objects touched before it take their frames (0x1B9760), those I still face
+    /// within 50 degrees.
+    fn pay_walls(&mut self, l: &MoveList) {
+        let first = l.word(self.mv, 12).unwrap_or(0) & 0xFF;
+        if first == 0 || self.frame != first {
+            return;
+        }
+        let turn = (self.turn20.rem_euclid(std::f32::consts::TAU) * 65535.0 / std::f32::consts::TAU) as i32 as u16;
+        for (o, frames, wall) in std::mem::take(&mut self.owed) {
+            let off = turn.wrapping_sub(0x8000).wrapping_sub(wall) as i16;
+            if (if off < 0 { !off } else { off }) < 0x2390 {
+                self.brk_hits.push((o, frames));
+            }
+        }
     }
 
     /// The attack aim (0x187808's start, ok_tekken4_converter `ik::State::run`): the limbs' offsets fade (x 0.9); a move's
@@ -2250,6 +2278,7 @@ impl Fighter {
     /// live volumes (+0x26B) and the counter window (+0x261) of this frame, homing (+0x172), the move's own movement
     /// (+0x16), the pushback (+0x2BC), the juggle's height (0x1AFB20), then the hips' copy and the pose.
     fn update(&mut self, l: &MoveList, opp: [f32; 3]) {
+        self.pay_walls(l);
         // (0x1B1138 / 0x1B12C0: no face for TEKKEN FORCE's soldier, +0x4C)
         if l.character != 20 {
             self.face.step(&l.faces, self.speed as f32 / 4096.0);
@@ -2796,7 +2825,7 @@ impl Fighter {
         self.level = l.word(to, 2).unwrap_or(0) as u16;
         (self.other, self.view, self.with_pair) = ((None, 1, 1), 0, (true, false));
         // (0x1A2A7C, 0x1A2A94)
-        (self.broke, self.smash) = (vec![], false);
+        (self.broke, self.owed, self.smash) = (vec![], vec![], false);
         // (0x1A4360) +0xAC / +0xB4 from the frame and the time, +0xCC = +0x14A x 4096
         (self.dir, self.speed, self.clock[0], self.clock[1]) = (dir, dir * 0x1000, frame as i32 * 0x1000, 0x1000);
         self.mark = [self.opp_hips[0] as i32, self.opp_hips[2] as i32];
@@ -6685,11 +6714,12 @@ mod tests {
         let wall: Wall = ([[-1000.0, -500.0, -2000.0], [-1000.0, -500.0, 2000.0], [-1000.0, 3000.0, 2000.0], [-1000.0, 3000.0, -2000.0]], [1.0, 0.0, 0.0]);
         let walls = [wall, (wall.0.map(|c| [c[0], c[1], -c[2]]), wall.1)];
         let hips = [-800.0, 900.0, 0.0];
-        let test = |p: [f32; 3], last: [f32; 3], heading: u16| walls.iter().find_map(|w| wall_point(std::slice::from_ref(w), &[], p, last, 150.0, hips, 0x4000, heading, &mut 0.0, &mut vec![]));
+        let test =
+            |p: [f32; 3], last: [f32; 3], heading: u16| walls.iter().find_map(|w| wall_point(std::slice::from_ref(w), &[], p, last, 150.0, hips, 0x4000, heading, &mut 0.0, &mut 0, &mut vec![]));
         let hit = test([-900.0, 900.0, 0.0], [-800.0, 900.0, 0.0], 0xC000).unwrap();
         // (a breakable object's quad: what moved the point, head-on; 0x1B8668 / 0x1B8924)
         let (mut head_on, mut touched) = (0.0, vec![]);
-        wall_point(&walls, &[Some(3), Some(3)], [-900.0, 900.0, 0.0], [-800.0, 900.0, 0.0], 150.0, hips, 0x4000, 0xC000, &mut head_on, &mut touched);
+        wall_point(&walls, &[Some(3), Some(3)], [-900.0, 900.0, 0.0], [-800.0, 900.0, 0.0], 150.0, hips, 0x4000, 0xC000, &mut head_on, &mut 0, &mut touched);
         assert_eq!((head_on, touched), (1.0, vec![(3, 1.0)]));
         assert!((hit.point[0] + 849.0).abs() < 0.01 && hit.point[2].abs() < 0.01, "{:?}", hit.point);
         assert_eq!((hit.bits, hit.wall), (4, Some(0x4000)));

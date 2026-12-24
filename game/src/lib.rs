@@ -8185,6 +8185,9 @@ impl App {
                                 _ => {}
                             }
                         }
+                        if f.attack_shown() {
+                            out.push(("ATTACK".into(), 3, [188.0, 112.0]));
+                        }
                         for (k, e) in f.enemies.iter().enumerate() {
                             let (Some(e), Some(a)) = (e.as_ref().filter(|e| e.dead), f.melee.actors.get(2 + k)) else { continue };
                             if let Some([x, y]) = at(glam::Vec3::from(a.hips)) {
