@@ -14,8 +14,7 @@
 //! updates (turn modes, homing, pushback, the juggle's height 0x1AFB20), the poses, push-out and hits (the launch
 //! 0x1B17C8, the throws' classes by the side +0x88), the walks at its end (the break presses).
 //!
-//! shortcut: no chip or start-up damage bonus;
-//! the trigonometry in host f32 through `detmath` (the PS2's FPU rounds toward zero: within 0.05 mm on the converter's
+//! shortcut: the trigonometry in host f32 through `detmath` (the PS2's FPU rounds toward zero: within 0.05 mm on the converter's
 //! traces). Upgrade with the rules the Tekken 4 RE decodes (PLAN.md phase 3).
 
 pub mod cpu;
@@ -859,6 +858,10 @@ pub struct Fighter {
     /// The last frame whose timed commands ran (+0x98), the move's time (+0x9C) and its value before (+0x9E).
     timed: u32,
     time: (u32, u32),
+    /// The throw's count of the move before (+0x14E).
+    pair_was: i16,
+    /// The blow that sent me flying (+0x2E6: its frame, a flying body's own handed on): one blow's bodies pass each other.
+    blow: u16,
     /// The frames since the switch (+0xA2: 1 at a switch, one more each step: 0x1A2860).
     ticks: u32,
     /// The motion speed +0xCC (4096 a frame a step; 0x1000 at a switch, effects 0x6A / 0x6B) and what it sums: the frame
@@ -2979,6 +2982,7 @@ impl Fighter {
             (self.recover, self.stun) = (r.min(300), self.stun.clamp(0x22, 0x42));
         }
         // (0x1A41D4, after the turn) a throw's count
+        self.pair_was = self.pair;
         self.pair = match opt & 0x3C00 {
             0x1800 => self.pair.max(0) + 1,
             0x1C00 => self.pair.min(0) - 1,
@@ -4565,7 +4569,7 @@ impl Fight {
         for i in order {
             let [a, b] = &mut self.p;
             let (s, o) = if i == 0 { (a, b) } else { (b, a) };
-            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0), struck[i]);
+            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0), struck[i], None);
         }
     }
 }
@@ -5644,12 +5648,16 @@ fn move_step(f: &mut Fighter, o: &Fighter, [lf, lo]: [&MoveList; 2], own: &MoveL
 
 /// Side `s`'s walk (0x1A6970's per side, 0x1A6508 / 0x1A5660) against `o` with its pad: `own` / `lent` its lists then
 /// the opponent's; `lent_o`: `o` played my list as it struck.
-fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList; 2], pad: u16, lent_o: bool) {
+/// `from`: the hips of the one that struck me when it is not `o`, the reaction's side by them (0x1A6554).
+fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList; 2], pad: u16, lent_o: bool, from: Option<[f32; 3]>) {
     // (0x1A6508: the throw damage's kind +0x26C cleared, so the walk's entries set next frame's)
     s.throw_dmg = (0, 0);
     // (0x1A6588: the reaction a move of the hitter's list, a shortcut my own)
     // (the side the walk picks it by: 0x1A5660 after the push-out)
-    s.look(if s.borrowed { lent[0] } else { own[0] }, o.hips);
+    s.look(if s.borrowed { lent[0] } else { own[0] }, from.unwrap_or(o.hips));
+    if from.is_some() {
+        s.react = s.react.map(|r| [r[usize::from(s.side) & 3]; 4]);
+    }
     if let Some((r, _)) = s.react.and_then(|r| r.get(usize::from(s.side)).copied().flatten()) {
         s.borrowed = r & 0x8000 == 0 && !lent_o;
     }
@@ -5726,7 +5734,8 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     } else {
         d
     };
-    let k = if o.juggle != 0 { 40 } else { 80 };
+    // (0x1A4BA8: in TEKKEN FORCE 40 % for a human's fighter alone)
+    let k = if o.juggle != 0 && !(o.force && (o.cpu || o.body == 3)) { 40 } else { 80 };
     // (guarded: the chip +0x2A with GUARD DAMAGE (0x197C38) or the attacker's +0x2C8, d / 10 + 2, 0x1A4A5C; PCSX2
     // t4eng34: Kazuya's 30 guarded took 5)
     let d = if guarded {
@@ -5785,6 +5794,32 @@ fn strike(s: &mut Fighter, o: &mut Fighter, oi: usize, ls: &MoveList, lo: &MoveL
     o.rec = rec;
     (o.struck, o.struck_now) = (true, true);
     Some((d, guarded, damage & 0x3FFF))
+}
+
+/// TEKKEN FORCE: a throw's fighter `s` runs into `o`, who stands by (0x1A5EC8): once a move, 1 damage (0x1A6108) and the
+/// reaction of the hit of shortcut 0x20's move in `l`, 1P's own list (0x1A604C). True if the hit counts as clean (+0x257).
+fn bowl(s: &mut Fighter, o: &mut Fighter, oi: usize, l: &MoveList) -> Option<bool> {
+    let id = Some(oi as u8);
+    if s.done.contains(&id) {
+        return None;
+    }
+    let rx = l.word(l.dest(0x8020), 6).and_then(|h| l.moves.hits.get(h as usize))?[2];
+    if let Some(e) = s.done.iter_mut().find(|e| e.is_none()) {
+        *e = id;
+    }
+    // (0x1A4914: a thrower's move of no damage sets +0x2F alone, no guard, no launch)
+    let (blow, state) = (s.dmg != 0, o.state());
+    let (guarded, counter) = (blow && o.guards(u32::from(s.level)), blow && o.counter);
+    let state = if blow { state } else { state & !0x400 };
+    let rec = l.moves.reactions.get(rx as usize).cloned().unwrap_or_default();
+    o.react = Some([0, 1, 2, 3].map(|side| reaction(&rec, guarded, false, counter, state, side, false).map(|(r, class)| (u32::from(r), u32::from(class)))));
+    o.rec = rec;
+    o.health -= 1;
+    (o.took, o.struck_by, o.counter_rec, o.strong, o.clean) = (1, 1, false, false, false);
+    (o.struck, o.struck_now) = (true, true);
+    // (0x1A62E8: kind 2 at its hips)
+    o.sparks.push(Spark { kind: 2, at: o.hips.map(|v| v as i32), dir: [0; 3], hit: true });
+    Some(blow && !guarded)
 }
 
 /// Effects 0x29-0x2B (0x1C1FF0..) set the opponent's +0x2D6 / +0x2D8 / +0x2DA, 0x3E-0x40 its +0x2DC (= += -=), 0x41-0x45

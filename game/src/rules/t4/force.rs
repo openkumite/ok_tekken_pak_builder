@@ -238,6 +238,8 @@ pub struct Force {
     kinds: Vec<(Arc<Character>, Arc<MoveList>)>,
     /// A type's model with another's list (type, list, the list on the model's skeleton and size), made at a placing.
     mixed: Vec<(usize, usize, Arc<MoveList>)>,
+    /// The lists lent in the last step (the borrower's, the lender's, [`MoveList::lent`]).
+    lent: Vec<(Arc<MoveList>, Arc<MoveList>, Arc<MoveList>)>,
     /// The soldiers' bodies two by two (records 2k, 2k + 1) with a separate visibility flag per record.
     pub pairs: Vec<T4Fight>,
     pub melee: Melee,
@@ -603,6 +605,7 @@ impl T4Fight {
             stage: Arc::new(stage),
             kinds,
             mixed: Vec::new(),
+            lent: Vec::new(),
             pairs,
             melee,
             enemies: vec![None; RECORDS],
@@ -1333,15 +1336,18 @@ impl T4Fight {
             let own: Vec<&MoveList> = lists.iter().map(|l| &**l).collect();
             // (one playing its foe's list after a throw (+0xB8): that list lent, as TAG BRAWL's, so its own moves take it
             // home and it turns to its next foe again)
-            // shortcut: built from the frame's start, so a throw's first frame plays the own list; upgrade if a
-            // throw's start shows it
-            let borrowed: Vec<Option<MoveList>> = (0..n)
-                .map(|i| {
-                    let j = f.melee.facing(i);
-                    (f.melee.actors[i].borrowed && lists[i].character != lists[j].character).then(|| lists[j].lent(lists[i].clone()))
+            // (made when the step first asks, a throw's first frame too; kept while in use, a copy is 4 MB)
+            let made: Vec<std::cell::OnceCell<Arc<MoveList>>> = vec![std::cell::OnceCell::new(); n * n];
+            let kept = std::mem::take(&mut f.lent);
+            let lent = |i: usize, j: usize| -> &MoveList {
+                if lists[i].character == lists[j].character {
+                    return own[i];
+                }
+                made[i * n + j].get_or_init(|| {
+                    let old = kept.iter().find(|k| Arc::ptr_eq(&k.0, &lists[i]) && Arc::ptr_eq(&k.1, &lists[j]));
+                    old.map_or_else(|| Arc::new(lists[j].lent(lists[i].clone())), |k| k.2.clone())
                 })
-                .collect();
-            let lent = |i: usize, _j: usize| -> &MoveList { borrowed.get(i).and_then(Option::as_ref).unwrap_or(own[i]) };
+            };
             // (held, the players' pads are none, their first frame a tap of left unless they stand: a run ends, 0x19F688)
             let tap = f.hold != 0 && !f.held;
             f.held = f.hold != 0;
@@ -1419,6 +1425,12 @@ impl T4Fight {
             idle.dedup();
             let cpus: Vec<_> = idle.iter().map(|&a| f.melee.cpu[a].take()).collect();
             f.melee.step(&own, &lent, &pads);
+            for (k, l) in made.iter().enumerate().filter_map(|(k, l)| Some((k, l.get()?))) {
+                let (home, of) = (&lists[k / n], &lists[k % n]);
+                if !f.lent.iter().any(|k| Arc::ptr_eq(&k.0, home) && Arc::ptr_eq(&k.1, of)) {
+                    f.lent.push((home.clone(), of.clone(), l.clone()));
+                }
+            }
             idle.iter().zip(cpus).for_each(|(&a, c)| f.melee.cpu[a] = c);
             // (1P's move's name, kept while 1P stays in that move)
             let p = &f.melee.actors[0];
@@ -1632,12 +1644,11 @@ impl T4Fight {
                     f.popups.push(Popup { kind: 0, value: 10, at, left: 30, row: 0 });
                 }
             }
-            let by = f.melee.facing(a);
-            if Self::force_list(f, self, by).word(f.melee.actors[by].mv, 2).is_some_and(|w| w >> 8 & 0xFF == 0x0A) {
-                f.chain += 1;
-                (f.chain_left, f.chain_flash) = (0x80, 0x80);
-                f.score += if f.chain < 10 { f.chain * 100 } else { 1000 };
-            }
+        }
+        for _ in 0..f.melee.chained {
+            f.chain += 1;
+            (f.chain_left, f.chain_flash) = (0x80, 0x80);
+            f.score += if f.chain < 10 { f.chain * 100 } else { 1000 };
         }
         f.score = f.score.min(999_999);
     }
@@ -1955,6 +1966,11 @@ impl T4Fight {
         };
         let clear = held(want, 900.0);
         let mut eye = f.group.map_or(clear, |g| held(g.eye.with_y(aim.y).lerp(clear, 0.08), 200.0));
+        // (a wall come between them at a corner: round it over a few frames, not in one)
+        if let Some(g) = f.group {
+            let from = g.eye.with_y(eye.y);
+            eye = from + (eye - from).clamp_length_max(400.0);
+        }
         let height = aim.y + 1850.0 + (4250.0 - eye.distance(aim)).max(0.0) * 0.35;
         eye.y = f.group.map_or(height, |g| g.eye.y + (height - g.eye.y) * 0.12);
         // (OpenKumite's own: a body at the eye (co-op's players, a soldier the eye was held behind) has it over its head:
@@ -2270,6 +2286,47 @@ mod tests {
         assert_eq!((w(707), w(1)[2], w(64)), ([0xA1F, 0x0D14_0D03, 0x1601], 0x1901, [0x40_0412, 0x0108_0008, 0xE0C]));
     }
 
+    /// `OK_T4_PACK=… cargo test --release force_bodies_bowl`: stage 1's soldiers crowded round Kazuya's launchers and
+    /// throws: a flying one knocks others down and links the CHAIN (0x1A71B8), a throw those standing by, for 1 damage
+    /// (0 guarded or in the air: 80 %)
+    /// (0x1A5EC8, 0x1A6108); both by the player's list's own reactions.
+    #[test]
+    fn force_bodies_bowl() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let (mut chained, mut bowled) = (0, 0);
+        for (seed, script) in (1..=6).flat_map(|k| [(k, "f*12,f+1+2*3,n*50"), (k, "f*10,1+3*3,n*60,f*8,2+4*3,n*60")]) {
+            let mut f = T4Fight::load(&root, [14, 5], [3, 1], None, Default::default()).unwrap();
+            let (stage, kinds) = Force::load(&root, 12).unwrap();
+            f.force(stage, kinds);
+            f.force.as_mut().unwrap().melee.fight.rand.seed = seed * 7919;
+            let pads = tekken::parse_script(script).unwrap();
+            for k in 0..60 * 60 {
+                f.step_force(&[pads[k % pads.len()]]);
+                let g = f.force.as_ref().unwrap();
+                if g.over.is_some() {
+                    break;
+                }
+                chained += g.melee.chained;
+                for &(s, o, d, guarded) in &g.melee.hits {
+                    if s >= 2 && o >= 2 || g.melee.links.iter().any(|&(a, b)| [a, b].contains(&s)) {
+                        assert!(d <= 1, "actor {s} on {o}: {d}");
+                        // (a thrown one's body is where its throw puts it from the first frame on)
+                        let [p, q] = [s, o].map(|k| g.melee.actors[k].hips);
+                        let off = flat2(p[0] - q[0], p[2] - q[2]).sqrt();
+                        assert!(off < 2500.0, "actor {s} on {o} from {off} mm");
+                        bowled += u32::from(!guarded || g.melee.links.iter().any(|&(a, b)| [a, b].contains(&s)));
+                    }
+                }
+            }
+        }
+        eprintln!("chained {chained} bowled {bowled}");
+        assert!(chained > 0 && bowled > 0, "chained {chained} bowled {bowled}");
+    }
+
     /// `OK_T4_PACK=… cargo test --release soldiers_keep_fighting -- --nocapture`
     #[test]
     fn soldiers_keep_fighting() {
@@ -2281,8 +2338,8 @@ mod tests {
         let video = "f,n*2,f*30,1,n*4,2,n*16,1+2,n*25";
         // (PCSX2's measurement t4ai2_s/ps/m.py: walking in two of four rounds of seven presses 7 frames apart)
         let mash = [true, true, false, false].map(|walk| ["1", "1", "2", "3", "4", "1", "2"].map(|b| if walk { format!("f+{b}*7,f*7") } else { format!("{b}*7,n*7") }).join(",")).join(",");
-        // PCSX2 (stage 1, MEDIUM; t4ai2_s/ps): stands of 250 frames at most idle (few runs: ours go from 210 to 650 by
-        // rand()'s seed, so the middle of nine is held to 400), 1090 mashing; lies of 111 frames at
+        // PCSX2 (stage 1, MEDIUM; t4ai2_s/ps): stands of 250 frames at most idle (one seed: ours go from 210 to 670 by
+        // rand()'s, still 56..74 % of the time against its 65 %, so the middle of nine is held to 400), 1090 mashing; lies of 111 frames at
         // most (the wake-up 0x1D1678 by 180); 3 soldiers at once attacking in 1.2 % of the frames mashing, 0 idle (the
         // PS2's Force has one player: the crowd is measured alone)
         let mut idle: Vec<u32> = (1..=9).map(|k| soldiers(&root, 1, 60 * 60, "n", k * 7919).0).collect();
