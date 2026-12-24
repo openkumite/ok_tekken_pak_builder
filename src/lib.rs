@@ -76,17 +76,19 @@ pub const T4: Input = Input {
     ..TTT
 };
 const T3_FIGHTERS: Input = Input { about: "PlayStation, USA (SLUS-00402). Its fighters who are not in the game join it. Optional.", required: false, optional: &[], ..T3 };
+/// The games' version is the builder's: OpenKumite offers a pak its new logic only when they differ.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GAMES: [Game; 3] = [
-    Game { id: "t3", name: T3.name, version: "1.0", data: 0, stage: None, inputs: &[T3, T2, CS, ARCADE] },
+    Game { id: "t3", name: T3.name, version: VERSION, data: 0, stage: None, inputs: &[T3, T2, CS, ARCADE] },
     Game {
         id: "ttt",
         name: TTT.name,
-        version: "1.0",
+        version: VERSION,
         data: 0,
         stage: None,
         inputs: &[TTT, T3_FIGHTERS, ARCADE, Input { about: "PlayStation 2, Europe (SCES-50878). Its arenas join the game's. Optional.", required: false, ..T4 }],
     },
-    Game { id: "t4", name: T4.name, version: "1.0", data: 0, stage: None, inputs: &[T4, TTT, T3_FIGHTERS, ARCADE] },
+    Game { id: "t4", name: T4.name, version: VERSION, data: 0, stage: None, inputs: &[T4, TTT, T3_FIGHTERS, ARCADE] },
 ];
 
 /// The ROM set's files by name.
