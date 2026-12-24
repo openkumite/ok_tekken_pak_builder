@@ -247,6 +247,8 @@ pub struct Flare {
     sun: glam::Vec3,
     strength: f32,
     discs: Vec<(usize, f32, f32)>,
+    /// The sun's height over the centre is taken this many times for the discs' growth (Tekken 4: 1.5).
+    tall: f32,
 }
 
 impl Flare {
@@ -268,7 +270,7 @@ impl Flare {
             return vec![];
         }
         let mut level = if reach >= 6000.0 { (8000.0 - reach) / 2000.0 } else { 1.0 };
-        let grow = if dy.abs() <= 2000.0 { 1.0 + (2000.0 - dy.abs()) * 0.00025 } else { 1.0 };
+        let grow = 1.0 + (2000.0 - dy.abs() * self.tall).max(0.0) * 0.00025;
         let toward = (self.sun - eye).normalize_or_zero();
         let near = blockers.iter().map(|p| ((*p - eye) * 1000.0).reject_from_normalized(toward).length_squared()).fold(1e10f32, f32::min);
         if near < 250_000.0 {
@@ -284,6 +286,36 @@ impl Flare {
             })
             .collect()
     }
+}
+
+/// Tekken 4's suns (its arenas' lights of group 2: Airport's, Beach's): the arena, the place (its mm) and the colour.
+const T4_SUNS: [(usize, glam::Vec3, [f32; 3]); 2] = [(0, glam::Vec3::new(-10072.72, 27713.03, 208_693.64), [0.6, 0.56, 0.42]), (5, glam::Vec3::new(438_399.0, 188_166.0, -286_688.0), [1.0; 3])];
+/// Its flare's discs (0x32BAE0: the picture of slot 6, the size, the alpha), laid as Tekken Tag's (0x241370).
+const T4_DISCS: [(usize, f32, f32); 9] = [(1, 0.67, 128.0), (1, 0.2, 113.0), (0, 0.33, 99.0), (0, 0.87, 67.0), (1, 0.4, 88.0), (1, 0.33, 99.0), (0, 1.2, 64.0), (1, 0.2, 113.0), (0, 0.53, 85.0)];
+
+/// Tekken 4's lens flare in arena `stage` at `place` (m): its discs just before the eye, over all, of the effects' cells
+/// from `cell`, the sun dimmed by the fighters' `blockers` (m). None but where an arena has a sun.
+fn t4_flare(stage: usize, place: glam::Mat4, cam: &Camera, aspect: f32, blockers: &[glam::Vec3], cell: u32) -> Vec<tekken::t4::fx::MistSprite> {
+    let Some((_, sun, [r, g, b])) = T4_SUNS.iter().find(|s| s.0 == stage) else { return Vec::new() };
+    let flare = Flare { sun: place.transform_point3(*sun / tekken::UNITS), strength: 1.0, discs: T4_DISCS.to_vec(), tall: 1.5 };
+    let view_proj = cam.projection(aspect) * cam.view();
+    let (back, forward) = (view_proj.inverse(), (cam.target - cam.eye).normalize_or_zero());
+    const DEPTH: f32 = 0.25;
+    // (a point of the screen, at the depth)
+    let on = |x: f32, y: f32| {
+        let ray = back.project_point3(glam::Vec3::new(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5)) - cam.eye;
+        cam.eye + ray * (DEPTH / ray.dot(forward))
+    };
+    (flare.quads(view_proj, aspect, cam.eye, blockers).into_iter())
+        .map(|(pic, [x, y, _, half], alpha)| tekken::t4::fx::MistSprite {
+            pos: on(x, y),
+            half: [on(x, y).distance(on(x, y + half)); 2],
+            cell: cell + pic as u32,
+            flip: [false; 2],
+            color: [*r, *g, *b, alpha],
+            behind: false,
+        })
+        .collect()
 }
 
 /// An arena's background character: its model, where it stands, the clips it plays in turn from frame `start`.
@@ -914,8 +946,8 @@ struct App {
     replays: Option<replay_view::Browser>,
     /// Keys are the game's again from then (a system dialog closed with one).
     keys_after: Option<Instant>,
-    /// Whether the on-screen pad has TAG, and TARGET.
-    touch_pad: (bool, bool),
+    /// Whether the on-screen pad has TAG, TARGET, and Tekken 4's TEKKEN FORCE's L1 and R1.
+    touch_pad: (bool, bool, bool),
     /// A replay to make a video of: its options being asked.
     video_dialog: Option<video::Dialog>,
     /// Rewind buffer: the fight after each step (`--debug`), newest last; and the quick-saved fight.
@@ -2497,7 +2529,7 @@ impl SceneSource<'_> {
         let f = &self.stage_json(stage)?["flare"];
         let n = |v: &serde_json::Value| v.as_f64().map(|x| x as f32);
         let discs = f["discs"].as_array()?.iter().filter_map(|d| Some((d[0].as_u64()? as usize, n(&d[1])?, n(&d[2])?))).collect();
-        Some(Flare { sun: glam::Vec3::new(n(&f["sun"][0])?, n(&f["sun"][1])?, n(&f["sun"][2])?), strength: n(&f["strength"])?, discs })
+        Some(Flare { sun: glam::Vec3::new(n(&f["sun"][0])?, n(&f["sun"][1])?, n(&f["sun"][2])?), strength: n(&f["strength"])?, discs, tall: 1.0 })
     }
 }
 impl App {
@@ -8466,6 +8498,10 @@ impl App {
                     mist_quads(&before, grid, &cam, &mut alpha);
                 }
                 effect_quads(&sprites, grid, &cam, &mut Vec::new(), &mut add, &mut alpha);
+                // (the sun's flare, once: not for TAG BRAWL's mates again)
+                if let Some(cell) = data.flare_cell().filter(|_| sheet == 0 && sheets.is_empty()) {
+                    mist_quads(&t4_flare(f.stage, f.place, &cam, r.aspect(), &f.sun_blockers(), cell), grid, &cam, &mut add);
+                }
                 let mut sub = Vec::new();
                 effect_quads(&taken, grid, &cam, &mut Vec::new(), &mut sub, &mut Vec::new());
                 sheets.push((texture.clone(), alpha, add, sub));
@@ -10037,8 +10073,10 @@ pub fn effect_quads(sprites: &[tekken::vfx::Sprite], (cols, rows): (u32, u32), c
         let pos = cam.eye + (s.pos - cam.eye) * k;
         let h = s.size * 0.5 * k;
         let (cx, cy) = ((s.cell % cols) as f32, (s.cell / cols) as f32);
-        let (mut u0, v0) = (cx / cols as f32, cy / rows as f32);
-        let (mut u1, v1) = (u0 + 1.0 / cols as f32, v0 + 1.0 / rows as f32);
+        // (a hair in from the cell's edges, a texel of a 128 one: the filter would show the next cell's as a line)
+        const IN: f32 = 1.0 / 128.0;
+        let (mut u0, v0) = ((cx + IN) / cols as f32, (cy + IN) / rows as f32);
+        let (mut u1, v1) = ((cx + 1.0 - IN) / cols as f32, (cy + 1.0 - IN) / rows as f32);
         if s.mirror {
             std::mem::swap(&mut u0, &mut u1);
         }
@@ -10393,7 +10431,7 @@ mod tests {
     /// is 333 pixels from the centre; a fighter on the line to the sun puts them out.
     #[test]
     fn the_flare_lies_through_the_centre_towards_the_sun() {
-        let f = super::Flare { sun: glam::Vec3::new(0.0, 0.0, -10.0), strength: 0.5, discs: vec![(0, 1.0, 128.0); 9] };
+        let f = super::Flare { sun: glam::Vec3::new(0.0, 0.0, -10.0), strength: 0.5, discs: vec![(0, 1.0, 128.0); 9], tall: 1.0 };
         let (eye, aspect) = (glam::Vec3::ZERO, 4.0 / 3.0);
         // the sun 100 pixels right of the centre (x 1 is 320 pixels)
         let q = f.quads(glam::Mat4::from_translation(glam::Vec3::new(100.0 / 320.0, 0.0, 0.0)), aspect, eye, &[]);
@@ -10405,6 +10443,22 @@ mod tests {
         assert!(f.quads(glam::Mat4::from_translation(glam::Vec3::new(340.0 / 320.0, 0.0, 0.0)), aspect, eye, &[]).is_empty());
         let shaded = f.quads(glam::Mat4::IDENTITY, aspect, eye, &[glam::Vec3::new(0.0, 0.0, -2.0)]);
         assert!(shaded.iter().all(|d| d.2 == 0.0));
+    }
+
+    /// Tekken 4's flare: only where an arena has a sun, its discs in front of the eye on the line from the screen's centre,
+    /// the fifth at the centre; a fighter before the sun puts it out.
+    #[test]
+    fn a_tekken_4_sun_flares_before_the_eye() {
+        let eye = glam::Vec3::new(0.0, 1.0, 0.0);
+        let cam = super::Camera::new(eye, eye + glam::Vec3::new(-0.05, 0.12, 1.0), 0.6);
+        let flare = |stage, blockers: &[glam::Vec3]| super::t4_flare(stage, glam::Mat4::IDENTITY, &cam, 4.0 / 3.0, blockers, 46);
+        assert!(flare(3, &[]).is_empty());
+        let f = flare(0, &[]);
+        let forward = (cam.target - eye).normalize();
+        assert!(f.len() == 9 && f.iter().all(|s| ((s.pos - eye).dot(forward) - 0.25).abs() < 1e-3 && s.half[0] > 0.0 && (46..48).contains(&s.cell)));
+        assert!((f[4].pos - eye).normalize().dot(forward) > 0.99999);
+        let sun = glam::Vec3::new(-10.07272, 27.71303, 208.69364);
+        assert!(flare(0, &[eye + (sun - eye) * 0.02]).iter().all(|s| s.color[3] < 1e-3));
     }
 
     /// A Force round won while the stage still runs (soldiers 0, 1; the boss 6; the final stage's fight 9) is the

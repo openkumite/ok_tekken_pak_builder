@@ -2162,6 +2162,12 @@ impl Fighter {
         }
     }
 
+    /// Falling into water this move splashes round the whole body (0x2429C4: +0x28 bit 5, or in a throw); or a little, an
+    /// attack or its counter window (+0x17D, +0x261).
+    pub fn splashes(&self, l: &MoveList) -> [bool; 2] {
+        [self.pair != 0 || l.word(self.mv, 10).unwrap_or(0) & 0x20 != 0, self.counter || !self.volumes(l).is_empty()]
+    }
+
     /// A bone's place as the volumes keep it (integers, toward zero). `last`: the point read before (bone 0 first):
     /// 0x6F and 0x72 on leave the pointer where it was. Bones 8, 12, 16, 20 are where 0x187808's hand and foot took
     /// them, by their limb's aim (the hands' and feet's IK reach it), then 0x1B4488 takes the aim's x / z back off when it

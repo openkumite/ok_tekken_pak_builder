@@ -90,10 +90,10 @@ impl Data {
         std::array::from_fn(|k| r.get(k).copied().unwrap_or(0))
     }
 
-    /// Side `s`'s parameters where the game is `at` (0x1C30E8: ATTRACT and mode 10 one record; mode 5 MEDIUM; else the
-    /// difficulty by the stage; TEKKEN FORCE its own table, 0x1C3578).
+    /// Side `s`'s parameters where the game is `at` (0x1C30E8: ATTRACT and mode 10 one record; TIME ATTACK (5) MEDIUM; else
+    /// the difficulty by the stage, SURVIVAL's and TEAM BATTLE's chosen by the front end; TEKKEN FORCE its own table,
+    /// 0x1C3578).
     fn set_level(&self, s: &mut State, at: Level) {
-        // shortcut: mode 6's table 0x2B5918 (by its wins) is left out; upgrade with that mode
         let (d, st) = (if at.mode == 5 { 1 } else { at.difficulty.min(4) }, at.stage.min(7));
         let table = if at.mode == 9 { &self.force } else { &self.params };
         let p = if matches!(at.mode, 1 | 10) { &self.demo[..] } else { table.get(d).and_then(|x| x.get(st)).map_or(&[][..], Vec::as_slice) };

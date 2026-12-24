@@ -1050,6 +1050,13 @@ impl T4Fight {
         })
     }
 
+    /// What hides the sun's flare (m, 0x241370): each fighter in play's hips and the middle of its chest and crown.
+    pub fn sun_blockers(&self) -> Vec<Vec3> {
+        let shown = (0..2).filter(|&k| !self.hidden[k]);
+        let at = |k: usize, b: u8| Vec3::from(self.shown().p[k].point(&self.lists[k], b, [0; 3]).map(|v| v as f32)) + Vec3::Y * self.floor_y(k);
+        shown.flat_map(|k| [at(k, 0), at(k, 3).midpoint(at(k, 22))]).map(|p| p / tekken::UNITS).collect()
+    }
+
     /// Both hips' places on the floor under them (m).
     pub fn grounds(&self) -> [Vec3; 2] {
         [0, 1].map(|k| {
@@ -1448,17 +1455,23 @@ impl T4Fight {
                     // (the defender's sparks: the attacker's own effect is the other side's)
                     self.spark(&s, y, scale, Some(1 - k));
                 }
-                // the feet in the water and on the sand (0x2429C4): the toes (game bones 16, 20)
-                let f = &self.shown().p[k];
-                let toes = [16, 20].map(|b| {
-                    let p = f.point(&self.lists[k], b, [0; 3]);
+                // the limbs in the water, the feet on the sand (0x2429C4): the toes (game bones 16, 20), the hands, the
+                // hips and the chest
+                let (f, list) = (&self.shown().p[k], &self.lists[k]);
+                let bone = |b: u8| {
+                    let p = f.point(list, b, [0; 3]);
                     Vec3::new(p[0] as f32, p[1] as f32 + y, p[2] as f32)
-                });
-                let on = |fl: &tekken_sim::Floor, t: Vec3| (fl.under(t.with_y(0.0), y), fl.water(t));
-                let under = toes.map(|t| self.floor.as_ref().map_or((y, None), |fl| on(fl, t)));
-                let facing = f32::from(f.facing) * std::f32::consts::TAU / 65536.0;
-                let wind = self.wind.at(toes[0].x, toes[0].z, 1.0);
-                self.effects.feet(k, toes, under.map(|u| u.0), under.map(|u| u.1), facing, wind, self.stage);
+                };
+                let at = [16, 20, 8, 12, 0, 3].map(bone);
+                let under = at.map(|t| self.floor.as_ref().map_or((y, None), |fl| (fl.under(t.with_y(0.0), y), fl.water(t))));
+                let [falls, strikes] = f.splashes(list);
+                let along = (at[4] - at[5]).with_y(0.0).normalize_or_zero();
+                let w = fx::Wader { facing: f32::from(f.facing) * std::f32::consts::TAU / 65536.0, along, scale, falls, strikes };
+                let wind = self.wind.at(at[0].x, at[0].z, 1.0);
+                self.effects.limbs(k, at, under.map(|u| u.0), under.map(|u| u.1), &w, wind, self.stage);
+            }
+            if std::mem::take(&mut self.effects.splashed) {
+                self.se_id(0x98);
             }
             // the breakable objects' effects (0x20D9E0: under 100 the particles at the record's place, along its z; else
             // the debris kind 100 less, 0x23FA80, over the floor under the record, and its sound)
