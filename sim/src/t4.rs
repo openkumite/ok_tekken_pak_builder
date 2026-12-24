@@ -484,6 +484,9 @@ impl MoveList {
     }
 }
 
+/// Frames before a demonstration's script runs (0x19C41C), from which its mannequin's time is counted too.
+pub const DEMO_LEAD: u32 = 30;
+
 /// The PS2 pad's bits (P1's side: right is forward), as the move lists' demonstrations hold them.
 pub const UP: u16 = 0x1000;
 pub const FORWARD: u16 = 0x2000;
@@ -821,6 +824,8 @@ pub struct Fighter {
     pub health: i32,
     /// A Force soldier's spawn +0x16 (its entrance's number, requirement 0x84 by 0x25D010; u16::MAX none: -1).
     pub spawn: u16,
+    /// What a demonstration's mannequin does (its record's +0x00, requirement 0x85; u16::MAX none).
+    behaviour: u16,
     /// Full health +0x6C0 (0x1972D8: [`HEALTH`] x the mode's percent; a Force soldier's its spawn's, 0x25F638).
     pub max_health: i32,
     /// The posture +0xC8 (the move's +0x04 at a switch, 0x1A2740) and the guard +0x156 it gives (bits 0x10 standing,
@@ -1306,6 +1311,7 @@ impl Fighter {
             health: HEALTH,
             max_health: HEALTH,
             spawn: u16::MAX,
+            behaviour: u16::MAX,
             c8,
             auto_guard,
             time: (0, 1),
@@ -3929,6 +3935,8 @@ impl Fighter {
             0x69 => self.opp_id == u32::from(p),
             // (0x1B6728) my Force spawn's entrance (0x25D010)
             0x84 => self.spawn == p,
+            // a demonstration's mannequin's behaviour
+            0x85 => self.behaviour == p,
             0xB0 => self.opp_16a == p,
             // (0x1B6FDC) my own +0x16A
             0x9D => v(5) == p,
@@ -4246,6 +4254,8 @@ pub struct Fight {
     /// What the dummy does (PRACTICE's TRAINING DUMMY, 0x2AFF48): 1 STAND GUARD (0x19EBC4) and 4 GUARD ALL (0x19ECD0) hold
     /// the pad given over P1's attack alone; 2 crouches; 6, 7 the quick rolls, 8 quick recovery, 9 the backward roll.
     pub dummy_does: u8,
+    /// A COMMAND LIST row's demonstration: what its mannequin does (its record's +0x00) and when (+0x08).
+    demo: Option<(u16, u16)>,
     /// PRACTICE's COUNTER ATTACK (0x1AC4B8): a hit from the front, no combo running, counts as one in the attack's start-up.
     pub counter_hits: bool,
     /// The fight camera ([`Camera`], from practice's restart 62 frames before the start) and whether its screen side
@@ -4350,6 +4360,7 @@ impl Fight {
             count: 0,
             dummy: false,
             dummy_does: 0,
+            demo: None,
             counter_hits: false,
             cam,
             sides: false,
@@ -4367,6 +4378,39 @@ impl Fight {
             throw_push: 0,
             shake: None,
         }
+    }
+
+    /// A COMMAND LIST row's demonstration as its record `r` places it (0x1A7EE8; the converter's `plays`: behaviour,
+    /// distance, the mannequin's turn, the player's start, when the mannequin acts): the mannequin in the middle, the
+    /// player `r[1]` mm to its left.
+    pub fn demo(l: [&MoveList; 2], r: [u16; 8]) -> Self {
+        // (the player's start: turned round, in alias 4, in one of Lei's stances)
+        const STARTS: [u32; 5] = [0x1DC, 0x1FB, 0x220, 0x20A, 0x231];
+        let at = [-f32::from(r[1]), 0.0];
+        let mut f = Fight::new(l, at, 0x4000, f32::from(r[1]), false);
+        (f.dummy, f.sides, f.demo, f.dummy_does) = (true, true, Some((r[0], r[4])), u8::from(r[0] == 3));
+        let mut rand = f.rand.clone();
+        let [a, b] = &mut f.p;
+        let start = match r[3] {
+            2 => Some(l[0].alias(4)),
+            k => usize::from(k).checked_sub(3).and_then(|k| STARTS.get(k)).copied(),
+        };
+        if let Some(m) = start {
+            a.play(l[0], m);
+        } else if r[3] == 1 {
+            (a.facing, a.yaw) = (a.facing.wrapping_add(0x7FFF), a.yaw.wrapping_add(0x7FFF));
+            a.pose(l[0]);
+        }
+        a.blend.mode = 0;
+        b.behaviour = r[0];
+        (b.facing, b.yaw) = (b.facing.wrapping_add(r[2]), b.yaw.wrapping_add(r[2]));
+        b.place_in(l[1], &mut rand);
+        a.shift([at[0] - a.root[0], at[1] - a.root[1]]);
+        b.shift([-b.root[0], -b.root[1]]);
+        (a.to, b.to) = (angle_to(a.hips, b.hips), angle_to(b.hips, a.hips));
+        f.rand = rand;
+        f.restart_camera(l, |_, y| y);
+        f
     }
 
     /// The arena's walls (fight space, mm) for both fighters.
@@ -4807,7 +4851,9 @@ impl Fight {
             let right = Camera::right(self.camera(), a.bone(13), b.bone(13));
             let was = std::mem::replace(&mut self.cam.side, right);
             let mirror = |p: u16| p & !0xA000 | (p & 0x2000) << 2 | (p & 0x8000) >> 2;
-            for k in (0..2).filter(|&k| !self.cpu_sides[k]) {
+            // (a demonstration's pads are read as from the start's sides, its player always as on the left: 0x19F9C4)
+            let demo = self.demo.is_some();
+            for k in (0..2).filter(|&k| !self.cpu_sides[k] && !demo) {
                 if right {
                     pads[k] = mirror(pads[k]);
                 }
@@ -4816,7 +4862,7 @@ impl Fight {
                     self.p[k].prev = mirror(self.p[k].prev);
                 }
             }
-            (self.p[0].right, self.p[1].right) = (right, !right);
+            (self.p[0].right, self.p[1].right) = (right && !demo, !right);
         }
         // the practice dummy's own pad, as its fighter reads it whatever its side: down (+0xC8 & 4) it holds up, which gets
         // it up; by default (behaviour 4) only in a move it entered by its own end destination (+0x15C = move +0x10: it lies
@@ -4837,12 +4883,30 @@ impl Fight {
             _ => (None, None),
         };
         let lies = matches!(does, 1..=4 | 6..=9) || b.guard != 0 || b.came == l[1].word(b.mv, 4).unwrap_or(0) & 0xFFFF;
+        // (a demonstration's mannequin, 0x19F738: only 1 and 3 have a pad of their own, 7..=11 press two buttons once,
+        // 0x19F13C-0x19F220)
+        if let Some((does, at)) = self.demo.filter(|d| !matches!(d.0, 1 | 3)) {
+            let (pad, was) = match does {
+                7 => (0x90, 0x10),
+                8 => (0xC0, 0x40),
+                9 => (0x30, 0x20),
+                10 => (0xA0, 0x20),
+                11 => (0x50, 0x40),
+                _ => (0, 0),
+            };
+            let now = self.count == DEMO_LEAD + u32::from(at);
+            pads[1] = if now { pad } else { 0 };
+            if now {
+                self.p[1].prev = was;
+            }
+        }
+        let own_pad = self.demo.is_none_or(|d| matches!(d.0, 1 | 3));
         if let Some(pad) = pressed.filter(|_| does != 2 || !up) {
             pads[1] = pad;
             if let Some(was) = was {
                 self.p[1].prev = was;
             }
-        } else if up && lies {
+        } else if up && lies && own_pad {
             pads[1] = UP;
         }
         let order = if self.count & 1 == 1 { [0, 1] } else { [1, 0] };

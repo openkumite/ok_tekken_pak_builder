@@ -144,6 +144,8 @@ pub struct Scene {
     pub sky_picture: Option<(ok_pak_assets::SkyPicture, Arc<gpu::Texture>, [f32; 2], Arc<gpu::Texture>)>,
     /// The full-screen fill behind the stage (sRGB; one stage's sky blue, black elsewhere).
     pub background: [u8; 3],
+    /// The room a Tekken 4 COMMAND LIST demonstration plays in ([`Scene::demo_room`]).
+    pub demo_room: bool,
     /// Ball's sky strip (it is the `sky` mesh then): its bottom distance ahead and height (game units, y
     /// down) and its height in screen pixels.
     pub strip: Option<[f32; 3]>,
@@ -380,6 +382,8 @@ struct T4Run {
     practice_hud: Option<t4front::PracticeHud>,
     capture: tekken::t4::capture::Capture,
     defence: tekken::t4::defence::Defence,
+    /// A COMMAND LIST row's demonstration.
+    demo: Option<T4Demo>,
     /// HIT ANALYSIS lights the fighters now.
     analysed: bool,
     /// TAG BRAWL's setup (OpenKumite's own mode, [`crate::rules::t4::brawl`]): its setup screen again after the match;
@@ -394,6 +398,56 @@ struct T4Run {
     force_seats: [usize; 4],
     /// The Tekken Tag fighters' swaying nodes as last drawn ([`tekken::t4::T4Fight::sway`]).
     cloth: [tekken::Cloth; 2],
+}
+
+/// A COMMAND LIST row's demonstration (0x1AB580): the list fades out, the demonstration in, and back at its end.
+struct T4Demo {
+    row: usize,
+    stage: DemoStage,
+    /// The stage's frames so far.
+    frames: u32,
+    script: Option<tekken::t4::demo::Script>,
+    /// What waits for its end: the fight, its models, its arena and the pause menu.
+    parked: Option<(t4net::State, Vec<SkinnedModel>, Scene, Option<t4front::Pause>)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DemoStage {
+    /// The list still shows, fading out.
+    Leaves,
+    Plays,
+    Ends,
+    /// The list again, fading in.
+    Returns,
+}
+
+impl T4Demo {
+    /// Its fades' frames.
+    const FADE: u32 = 8;
+
+    /// How black the screen is.
+    fn black(&self) -> f32 {
+        let k = (self.frames as f32 / Self::FADE as f32).min(1.0);
+        if matches!(self.stage, DemoStage::Leaves | DemoStage::Ends) {
+            k
+        } else {
+            1.0 - k
+        }
+    }
+
+    /// The row's box shows.
+    fn shown(&self) -> bool {
+        matches!(self.stage, DemoStage::Plays | DemoStage::Ends)
+    }
+}
+
+/// Row `now`'s command as TRAINING and the demonstrations show it: a chain's rows' first (+0x2C's list).
+fn t4_row_command(l: &tekken_sim::t4::MoveList, now: u16) -> String {
+    let row = |i: u16| l.rows.get(usize::from(i)).map(|w| if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() });
+    let t = &l.training;
+    let chain = t.rows.get(usize::from(now)).map(|c| c[0]).filter(|&c| c >= 0 && l.rows.get(usize::from(now)).is_some_and(|w| w.kind != 9));
+    let first = chain.into_iter().flat_map(|c| (c as usize..).map(|k| t.at(k)).take_while(|&i| i != 0));
+    first.chain([now]).filter_map(row).collect::<Vec<_>>().join(" ")
 }
 
 /// A controller can join only once. Keep the occupied prefix in join order, and the
@@ -1123,7 +1177,7 @@ fn coop_wall_fade(mut fade: ok_pak_assets::Fade, eye: glam::Vec3, forward: glam:
 }
 
 impl Scene {
-    pub fn empty(r: &Renderer, base: &std::path::Path, light: Option<gpu::StageLight>, shadow: gpu::Shadow) -> Self {
+    pub fn empty(r: &Renderer, base: &std::path::Path, light: Option<gpu::StageLight>, shadow: Option<gpu::Shadow>) -> Self {
         Scene {
             sky: vec![],
             moving: vec![],
@@ -1154,6 +1208,7 @@ impl Scene {
             t4_place: glam::Mat4::IDENTITY,
             sky_picture: None,
             background: [0; 3],
+            demo_room: false,
             strip: None,
             camera_drum: false,
             floor_patch: None,
@@ -1179,7 +1234,7 @@ impl Scene {
             t4_mist: None,
             near_cut: None,
             light,
-            shadow: Some(shadow),
+            shadow,
             blob: None,
             people: vec![],
             flare: None,
@@ -1189,6 +1244,29 @@ impl Scene {
             arena: glam::Vec3::ZERO,
             objects: None,
         }
+    }
+
+    /// The room of a Tekken 4 COMMAND LIST demonstration (0x20E2B0): a floor of 30 x 30 tiles of a metre around the two
+    /// fighters, fading out to 15 m, over a blue gradient ([`demo_backdrop`]); `arena`'s light, no shadows (PCSX2).
+    fn demo_room(r: &Renderer, root: &Path, arena: &Self) -> Self {
+        const HALF: i32 = 15;
+        let mut s = Self::empty(r, root, arena.light, None);
+        (s.demo_room, s.sky_floor_depth, s.env_turn) = (true, arena.sky_floor_depth, arena.env_turn);
+        let Some(tile) = tiled_picture(r, &root.join("t4/room_floor.png")) else { return s };
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        for z in -HALF..HALF {
+            for x in -HALF..HALF {
+                let b = v.len() as u32;
+                for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (px, pz) = ((x + dx) as f32, (z + dz) as f32);
+                    let alpha = (1.0 - px.hypot(pz) / HALF as f32).max(0.0);
+                    v.push(StaticVertex { pos: [px, 0.0, pz], uv: [dx as f32, dz as f32], color: [1.0, 1.0, 1.0, alpha], cell: [0.0; 4], normal: [0.0; 4] });
+                }
+                i.extend([b, b + 2, b + 1, b + 1, b + 2, b + 3]);
+            }
+        }
+        s.sky.push(r.static_mesh(&v, &i, tile).blended(3));
+        s
     }
 
     pub fn step_actors(&mut self, own: bool, fighters: &[glam::Vec3], landings: &[glam::Vec3]) -> Option<Vec<u16>> {
@@ -2185,7 +2263,7 @@ impl SceneSource<'_> {
             alpha: self.tag.then_some(0.5),
             around: None,
         });
-        let mut scene = Scene::empty(r, &self.assets.root, light, shadow);
+        let mut scene = Scene::empty(r, &self.assets.root, light, Some(shadow));
 
         // the arcade game's stage in its place, when the arcade pack has one and the setting asks for it
         let hidden = hidden.then(|| self.assets.arcade_hidden()).flatten();
@@ -3312,6 +3390,10 @@ impl App {
             let p1 = sp1.unwrap_or(pads[0]);
             // (0x1A92C0: any human's START; the menu is 1P's pad)
             let start = p1.start || !practice && !cpu[1] && sp2.unwrap_or(pads[1]).start;
+            if self.t4.as_ref().is_some_and(|r| r.demo.is_some()) {
+                self.step_t4_demo(start);
+                return;
+            }
             if self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
                 let action = self.step_t4_pause([Pad { start, ..p1 }, pads[1]]);
                 if let Some(run) = self.t4.as_mut() {
@@ -3320,6 +3402,11 @@ impl App {
                 }
                 match action {
                     Some(t4front::PauseAction::ModeSelect) => self.quit_t4(),
+                    Some(t4front::PauseAction::Demo(row)) => {
+                        if let Some(run) = self.t4.as_mut() {
+                            run.demo = Some(T4Demo { row, stage: DemoStage::Leaves, frames: 0, script: None, parked: None });
+                        }
+                    }
                     Some(t4front::PauseAction::CharacterSelect) => {
                         if let (Some(run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
                             match &run.choice {
@@ -3355,6 +3442,11 @@ impl App {
                     let l = &run.fight.lists[1];
                     let (rows, ids) = t4_command_rows(l, true, true);
                     p.dummy = (rows, l.roster, ids);
+                    let mine = &run.fight.lists[0];
+                    if mode == t4front::Mode::Practice && run.fight.extra[0].is_none() && tekken::t4::demo::has_dummy(&self.assets.root) {
+                        let ids = t4_command_rows(mine, true, false).1;
+                        p.demos = ids.into_iter().map(|k| mine.rows.get(k).filter(|w| !w.demo.is_empty() && !w.plays.is_empty()).map(|_| k)).collect();
+                    }
                 }
                 if let Some(run) = self.t4.as_mut() {
                     run.capture.stop();
@@ -5720,6 +5812,7 @@ impl App {
                 practice_hud,
                 capture: Default::default(),
                 defence: Default::default(),
+                demo: None,
                 analysed: false,
                 names,
                 brawl: None,
@@ -5999,6 +6092,62 @@ impl App {
             self.outcome(menu::Outcome::Controls(controls));
         }
         action
+    }
+
+    /// One step of a COMMAND LIST demonstration (0x19C348): its fades of 8 frames, the script, START or its end back to
+    /// the list, the practice at the round's start again.
+    fn step_t4_demo(&mut self, start: bool) {
+        let Some(run) = self.t4.as_mut() else { return };
+        let Some(mut demo) = run.demo.take() else { return };
+        let pressed = start && !run.start_held;
+        (run.start_held, run.frame) = (start, run.frame + 1);
+        demo.frames += 1;
+        let faded = demo.frames >= T4Demo::FADE;
+        match demo.stage {
+            DemoStage::Leaves if faded => match self.open_t4_demo(demo.row) {
+                Ok((script, parked)) => (demo.script, demo.parked, demo.stage, demo.frames) = (Some(script), Some(parked), DemoStage::Plays, 0),
+                Err(e) => return log::warn!("Tekken 4's demonstration of row {}: {e:#}", demo.row),
+            },
+            DemoStage::Plays | DemoStage::Ends => {
+                let bits = demo.script.as_mut().and_then(tekken::t4::demo::Script::pad);
+                run.fight.step_demo(bits.unwrap_or(0));
+                if let Some(a) = self.audio.as_mut() {
+                    run.fight.sounds.iter().for_each(|s| a.sound(s));
+                }
+                if demo.stage == DemoStage::Plays && (bits.is_none() || pressed) {
+                    (demo.stage, demo.frames) = (DemoStage::Ends, 0);
+                } else if demo.stage == DemoStage::Ends && faded {
+                    if let Some((fight, models, scene, pause)) = demo.parked.take() {
+                        (run.fight, run.models, self.scene) = (fight, models, Some(scene));
+                        run.fight.practice_again();
+                        if let Some(f) = self.t4front.as_mut() {
+                            f.pause = pause;
+                        }
+                    }
+                    (demo.stage, demo.frames) = (DemoStage::Returns, 0);
+                }
+            }
+            DemoStage::Returns if faded => return,
+            _ => {}
+        }
+        if let Some(run) = self.t4.as_mut() {
+            run.demo = Some(demo);
+        }
+    }
+
+    /// Row `row`'s demonstration put in the fight's place: its script, and what it replaced.
+    #[allow(clippy::type_complexity)]
+    fn open_t4_demo(&mut self, row: usize) -> Result<(tekken::t4::demo::Script, (t4net::State, Vec<SkinnedModel>, Scene, Option<t4front::Pause>))> {
+        let r = self.renderer.as_ref().context("no renderer")?;
+        let run = self.t4.as_mut().context("no fight")?;
+        let (fight, script) = run.fight.demo(row)?;
+        let models = (0..2).map(|k| skinned_character(r, fight.character(k), usize::MAX, true)).collect();
+        let arena = self.scene.take().context("no arena")?;
+        self.scene = Some(Scene::demo_room(r, &self.assets.root, &arena));
+        // (HIT ANALYSIS lights the new models anew)
+        run.analysed = false;
+        let parked = (std::mem::replace(&mut run.fight, fight.into()), std::mem::replace(&mut run.models, models), arena, self.t4front.as_mut().and_then(|f| f.pause.take()));
+        Ok((script, parked))
     }
 
     /// RETURN TO MODE SELECT: the fight left.
@@ -8493,7 +8642,7 @@ impl App {
             .and_then(|s| s.overlays().into_iter().find_map(|o| if let tekken::ending::Overlay::Negative(c) = o { Some(c.map(|v| v as f32 / 255.0)) } else { None }));
         r.set_negative(negative);
         // an arcade stage's sky, behind everything
-        r.set_backdrop(self.scene.as_ref().filter(|_| !sky.is_empty()).map_or_else(Vec::new, |s| sky_backdrop(&cam, s)));
+        r.set_backdrop(self.scene.as_ref().filter(|_| !sky.is_empty()).map_or_else(Vec::new, |s| if s.demo_room { demo_backdrop(r) } else { sky_backdrop(&cam, s) }));
         // Eddy's grass: its lattice over the floor's window
         if let (Some(l), Some(m)) = (cam.floor_levels, self.scene.as_ref().and_then(|s| s.objects.as_ref())) {
             cam.grass = m.grass(l.centre, l.cell, l.window).filter(|g| !g.2.is_empty()).map(|(first, size, corners)| {
@@ -8746,7 +8895,7 @@ impl App {
                             let set = self.t4front.as_ref().map_or([0, 0, 0, 1, 0], |f| f.practice);
                             let sub = self.t4front.as_ref().map_or(0, |f| f.training.mode);
                             let defence = self.t4front.as_ref().filter(|_| sub == 2 && !paused).map(|f| (f.pick_moves().map(str::to_string), r.defence.running));
-                            (p, f, set, (set[2] == 1 && sub == 0).then_some(&r.capture), defence, r.frame)
+                            (p, f, set, (set[2] == 1 && sub == 0 && r.demo.is_none()).then_some(&r.capture), defence, r.frame)
                         }),
                     ))
                 });
@@ -8802,15 +8951,12 @@ impl App {
                 let t4_drill = self.t4.as_ref().and_then(|r| r.fight.drill.as_ref().map(|d| (r, d))).map(|(r, d)| {
                     let l = &r.fight.lists[0];
                     let t = &l.training;
-                    let row = |i: u16| l.rows.get(usize::from(i)).map(|w| if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() });
                     let now = t.at(d.at);
                     // (PCSX2: TRAINING alone through the intros)
                     let intro = matches!(r.fight.phase, tekken::t4::Phase::Intro(..));
 
                     l.rows.get(usize::from(now)).filter(|_| d.time.is_none() && now != 0 && !intro).map(|w| {
-                        let chain = t.rows.get(usize::from(now)).map(|c| c[0]).filter(|&c| c >= 0 && w.kind != 9);
-                        let first: Vec<String> = chain.into_iter().flat_map(|c| (c as usize..).map(|k| t.at(k)).take_while(|&i| i != 0)).filter_map(row).collect();
-                        let cmd = first.into_iter().chain(row(now)).collect::<Vec<_>>().join(" ");
+                        let cmd = t4_row_command(l, now);
                         let n = (d.start..).take_while(|&k| t.at(k) != 0).count();
                         let f = d.frames.saturating_sub(tekken::t4::DRILL_LEAD);
                         let clock = if f / 3600 >= 100 { "99:59:99".to_string() } else { format!("{:02}:{:02}:{:02}", f / 3600, f / 60 % 60, f % 60 * 100 / 60) };
@@ -8821,6 +8967,14 @@ impl App {
                     f.wide = wide_hud;
                 }
                 let t4_state = self.t4.as_ref().map(|t| &t.fight);
+                // (a demonstration's row, its name and command in TRAINING's box: a recorded combo's not)
+                let t4_shown = self.t4.as_ref().and_then(|r| {
+                    let d = r.demo.as_ref().filter(|d| d.shown())?;
+                    let l = &r.fight.lists[0];
+                    let w = l.rows.get(d.row).filter(|w| w.kind != 9)?;
+                    Some((w.name.clone(), t4_row_command(l, d.row as u16)))
+                });
+                let t4_black = self.t4.as_ref().and_then(|r| r.demo.as_ref()).map(T4Demo::black);
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
@@ -8840,6 +8994,10 @@ impl App {
                     if let Some(f) = t4pause {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("t4_pause")));
                         f.draw_pause(&painter, &art::Screen::fit(ctx.content_rect()), art);
+                    }
+                    if let Some(a) = t4_black {
+                        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("t4_fade")));
+                        painter.rect_filled(ctx.content_rect(), 0.0, egui::Color32::from_black_alpha((a * 255.0) as u8));
                     }
                     if let Some((doc, plates, h, shown, labels, banners, practice)) = &t4_hud {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_hud")));
@@ -8928,6 +9086,9 @@ impl App {
                         }
                         // (PCSX2 t4eng28: TRAINING where SURVIVAL is; the row's number big and its drill's rows top left, the clock
                         // top right, the row's box at the bottom; only TRAINING once the drill is done)
+                        if let (Some((name, cmd)), Some(f)) = (&t4_shown, self.t4front.as_ref()) {
+                            f.draw_drill(&painter, &art::Screen::fit(ctx.content_rect()), art, name, cmd);
+                        }
                         if let Some(todo) = &t4_drill {
                             let v = art::Screen::fit(ctx.content_rect());
                             t4front::glyphs(&painter, &v, art, t4_root, doc, "TRAINING", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
@@ -9828,6 +9989,10 @@ pub fn stage_view(cam: &mut Camera, scene: &Scene, pair: [glam::Vec3; 2], free_c
     cam.sky_y_scale = scene.sky_y_scale;
     cam.sky_first = scene.sky_first;
     cam.background = Some(scene.background);
+    // (the demonstrations' room goes with them by whole tiles)
+    if scene.demo_room {
+        cam.sky = glam::Mat4::from_translation(glam::Vec3::new(mid.x.trunc(), 0.0, mid.z.trunc()));
+    }
     // Ball's 2D sky strip (0x800B5A48): flat on the screen, `px` rows tall, its bottom on the point `ahead` from the
     // court's middle along the view at the strip's height (the original adds the eye unshifted to the 4096-scaled
     // offset: the point ignores where the eye stands); its left edge at texel scroll + 64, scroll = the eye across
@@ -10131,13 +10296,33 @@ fn parse_play(s: &str) -> Result<Vec<(u64, usize, String)>> {
 /// the PS2 draws Tekken Tag's characters' sheets (PCSX2's Devil's eye flare shows no texel steps).
 pub fn effect_atlas(r: &Renderer, file: &Path, smooth: bool) -> Option<Arc<gpu::Texture>> {
     // the effect cells in the game's palettes (export_effects)
+    let (w, h, rgba) = png_rgba(file)?;
+    Some(if smooth { r.texture_smooth(w, h, &rgba) } else { r.texture(w, h, &rgba) })
+}
+
+/// A picture that repeats over its floor.
+fn tiled_picture(r: &Renderer, file: &Path) -> Option<Arc<gpu::Texture>> {
+    let (w, h, rgba) = png_rgba(file)?;
+    Some(r.texture_smooth_tiled(w, h, &rgba))
+}
+
+/// A PNG with alpha's size and pixels.
+fn png_rgba(file: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(kumite_fs::read(file).ok()?));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
-    let rgba = &buf[..(info.width * info.height * 4) as usize];
-    (info.color_type == png::ColorType::Rgba).then(|| if smooth { r.texture_smooth(info.width, info.height, rgba) } else { r.texture(info.width, info.height, rgba) })
+    buf.truncate((info.width * info.height * 4) as usize);
+    (info.color_type == png::ColorType::Rgba).then_some((info.width, info.height, buf))
+}
+
+/// The demonstrations' background (PCSX2): blue 32 at the screen's top to 225 at its foot, evenly.
+fn demo_backdrop(r: &Renderer) -> Vec<(Arc<gpu::Texture>, Vec<StaticVertex>)> {
+    // (x to either side of the picture: a window up to four times as wide)
+    let at = |x: f32, y: f32, blue: f32| StaticVertex { pos: [x, y, 0.0], uv: [0.5; 2], color: [0.0, 0.0, blue / 255.0, 1.0], cell: [0.0; 4], normal: [0.0; 4] };
+    let (a, b, c, d) = (at(-4.0, 1.0, 32.0), at(4.0, 1.0, 32.0), at(-4.0, -1.0, 225.0), at(4.0, -1.0, 225.0));
+    vec![(r.texture(1, 1, &[255; 4]), vec![a, c, b, b, c, d])]
 }
 
 /// An arcade stage's sky for the camera (`SkyPicture`): the panorama scrolled by the yaw and moved by the pitch, the

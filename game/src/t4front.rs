@@ -2234,6 +2234,8 @@ pub struct Pause {
     roster: Option<usize>,
     /// The dummy's rows DEFENCE can play, its roster index and each row's number in its move list.
     pub dummy: (Vec<(String, String)>, Option<usize>, Vec<usize>),
+    /// P1's rows' numbers in its move list, those with a demonstration.
+    pub demos: Vec<Option<usize>>,
     list: Option<usize>,
     /// Its rows (PRACTICE's [`ALL_ROWS`], [`CPU_ROWS`] and [`DEFENCE_ROWS`], else [`FIGHT_ROWS`], [`FORCE_PAUSE`] or [`TRAINING_ROWS`]).
     shown: &'static [usize],
@@ -2352,6 +2354,8 @@ pub enum PauseAction {
     Resume,
     CharacterSelect,
     ModeSelect,
+    /// The COMMAND LIST's row (its number in the move list) to demonstrate: the menu stays for its return.
+    Demo(usize),
 }
 
 /// FREESTYLE's rows' separators (nodes 100 + k) and the settings' rows (TRAINING DUMMY, COUNTER ATTACK, COMMAND
@@ -3127,7 +3131,7 @@ impl Front {
         };
         // (0x1A9610: the row kept but for the last one; FREESTYLE's is MODE SELECT)
         let at = if mode == Mode::Practice || self.pause_at + 1 >= shown.len() { 0 } else { self.pause_at };
-        self.pause = Some(Pause { cursor: shown[at], frame: 0, rows, roster, dummy: Default::default(), list: None, shown, setup: None, mode, intro: 0, ask: None, how: false });
+        self.pause = Some(Pause { cursor: shown[at], frame: 0, rows, roster, dummy: Default::default(), demos: Vec::new(), list: None, shown, setup: None, mode, intro: 0, ask: None, how: false });
         // (the START that opened it is held)
         self.prev = [Pad { start: true, ..Pad::default() }; 2];
         self.sounds.clear();
@@ -3315,6 +3319,9 @@ impl Front {
                                     }
                                 });
                             }
+                        } else if let Some(&Some(row)) = p.demos.get(*top).filter(|_| cross && practice && !pads[0].left && !pads[0].right) {
+                            // (0x1AB580)
+                            (out, se) = (Some(PauseAction::Demo(row)), Some(9));
                         } else if face {
                             (p.list, p.intro) = (None, 0);
                             se = Some(8);
@@ -3366,7 +3373,7 @@ impl Front {
         if let Some(id) = se {
             self.se(id);
         }
-        if out.is_some()
+        if out.is_some_and(|o| !matches!(o, PauseAction::Demo(_)))
             && let Some(p) = self.pause.take()
             && p.mode != Mode::Practice
         {

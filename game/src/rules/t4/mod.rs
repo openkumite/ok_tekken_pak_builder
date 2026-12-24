@@ -223,6 +223,7 @@ pub mod brawl;
 pub mod capture;
 mod cross_scale;
 pub mod defence;
+pub mod demo;
 mod extra;
 pub use extra::{Extra, TTT, TTT_SCALE};
 pub mod force;
@@ -2331,7 +2332,7 @@ mod tests {
     use super::*;
     use tekken_sim::t4::HEALTH;
 
-    fn pack() -> Option<std::path::PathBuf> {
+    pub(super) fn pack() -> Option<std::path::PathBuf> {
         let p = std::env::var_os("OK_T4_PACK");
         if p.is_none() {
             eprintln!("skipped: OK_T4_PACK unset");
