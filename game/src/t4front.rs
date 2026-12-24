@@ -479,9 +479,8 @@ impl PracticeHud {
 
     /// The combo's line while it shows (0x24E120 with +0x2EC): from 2 hits the hits' digits (nodes 180, 181: units first,
     /// the tens while what is left is not 0) and HITS (182), then the damage's (190-192) and DAMAGE (193), each digit a
-    /// picture of the offscreen strip 300-309 (0x1CE8A50). P1's move names (0x1AAD98): its rows' names in the help font
-    /// from the pen (50, 328 - (120 - frames left) / 2), alpha (frames left - 1) x 254 / 120 within 127 of 128.
-    pub fn combo(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, combo: &tekken_sim::t4::Combo, said: &[(u32, &str)]) {
+    /// picture of the offscreen strip 300-309 (0x1CE8A50).
+    pub fn combo(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, combo: &tekken_sim::t4::Combo) {
         let l = &self.0;
         if combo.frames > 0 {
             let (hits, damage) = combo.shown;
@@ -496,11 +495,6 @@ impl PracticeHud {
                 }
                 sprite(painter, v, art, root, l, word, Look::default());
             }
-        }
-        for &(n, name) in said {
-            let y = (328 - (120 - n as i32) / 2) as f32;
-            let alpha = ((n as i32 - 1) * 254 / 120).min(127) as f32 / 128.0;
-            font_text(painter, v, art, &self.2, &self.1, name, (50.0, y), alpha, 7, |_, _, _| 0.0);
         }
     }
 
@@ -5943,6 +5937,17 @@ impl Front {
     /// Help text `msg` in font 6 (0x234CA8 / 0x2350E0's pen: colour 7, 20-pixel lines, icons 0xF0 xx from file 7).
     fn text(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, msg: &str, x0: f32, y0: f32) {
         self.text_at(painter, v, art, msg, x0, y0, 1.0);
+    }
+
+    /// `side`'s move names (0x1AAD98): its rows' names in the help font from x 50, P2's up to x 590, y 328 - (120 - frames
+    /// left) / 2, alpha (frames left - 1) x 254 / 120 within 127 of 128.
+    pub fn draw_said<'a>(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, side: usize, said: impl Iterator<Item = (u32, &'a str)>) {
+        for (n, name) in said {
+            let y = (328 - (120 - n as i32) / 2) as f32;
+            let alpha = ((n as i32 - 1) * 254 / 120).min(127) as f32 / 128.0;
+            let x = if side == 0 { 50.0 } else { 590.0 - self.text_width(name) };
+            self.text_at(painter, v, art, name, x, y, alpha);
+        }
     }
 
     /// The width of a line of the help font's text (its glyphs' advances, a space 8).

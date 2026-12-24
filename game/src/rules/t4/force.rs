@@ -1493,6 +1493,7 @@ impl T4Fight {
     pub fn step_force(&mut self, pads: &[Pad]) {
         let Some(mut f) = self.force.take() else { return };
         self.sounds.clear();
+        self.said.age();
         let n = f.melee.actors.len();
         // (the fight goes on once the stage is over (states 0x13 lost, 0x14 won), but for the script, the clock and the pads
         // [V PCSX2 ko.py: the bodies fall and settle at full speed under K.O. and STAGE n CLEAR])
@@ -1617,6 +1618,9 @@ impl T4Fight {
             idle.iter().zip(cpus).for_each(|(&a, c)| f.melee.cpu[a] = c);
             // (1P's move's name, kept while 1P stays in that move)
             let p = &f.melee.actors[0];
+            if self.names {
+                self.said.add(0, &p.named);
+            }
             if let Some(&row) = p.named.last() {
                 f.said = lists[0].rows.get(row).map(|r| (p.mv, r.name.clone()));
             } else if f.said.as_ref().is_some_and(|s| s.0 != p.mv) {

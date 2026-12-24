@@ -3526,6 +3526,10 @@ impl App {
                 // (FREESTYLE's COUNTER ATTACK and COMMAND CAPTURE: SELECT with the player's pad)
                 let set = self.t4front.as_ref().map_or([0; 5], |f| f.practice);
                 run.fight.counter_attack = set[1] == 1 && sub != 1;
+                let select = !std::mem::replace(&mut run.select_held, held_select) && held_select;
+                if select && !practice && !(cpu[0] && cpu[1]) {
+                    run.fight.toggle_names();
+                }
                 let (p1, beep) = if set[2] == 1 && sub == 0 && run.practice_hud.is_some() { run.capture.step(p1, held_select) } else { (p1, false) };
                 run.fight.step([p1, p2]);
                 if beep {
@@ -5768,6 +5772,7 @@ impl App {
             }
             // (one player against the CPU, 0x2A9878 +0x27 = 1: YOU WIN / YOU LOSE; a challenger's TEAM BATTLE names the winner)
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder()) && !self.t4front.as_ref().is_some_and(|f| f.two_players());
+            fight.last_winner = self.t4front.as_ref().map_or(0, |f| f.streak.0);
             fight.even = choice.as_ref().is_none_or(|c| !c.mode.ladder() || c.mode == t4front::Mode::Team);
             // (the mode's rounds and full health, the carried health: SURVIVAL's P1's, TEAM BATTLE's winner's)
             if let Some(c) = &choice {
@@ -6013,8 +6018,12 @@ impl App {
                 self.join_t4_force(pad);
             }
         }
+        let select = self.select_held();
         let Some(run) = self.t4.as_mut() else { return };
         run.force_start = pads.map(|p| p.start);
+        if !std::mem::replace(&mut run.select_held, select) && select {
+            run.fight.toggle_names();
+        }
         // (L1 turns to the foe on the other side of R1's (TAG): TARGET's, unless CONTROLLER SETUP gives it a command)
         let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
         for (k, pad) in pads.iter_mut().enumerate() {
@@ -8714,15 +8723,15 @@ impl App {
             let arena_grid = if let Some(fx) = self.embu.as_ref().and_then(|run| run.tag_stage.as_ref()).and_then(|stage| stage.effects.as_deref()) {
                 if !atlas.is_empty() {
                     let (mut half, mut add, mut alpha) = (Vec::new(), Vec::new(), Vec::new());
-                    effect_quads(&atlas, v.atlas(), &cam, &mut half, &mut add, &mut alpha);
+                    effect_quads(&atlas, 1.0, v.atlas(), &cam, &mut half, &mut add, &mut alpha);
                     alpha.extend(half);
                     sheets.push((fx.moves.clone(), alpha, add, Vec::new()));
                 }
                 let grid = fx.arena.atlas();
-                effect_quads(&fx.arena.sprites(), grid, &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
+                effect_quads(&fx.arena.sprites(), 1.0, grid, &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
                 grid
             } else {
-                effect_quads(&atlas, v.atlas(), &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
+                effect_quads(&atlas, 1.0, v.atlas(), &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
                 v.atlas()
             };
             // (Tekken Tag's characters' own sheets, filtered as the PS2 does; Tekken 2's sparks' as the PS1's cells)
@@ -8739,7 +8748,7 @@ impl App {
                 let group: Vec<_> = others.iter().filter(|s| s.sheet == id).copied().collect();
                 // (Tekken 3's half-blended gas on Tekken 3's sheet: at its colour's alpha, a half)
                 let mut half = Vec::new();
-                effect_quads(&group, (*cols, *rows), &cam, &mut half, &mut b, &mut a);
+                effect_quads(&group, 1.0, (*cols, *rows), &cam, &mut half, &mut b, &mut a);
                 a.extend(half);
                 ribbon_quads(v.ribbons.iter().filter(|b| b.sheet == id), (*cols, *rows), &cam, &mut b);
                 sheets.push((t, a, b, Vec::new()));
@@ -8762,7 +8771,7 @@ impl App {
                 let mut behind: Vec<_> = moved.filter(|s| (s.pos - cam.eye).dot(forward) >= far).collect();
                 // (the snow: its own VU1 program, in front of the fighters too)
                 behind.extend(w.snow(cam.eye, forward));
-                effect_quads(&behind, arena_grid, &cam, &mut soft_alpha, &mut soft_add, &mut Vec::new());
+                effect_quads(&behind, 1.0, arena_grid, &cam, &mut soft_alpha, &mut soft_add, &mut Vec::new());
             }
         }
         // Tekken 4's hits, guards and the moves' sparks ([`crate::rules::t4::fx`])
@@ -8787,13 +8796,13 @@ impl App {
                     under.push((texture.clone(), quads));
                     mist_quads(&before, grid, &cam, &mut alpha);
                 }
-                effect_quads(&sprites, grid, &cam, &mut Vec::new(), &mut add, &mut alpha);
+                effect_quads(&sprites, tekken::t4::fx::SQUARE, grid, &cam, &mut Vec::new(), &mut add, &mut alpha);
                 // (the sun's flare, once: not for TAG BRAWL's mates again)
                 if let Some(cell) = data.flare_cell().filter(|_| sheet == 0 && sheets.is_empty()) {
                     mist_quads(&t4_flare(f.stage, f.place, &cam, r.aspect(), &f.sun_blockers(), cell), grid, &cam, &mut add);
                 }
                 let mut sub = Vec::new();
-                effect_quads(&taken, grid, &cam, &mut Vec::new(), &mut sub, &mut Vec::new());
+                effect_quads(&taken, tekken::t4::fx::SQUARE, grid, &cam, &mut Vec::new(), &mut sub, &mut Vec::new());
                 sheets.push((texture.clone(), alpha, add, sub));
             }
         }
@@ -9079,9 +9088,7 @@ impl App {
                                 if set[3] > 0 {
                                     p.marks(&painter, &v, art, t4_root, &f.marks, project);
                                     p.draw(&painter, &v, art, t4_root, f.damage, f.lines.map(|n| n > 0));
-                                    // (the moves' names over the health meter alone, 0x1AAEAC)
-                                    let said = if numbers { Vec::new() } else { f.said().collect() };
-                                    p.combo(&painter, &v, art, t4_root, &f.combo, &said);
+                                    p.combo(&painter, &v, art, t4_root, &f.combo);
                                 }
                                 if numbers {
                                     p.totals(&painter, &v, art, t4_root, f.totals);
@@ -9095,6 +9102,16 @@ impl App {
                                 if let Some((text, running)) = defence {
                                     p.defence(&painter, &v, art, t4_root, text.as_deref(), *running);
                                 }
+                            }
+                            // (0x1AAF1C: a player's moves' names, the dummy's in DEFENSIVE TRAINING or on 2P's pad; PRACTICE's
+                            // over the health meter alone, 0x1AAEAC)
+                            if let (Some(run), Some(front)) = (self.t4.as_ref(), self.t4front.as_ref()) {
+                                let f = &run.fight;
+                                let shown = |k: usize| match practice {
+                                    Some(p) => p.2[3] == 1 && (k == 0 || p.2[0] == 10 || front.training.mode == 2),
+                                    None => !f.cpu_side(k),
+                                };
+                                (0..2).filter(|&k| shown(k)).for_each(|k| front.draw_said(&painter, &v, art, k, f.said(k)));
                             }
                         }
                         let v = hud_v;
@@ -10422,8 +10439,8 @@ fn sky_backdrop(cam: &Camera, scene: &Scene) -> Vec<(Arc<gpu::Texture>, Vec<Stat
     out
 }
 
-/// Effect sprites as triangles: camera-facing quads, or quads flat on the floor (turned by their angle).
-pub fn effect_quads(sprites: &[tekken::vfx::Sprite], (cols, rows): (u32, u32), cam: &Camera, alpha: &mut Vec<StaticVertex>, add: &mut Vec<StaticVertex>, blend: &mut Vec<StaticVertex>) {
+/// Effect sprites as triangles: camera-facing quads (`wide` times as wide as high), or quads flat on the floor (turned by their angle).
+pub fn effect_quads(sprites: &[tekken::vfx::Sprite], wide: f32, (cols, rows): (u32, u32), cam: &Camera, alpha: &mut Vec<StaticVertex>, add: &mut Vec<StaticVertex>, blend: &mut Vec<StaticVertex>) {
     use crate::rules::vfx::Blend;
     let forward = (cam.target - cam.eye).normalize_or_zero();
     let right = forward.cross(glam::Vec3::Y).normalize_or_zero();
@@ -10445,7 +10462,7 @@ pub fn effect_quads(sprites: &[tekken::vfx::Sprite], (cols, rows): (u32, u32), c
         if s.mirror {
             std::mem::swap(&mut u0, &mut u1);
         }
-        let (right, up) = s.flat.map_or((right, up), |a| (glam::Vec3::new(a.cos(), 0.0, -a.sin()), glam::Vec3::new(a.sin(), 0.0, a.cos())));
+        let (right, up) = s.flat.map_or((right * wide, up), |a| (glam::Vec3::new(a.cos(), 0.0, -a.sin()), glam::Vec3::new(a.sin(), 0.0, a.cos())));
         let corner = |dx: f32, dy: f32, u: f32, v: f32| StaticVertex { pos: (pos + right * dx * h + up * dy * h).to_array(), uv: [u, v], color: s.color, cell: [0.0; 4], normal: [0.0; 4] };
         let quad = [corner(-1.0, 1.0, u0, v0), corner(1.0, 1.0, u1, v0), corner(-1.0, -1.0, u0, v1), corner(1.0, -1.0, u1, v1)];
         let out = match s.blend {
