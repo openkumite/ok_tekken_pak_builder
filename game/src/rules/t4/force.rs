@@ -292,6 +292,8 @@ pub struct Force {
     /// Frames the name line stays off (FM+0x1DB4: event 22 sets it, 0 for ever (-1), 23 clears it; one off a frame,
     /// 0x260DB0; 0x261A78 draws none while set), the players' pads read as none (0x19F5F0) and the clock stands.
     pub hold: i32,
+    /// Whose health the right bar shows (FM+0x1DD0): the target, not taken while held (0x26171C), the boss's from the start.
+    pub bar: Option<usize>,
     /// The players' pads were held last frame (gp-0x5360).
     held: bool,
     /// Frames the CPUs' pads are held (FM+0x1DB0, event 17: -1 for ever, 18 lets go; 0x19FA30).
@@ -323,6 +325,8 @@ pub struct Force {
     follow: Follow,
     /// The stage's opening shot (0x21FE90 case 0x12: 60 frames from the player's side round behind).
     opening: Option<ResultCamera>,
+    /// Stage 2's soldiers leaping from the helicopter first (scene 0x11, 0x1BE118): its frames, and START held last frame.
+    drop: Option<(u16, bool)>,
     group: Option<GroupView>,
     /// FOV sampled with this frame's eye and target, before advancing the key.
     entrance_fov: Option<f32>,
@@ -631,6 +635,7 @@ impl T4Fight {
             song: false,
             fog_off: false,
             hold: 0,
+            bar: Some(1),
             held: false,
             cpu_hold: 0,
             hint: 0,
@@ -647,6 +652,7 @@ impl T4Fight {
             rise: vec![],
             follow: Follow::default(),
             opening: None,
+            drop: None,
             group: None,
             entrance_fov: None,
             cast: vec![],
@@ -654,15 +660,8 @@ impl T4Fight {
             said: None,
         };
         self.door_walls(&mut f);
-        // (every soldier's CPU at the stage's start, the boss's level (0x1C3800 -> 0x1C30E8); a placed one takes only
-        // its level's parameters, 0x1D3CD0, the rest kept from the record's soldier before)
-        let level = self.boss_level(&f);
-        for a in 2..2 + RECORDS {
-            // (its record restarted with 80 (0x199FA0 -> 0x19A1B8), the CPU's +0x38 from it; 0x25D9E0 then clears it)
-            f.melee.actors[a].health = 80;
-            self.force_cpu(&mut f, a, level);
-            f.melee.actors[a].health = 0;
-        }
+        self.seat_soldiers(&mut f);
+        f.drop = (f.stage.arena == 13).then_some((0, true));
         self.script(&mut f, 0);
         let mut ids: Vec<u16> = vec![];
         for e in f.stage.start.iter().chain(&f.stage.triggers).flat_map(|n| &n.subs).flat_map(|s| &s.events).filter(|e| e.kind == 1) {
@@ -680,16 +679,57 @@ impl T4Fight {
         f.enemies.iter_mut().flatten().for_each(|e| e.age = e.age.saturating_add(1));
         let p = f.at(0);
         f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
-        // (the camera started on the player and the point ahead, as a round's start)
-        f.opening = ResultCamera::pick(0x12, &f.melee.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, None, None);
-        self.force_camera(&mut f);
+        self.open_stage(&mut f);
+        self.hidden = [false, true];
+        self.phase = Phase::Fight;
+        self.force = Some(Box::new(f));
+    }
+
+    /// Every soldier's CPU at the stage's start, the boss's level (0x1C3800 -> 0x1C30E8); a placed one takes only its
+    /// level's parameters, 0x1D3CD0, the rest kept from the record's soldier before.
+    fn seat_soldiers(&self, f: &mut Force) {
+        let level = self.boss_level(f);
+        for a in 2..2 + RECORDS {
+            // (its record restarted with 80 (0x199FA0 -> 0x19A1B8), the CPU's +0x38 from it; 0x25D9E0 then clears it)
+            f.melee.actors[a].health = 80;
+            self.force_cpu(f, a, level);
+            f.melee.actors[a].health = 0;
+        }
+    }
+
+    /// The camera started on the player and the point ahead, as a round's start; stage 2's helicopter has its own first.
+    fn open_stage(&mut self, f: &mut Force) {
+        if f.drop.is_none() && f.players.len() == 1 {
+            f.opening = ResultCamera::pick(0x12, &f.melee.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, None, None);
+        }
+        self.force_camera(f);
         let l = self.lists[0].clone();
         let under = eye_floor(self.floor.as_deref(), &f.melee.fight);
         f.melee.fight.end_event();
         f.melee.fight.restart_camera([&l, &l], under);
-        self.hidden = [false, true];
-        self.phase = Phase::Fight;
-        self.force = Some(Box::new(f));
+    }
+
+    /// A frame of the helicopter's scene (0x1BE118): over after 241 or at a START, the stage then set up again, held as at
+    /// the other stages' start but with no soldier [V PCSX2 s2: idle, none placed, 129 of 1347 frames off the clock].
+    fn step_drop(&mut self, f: &mut Force, pads: &[Pad]) {
+        let Some((frames, was)) = f.drop else { return };
+        let start = pads.iter().any(|p| p.start);
+        if frames + 1 < 241 && (was || !start) {
+            // (everyone held, the clock and the name line off: one is left after the frame's count)
+            (f.drop, f.hold) = (Some((frames + 1, start)), 2);
+            return;
+        }
+        for k in 0..RECORDS {
+            let l = Self::force_list(f, self, 2 + k);
+            f.melee.actors[2 + k] = Fighter::new(&l, [PARKED + 3000.0 * (k + 1) as f32, PARKED], 0, false);
+        }
+        f.pairs.iter_mut().take(RECORDS / 2).for_each(|p| p.hidden = [true; 2]);
+        self.seat_soldiers(f);
+        (f.enemies, f.free) = (vec![None; RECORDS], (0..RECORDS).collect());
+        f.active.clear();
+        (f.drop, f.hold, f.frames, f.since_kill) = (None, 130, 0, 0);
+        (f.foe, f.pending, f.detour) = (None, None, None);
+        self.open_stage(f);
     }
 
     /// The ending's scene after ALL STAGE CLEAR (0x260970, on the last stage's arena; PCSX2 job t4force3): the players
@@ -721,6 +761,7 @@ impl T4Fight {
         b.shift([e.boss.at[0] - b.root[0], e.boss.at[2] - b.root[1]]);
         (b.facing, b.health) = (e.boss.facing, self.max_health);
         (f.boss, f.ending, f.over) = (true, true, None);
+        (f.opening, f.drop) = (None, None);
         // (the camera the fight's on the boss and the hidden player at its point (FM+0x1754 at 0x2DD1A0): PCSX2 job
         // t4force3, the look-at their middle)
         f.look = e.player.at;
@@ -798,6 +839,8 @@ impl T4Fight {
         m.cpu.push(None);
         m.taken.push(0);
         f.players.push(a);
+        // (the group's camera from the start: the opening shot is the lead's alone)
+        f.opening = None;
         self.force = Some(f);
         if cpu {
             self.force_seat(self.force.as_ref().map_or(0, |f| f.players.len() - 1));
@@ -838,7 +881,7 @@ impl T4Fight {
             f.timer = TIME_CAP;
             // The first draw may precede the first step. Reset the old view before
             // sampling the boss room so the eye and aim never both sit at zero.
-            (f.group, f.opening) = (None, None);
+            (f.group, f.opening, f.drop) = (None, None, None);
             f.follow = Follow::default();
             self.force_camera(&mut f);
             self.show_force(&mut f);
@@ -1100,6 +1143,11 @@ impl T4Fight {
         (s.health, s.max_health) = (i32::from(e.event.at(0x10)), i32::from(e.event.at(0x10)));
         // (in shortcut 0, whose entries pick the entrance by the spawn's +0x16 [V PCSX2: stage 1's trainees enter in 692])
         s.spawn = e.event.at(0x16);
+        // (in the helicopter's scene its height is its point's over the floor there (0x25AB28), no floor followed)
+        if f.drop.is_some() {
+            let under = self.floor.as_ref().and_then(|fl| fl.top(Vec3::new(at[0], 0.0, at[2]))).unwrap_or(0.0);
+            s.leap(at[1] + under);
+        }
         s.place_in(&l, &mut f.melee.fight.rand);
         f.melee.actors[2 + k] = s;
         if let Some(en) = f.enemies[k].as_mut() {
@@ -1269,10 +1317,11 @@ impl T4Fight {
         let n = f.melee.actors.len();
         let playing = f.over.is_none();
         if playing {
+            self.step_drop(&mut f, pads);
             // (the records and the script before the CPU and the fight: a soldier placed this frame thinks and steps in it
             // [V PCSX2 r3_idle: the placing's rand draws (0x1B1118, 0x19A060) come before the CPUs' in a frame])
             self.force_records(&mut f);
-            if !f.ending {
+            if !f.ending && f.drop.is_none() {
                 self.script(&mut f, 1);
             }
             // (+0x2E4 counts before the CPUs read it [V PCSX2 r3_idle: soldier slot 13 at 89 on a frame's snapshot is
@@ -1401,6 +1450,9 @@ impl T4Fight {
                 f.timer = f.hold_timer.unwrap_or(f.timer).saturating_sub(1);
             }
             f.hold -= i32::from(f.hold > 0);
+            if f.hold == 0 {
+                f.bar = f.hud_target();
+            }
             f.cpu_hold -= i32::from(f.cpu_hold > 0);
             self.attack_hint(&mut f);
             (f.frames, f.since_kill) = (f.frames + 1, f.since_kill + 1);
@@ -1695,6 +1747,12 @@ impl T4Fight {
     /// The camera (0x25CC18): its yaw turned toward the look point (at most [`TURN`] a frame), the fight camera on the
     /// player and a point that far along the yaw (the ending's: on the boss and the hidden player's point).
     fn force_camera(&mut self, f: &mut Force) {
+        if f.drop.is_some() {
+            // (camera mode 0xB, 0x21D0E8: from one place, the look-at shaken up and down)
+            let shake = f.melee.fight.rand.below(0x40) as f32 - 32.0;
+            (f.follow.eye, f.follow.at) = ([36348.0, 3236.0, 25527.0], [34300.0, 4400.0 + shake, 19900.0]);
+            return;
+        }
         let lead = f.lead();
         let p = f.melee.actors[lead].hips;
         let want = (f.look[0] - p[0]).datan2(f.look[2] - p[2]);
@@ -1831,7 +1889,7 @@ impl T4Fight {
             return false;
         }
         let Some(actor) = f.melee.actors.get(i) else { return false };
-        let eye = f.group.filter(|_| f.entrance_fov.is_none() && f.opening.is_none()).map_or_else(|| Vec3::from(f.follow.eye), |g| g.eye);
+        let eye = f.group.filter(|_| f.entrance_fov.is_none() && f.opening.is_none() && f.drop.is_none()).map_or_else(|| Vec3::from(f.follow.eye), |g| g.eye);
         flat2(eye.x - actor.hips[0], eye.z - actor.hips[2]) < 950.0 * 950.0 && (eye.y - self.force_hips(actor)[1]).abs() < 1300.0
     }
 
@@ -1841,15 +1899,15 @@ impl T4Fight {
         if let Some(fov) = f.entrance_fov {
             return (Vec3::from(f.follow.eye) / tekken::UNITS, Vec3::from(f.follow.at) / tekken::UNITS, Some(fov));
         }
-        if f.opening.is_some() {
-            return (Vec3::from(f.follow.eye) / tekken::UNITS, Vec3::from(f.follow.at) / tekken::UNITS, None);
+        let half = |deg: f32| (deg.to_radians() / 2.0).tan();
+        let across = |deg: f32| 2.0 * (224.0 / 640.4927 * half(deg) / half(tekken_sim::t4::FIGHT_FOV)).atan();
+        if f.opening.is_some() || f.drop.is_some() {
+            return (Vec3::from(f.follow.eye) / tekken::UNITS, Vec3::from(f.follow.at) / tekken::UNITS, f.drop.map(|_| across(60.0)));
         }
         if let Some(g) = f.group {
             return (g.eye / tekken::UNITS, g.aim / tekken::UNITS, Some(g.fov));
         }
-        let half = |deg: f32| (deg.to_radians() / 2.0).tan();
-        let fov = 2.0 * (224.0 / 640.4927 * half(FOLLOW_FOV) / half(tekken_sim::t4::FIGHT_FOV)).atan();
-        (Vec3::from(f.follow.eye) / tekken::UNITS, Vec3::from(f.follow.at) / tekken::UNITS, Some(fov))
+        (Vec3::from(f.follow.eye) / tekken::UNITS, Vec3::from(f.follow.at) / tekken::UNITS, Some(across(FOLLOW_FOV)))
     }
 
     /// OpenKumite co-op. Follow the route from slightly above and to one side.
@@ -2329,6 +2387,53 @@ mod tests {
         assert!(f.force.as_ref().unwrap().opening.is_none() && off(eyes[60], eyes[59]) < 400.0, "{:?} after {:?}", eyes[60], eyes[59]);
     }
 
+    /// `OK_T4_PACK=… cargo test --release soldiers_leap_from_the_helicopter`: stage 2 opens with its raiders leaping from
+    /// the helicopter as PCSX2's for 241 frames or till a START, and then has none of them, its clock whole.
+    #[test]
+    fn soldiers_leap_from_the_helicopter() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let arena = ok_pak_assets::Stage::load(&root.join("t4/force/stage_13.glb")).unwrap();
+        let floor = Arc::new(tekken_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * tekken::UNITS)).collect(), ..Default::default() });
+        let begin = || {
+            let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(floor.clone()), Arc::default()).unwrap();
+            f.set_stage(13);
+            let (stage, kinds) = Force::load(&root, 13).unwrap();
+            f.force(stage, kinds);
+            f
+        };
+        let mut f = begin();
+        let clock = f.force.as_ref().unwrap().timer;
+        let mut ys = vec![];
+        for n in 0..240 {
+            f.step_force(&[Pad::default()]);
+            let g = f.force.as_ref().unwrap();
+            assert!(g.drop.is_some() && g.timer == clock, "frame {n}");
+            ys.push(f.force_hips(&g.melee.actors[2]).map(|v| v.round()));
+        }
+        // (the first raider's hips [V PCSX2 heli: the same places]: in the door, at the top of the leap, landing)
+        for (n, at) in [(36, [31727.0, 9362.0]), (50, [32240.0, 10276.0]), (102, [33583.0, 4228.0]), (109, [33636.0, 3578.0])] {
+            assert!((ys[n][0] - at[0]).abs() <= 2.0 && (ys[n][1] - at[1]).abs() <= 2.0, "frame {n}: {:?}, not {at:?}", ys[n]);
+        }
+        f.step_force(&[Pad::default()]);
+        let done = |f: &T4Fight| {
+            let g = f.force.as_ref().unwrap();
+            g.drop.is_none() && g.opening.is_some() && g.enemies.iter().all(Option::is_none) && g.hold == 129 && g.timer == clock && g.bar == Some(1)
+        };
+        assert!(done(&f));
+        let mut f = begin();
+        let start = [Pad { start: true, ..Pad::default() }];
+        // (START held since the menu is no press)
+        f.step_force(&start);
+        assert!(f.force.as_ref().unwrap().drop.is_some());
+        f.step_force(&[Pad::default()]);
+        f.step_force(&start);
+        assert!(done(&f));
+    }
+
     /// `OK_T4_PACK=… OK_T4_CAM13=<t4force3_s/ps/cam13.jsonl> cargo test --release entrance_as_ps2`: stage 4's boss starts
     /// move 1020 at its point: the drawn camera is its camera 6 (mode 8) for 199 frames, as PCSX2 job t4force3 #13's
     /// rows in slot mode 8 (bossroom.p2s): eye and look-at within 5 mm every frame.
@@ -2395,6 +2500,10 @@ mod tests {
         f.force_seat(0);
         for id in partners {
             f.force_join(id, 1, true).unwrap();
+        }
+        // (past the helicopter's scene)
+        while f.force.as_ref().unwrap().drop.is_some() {
+            f.step_force(&[Pad::default(); 4]);
         }
         f
     }

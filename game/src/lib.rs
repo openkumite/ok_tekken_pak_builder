@@ -8525,7 +8525,7 @@ impl App {
                         (h.clock, h.force) = (clock, Some(hud::T4Force { score, players, kills, chain, bonuses, texts, tick }));
                         // In solo Force the right bar belongs to the target. In co-op the target keeps its overhead gauge.
                         h.health[1] = fo
-                            .hud_target()
+                            .bar
                             .and_then(|t| {
                                 let hp = fo.melee.actors.get(t)?.health.max(0);
                                 let full = if t == 1 { f.max_health } else { i32::from(fo.enemies.get(t.checked_sub(2)?)?.as_ref()?.event.at(0x10)) };

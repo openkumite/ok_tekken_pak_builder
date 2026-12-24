@@ -976,6 +976,8 @@ pub struct Fighter {
     pub drop: f32,
     /// In TEKKEN FORCE (0x25CB18: mode 9 and 0x1979A0 4).
     pub force: bool,
+    /// In TEKKEN FORCE's helicopter scene (gp-0x5340 17).
+    leaping: bool,
     /// +0x6D0. Round input phase, used by the wall transitions.
     pub input_phase: u32,
     /// +0x19D: the game plays it (TEKKEN FORCE's soldiers, its boss, a CPU's seat), as TEKKEN FORCE's requirements read it.
@@ -1541,7 +1543,8 @@ impl Fighter {
             // halfway a frame; falling, at 6.53 mm a frame faster (f0c+0x5C, gp-0x6D4C) to it at most)
             // shortcut: 0x1A9130's frozen frame (the height kept) and 0x197EC8 (set at once) are not read, false in a
             // stage's play as PCSX2 shows; upgrade when a frozen frame's soldier is traced.
-            let fl = base.max(0.0);
+            // (in the helicopter's scene the floor is not read, 0x25AFB8: the height it was placed at stays)
+            let fl = if self.leaping { self.ground.map_or(0.0, |g| g[0]) } else { base.max(0.0) };
             // (placed at its point's y + the floor there, 0x25AB28; the stages' points have y 0)
             // shortcut: 0x25A980's placing at 0 (by f0c+0x4C) is not read, none of stage 1's soldiers (PCSX2); upgrade with it.
             let g = self.ground.get_or_insert([fl, 0.0]);
@@ -2641,6 +2644,11 @@ impl Fighter {
             self.play(l, to);
         }
         self.blend.mode = 0;
+    }
+
+    /// A TEKKEN FORCE soldier about to leap from the helicopter, standing `height` mm up (before [`Self::place_in`]).
+    pub fn leap(&mut self, height: f32) {
+        (self.force, self.leaping, self.ground) = (true, true, Some([height, 0.0]));
     }
 
     /// Moved by `d` (x, z, mm): its root, hips and bones.
@@ -3842,12 +3850,12 @@ impl Fighter {
             0x7B => me == p,
             0x7C => me != p,
             // (0x1B6698) my +0x19D == p, the game's mode (0x1979A0, 4 in TEKKEN FORCE) and the round's state (gp-0x5340,
-            // 18 while TEKKEN FORCE plays [V PCSX2 t4force3 #14]): the boss's intro 0x8000 picks its waiting move by them
+            // 18 while TEKKEN FORCE plays [V PCSX2 t4force3 #14], 17 in its helicopter's scene): the boss's intro 0x8000 picks its waiting move by them
             // (Heihachi's 1017 -> 1019 [V PCSX2 boss.p2s: motion 0x9FFC at placing])
             0x7F => p == u16::from(self.cpu),
             0xEA => self.input_phase == u32::from(p),
             0xC4 => self.force && p == 4,
-            0xC5 => self.force && p == 18,
+            0xC5 => self.force && p == if self.leaping { 17 } else { 18 },
             0xC6 | 0xC7 => p == 0,
             0x8A..=0x90 => v(c - 0x8A) >= p,
             0x91..=0x97 => v(c - 0x91) <= p,

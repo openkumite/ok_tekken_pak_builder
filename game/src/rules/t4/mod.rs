@@ -1821,7 +1821,8 @@ impl T4Fight {
                 }
                 self.place_shot();
                 // (an intro move without its own camera: the side's shot, 0x21FE90 cases 2 / 3; PCSX2: TRAINING's both)
-                self.result_cam = if self.shot.is_some() { None } else { tekken_sim::t4::ResultCamera::pick(2 + k as u8, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, None, None) };
+                self.result_cam =
+                    if self.shot.is_some() { None } else { tekken_sim::t4::ResultCamera::pick(2 + k as u8, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, None, None) };
                 Phase::Intro(k, 1)
             }
             Phase::Intro(k, n) if n < 900 && !(self.skip && n > 1) && (n < 2 || if self.is_extra(k) { self.extra_busy(k) } else { self.fight.p[k].mv != self.lists[k].stance() }) => {
@@ -2069,7 +2070,9 @@ impl T4Fight {
         }
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
         // (the result camera over the fight's by its share, 0x2191C8 -> 0x21E320: the eye put at the eased distance)
-        if let Some((p, a, share)) = self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Intro(_, 1..) | Phase::Start(_) | Phase::Result(_, 1..) | Phase::Won(_))).map(|c| c.view()) {
+        if let Some((p, a, share)) =
+            self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Intro(_, 1..) | Phase::Start(_) | Phase::Result(_, 1..) | Phase::Won(_))).map(|c| c.view())
+        {
             let up = |v: [f32; 3]| Vec3::from(v) / tekken::UNITS + Vec3::Y * ground;
             let (p, a) = (up(p), up(a));
             let (e, t) = (eye.lerp(p, share), aim.lerp(a, share));
