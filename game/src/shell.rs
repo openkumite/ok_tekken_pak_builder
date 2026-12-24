@@ -288,6 +288,7 @@ fn new_app(t4: bool, args: &[String]) -> Result<Box<App>> {
         effect_sheets: HashMap::new(),
         rumble: tekken::rumble::Rumble::new(None),
         rumble_fight: false,
+        t4_rumble: tekken::rumble::Rumble::new(Some(tekken::rumble::RumbleData::t4())),
         tag_stage: None,
         pending_launch: None,
         pending_replay: None,

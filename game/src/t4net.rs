@@ -441,6 +441,14 @@ impl State {
         p.at += 1;
         self.advance(i);
     }
+    /// The room's player who plays side (the melee's actor) `a`.
+    pub fn player_of(&self, a: usize) -> Option<usize> {
+        match (&self.lineup, &self.force) {
+            (Some(l), _) => l.order().get(a).copied().filter(|&p| p < l.humans),
+            (_, Some(f)) => f.players.iter().position(|&x| x == a),
+            _ => Some(a),
+        }
+    }
     fn inputs(&mut self, pads: &[Pad]) {
         if self.end > 0 {
             return self.advance(StepInput::default());

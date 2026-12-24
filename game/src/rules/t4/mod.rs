@@ -1437,7 +1437,7 @@ impl T4Fight {
     }
 
     /// Spark `s` of a body standing on `y` (its list's `scale`) into the effects; `by` the side whose own effect an
-    /// ATTACK spark shows (none: not shown).
+    /// ATTACK or OWN spark shows (none: not shown).
     fn spark(&mut self, s: &tekken_sim::t4::Spark, y: f32, scale: f32, by: Option<usize>) {
         let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
         if s.kind == tekken_sim::t4::Spark::DUST {
@@ -1446,7 +1446,7 @@ impl T4Fight {
             self.lines[2] = 120;
         } else if s.kind == tekken_sim::t4::Spark::WALL {
             self.effects.wall(at, s.dir[0] as u16, scale);
-        } else if s.kind == tekken_sim::t4::Spark::ATTACK {
+        } else if matches!(s.kind, tekken_sim::t4::Spark::ATTACK | tekken_sim::t4::Spark::OWN) {
             if let Some(by) = by {
                 self.effects.attack(by, at, s.dir);
             }
@@ -1478,7 +1478,7 @@ impl T4Fight {
                 let scale = self.lists[k].scale / 100.0;
                 for s in sparks {
                     // (the defender's sparks: the attacker's own effect is the other side's)
-                    self.spark(&s, y, scale, Some(1 - k));
+                    self.spark(&s, y, scale, Some(if s.kind == tekken_sim::t4::Spark::OWN { k } else { 1 - k }));
                 }
                 // the limbs in the water, the feet on the sand (0x2429C4): the toes (game bones 16, 20), the hands, the
                 // hips and the chest
@@ -1611,7 +1611,27 @@ impl T4Fight {
         if let Some(x) = &self.extra[k] {
             return (x.busy + 1).max(150);
         }
-        self.lists[k].motions.get(&self.lists[k].motion_of(self.fight.p[k].mv)).map_or(u32::MAX, |m| m.frames)
+        let (list, mv) = (&self.lists[k], self.fight.p[k].mv);
+        let frames = list.motions.get(&list.motion_of(mv)).map_or(u32::MAX, |m| m.frames);
+        // (or the frame of its effect 0x94, +0x272: the pose is over before its motion)
+        list.commands(mv).iter().find(|c| c[1] == 0x8094).map_or(frames, |c| frames.min(u32::from(c[0]) + 1))
+    }
+
+    /// The bodies as the pads feel them ([`super::rumble::Rumble::t4`]): `pad` a side's (the melee's actor's) human's. The
+    /// CPU's sides and PRACTICE's dummy have none, nor a round's loser after the frame of its end (+0x19B).
+    pub fn felt_by(&self, pad: impl Fn(usize) -> Option<usize>) -> Vec<super::rumble::T4Body<'_>> {
+        let (actors, teams) = match (&self.brawl, &self.force) {
+            (Some(b), _) => (&b.melee.actors[..], Some(&b.teams)),
+            (_, Some(f)) => (&f.melee.actors[..], None),
+            _ => {
+                let own = |k: usize| pad(k).filter(|_| !self.cpu.is_some_and(|c| c.0[k]) && !(self.practice && k == 1));
+                let lost = |k: usize| matches!(self.phase, Phase::Over(Some(w), _, t) if w != k && t > 0);
+                let pads = [0, 1].map(|k| own(k).filter(|_| !lost(k)));
+                return (0..2).map(|k| (&self.fight.p[k], pads[k], pads[1 - k].into_iter().collect())).collect();
+            }
+        };
+        let foe = |a: usize, b: usize| a != b && teams.is_none_or(|t| t[a] != t[b]);
+        (actors.iter().enumerate()).map(|(a, f)| (f, pad(a), (0..actors.len()).filter(|&b| foe(a, b)).filter_map(&pad).collect())).collect()
     }
 
     /// Is the match's result on (its music fades out over 120 frames from here: 0x1BD18C)?
@@ -1918,7 +1938,11 @@ impl T4Fight {
                     if self.shot.is_some() { None } else { tekken_sim::t4::ResultCamera::pick(2 + k as u8, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, None, None) };
                 Phase::Intro(k, 1)
             }
-            Phase::Intro(k, n) if n < 900 && !(self.skip && n > 1) && (n < 2 || if self.is_extra(k) { self.extra_busy(k) } else { self.fight.p[k].mv != self.lists[k].stance() }) => {
+            Phase::Intro(k, n)
+                if n < 900
+                    && !(self.skip && n > 1)
+                    && (n < 2 || if self.is_extra(k) { self.extra_busy(k) } else { self.fight.p[k].mv != self.lists[k].stance() && self.fight.p[k].frame < self.motion_frames(k) }) =>
+            {
                 Phase::Intro(k, n + 1)
             }
             Phase::Intro(0, _) => Phase::Intro(1, 0),
@@ -3020,6 +3044,26 @@ mod tests {
         // (Paul on the right: forward is left)
         let (d, line) = dealt(Pad { left: true, ..Default::default() });
         assert!(d > 0 && line == (d as u32, 100), "Paul walking in takes it: {d}, DAMAGE {line:?}");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: Kazuya's win pose 903 is over at its effect 0x94 (frame 157), not at its motion's end
+    /// (255); Paul's Burning Fist 292 burns with his own effect.
+    #[test]
+    fn a_pose_ends_at_its_mark_and_a_move_shows_its_own_effect() {
+        let Some(root) = std::env::var_os("OK_T4_PACK") else { return };
+        let mut f = T4Fight::load(&std::path::PathBuf::from(root).join("assets"), [14, 0], [1, 1], None, Arc::default()).unwrap();
+        let lists = f.lists.clone();
+        f.fight.p[0].play(&lists[0], 903);
+        assert_eq!(f.motion_frames(0), 158);
+        f.fight.p[1].play(&lists[1], 292);
+        let own: Vec<u32> = (0..45)
+            .filter_map(|_| {
+                f.fight.step([&*lists[0], &*lists[1]], [0; 2]);
+                let p = &f.fight.p[1];
+                p.felt().burst.then_some(p.frame)
+            })
+            .collect();
+        assert_eq!(own.len(), 3, "at frames 7, 22 and 37: {own:?}");
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: Lei's jabs on practice's dummy of +0x1A1 (setting 5, PCSX2 t4fx12 state 60), the

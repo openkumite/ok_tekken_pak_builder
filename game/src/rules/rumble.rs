@@ -74,11 +74,58 @@ impl FireDescriptors {
 }
 
 impl RumbleData {
+    /// Tekken 4's.
+    pub fn t4() -> Self {
+        let script = |s: &[(u32, u32)]| (!s.is_empty()).then(|| s.iter().map(|&(n, level)| [n, level]).collect());
+        let patterns = T4_PATTERNS.iter().map(|&(slot, small, large)| Pattern { slot, small: script(small), large: script(large) }).collect();
+        Self { small_masks: T4_MASKS.to_vec(), patterns, requests: None }
+    }
+
     pub fn load(assets: &ok_pak_assets::Assets) -> Option<Self> {
         let bytes = kumite_fs::read(&assets.root.join("gamedata/rumble.json")).ok()?;
         serde_json::from_slice(&bytes).map_err(|e| log::warn!("rumble.json: {e}")).ok()
     }
 }
+
+/// Tekken 4's small motor masks by level (0x31C8D0).
+const T4_MASKS: [u8; 16] = [0, 0, 0, 0, 0x3, 0x7, 0x33, 0x1B, 0xF, 0x67, 0x37, 0x1F, 0x77, 0x3F, 0x7F, 0xFF];
+/// Tekken 4's patterns (0x31C928): the slot, the small motor's script and the large one's (frames, level; none: the motor
+/// goes on as it was).
+type T4Pattern = (usize, &'static [(u32, u32)], &'static [(u32, u32)]);
+const T4_PATTERNS: [T4Pattern; 29] = [
+    (3, &[(0, 0)], &[(0, 0)]),
+    (0, &[], &[]),
+    (0, &[], &[(10, 8), (10, 7), (10, 6), (10, 5), (5, 4)]),
+    (0, &[], &[(10, 11), (7, 9), (7, 8), (7, 7), (7, 6), (7, 5), (5, 4)]),
+    (1, &[(13, 13)], &[]),
+    (1, &[(13, 13)], &[(5, 12), (3, 9), (3, 6), (3, 3)]),
+    (1, &[(13, 14)], &[(5, 15), (3, 12), (3, 9), (3, 6)]),
+    (2, &[(13, 14)], &[(5, 15), (3, 12), (3, 9), (3, 6)]),
+    (1, &[(13, 14)], &[(5, 15), (3, 12), (3, 9), (3, 6)]),
+    (1, &[(13, 15)], &[(10, 15), (5, 13), (5, 11), (5, 9), (5, 7)]),
+    (2, &[(13, 15)], &[(10, 15), (5, 13), (5, 11), (5, 9), (5, 7)]),
+    (3, &[(13, 15)], &[(10, 15), (5, 13), (5, 11), (5, 9), (5, 7)]),
+    (2, &[(45, 8)], &[(60, 9)]),
+    (2, &[(11, 13)], &[(8, 14), (3, 10), (3, 8), (3, 6), (3, 4)]),
+    (3, &[(60, 0)], &[(10, 2), (10, 4), (10, 6), (10, 8), (20, 10)]),
+    (1, &[(15, 14)], &[(10, 14), (3, 12), (3, 9), (3, 6), (3, 4)]),
+    (2, &[(13, 13)], &[(5, 12), (3, 9), (3, 6), (3, 3)]),
+    (2, &[(13, 13)], &[]),
+    (2, &[(14, 15)], &[]),
+    (2, &[(16, 15)], &[(13, 7), (0, 0)]),
+    (2, &[(16, 15)], &[(13, 7), (0, 0)]),
+    (2, &[(16, 15)], &[(13, 7), (0, 0)]),
+    (2, &[(20, 15)], &[(15, 8), (6, 6), (8, 4)]),
+    (3, &[(20, 15)], &[(15, 8), (6, 6), (8, 4)]),
+    (3, &[(65, 13)], &[(80, 12)]),
+    (2, &[(13, 13)], &[(10, 8), (10, 7), (10, 6), (10, 5), (5, 4)]),
+    (1, &[], &[(10, 8), (10, 7), (10, 6), (10, 5), (5, 4)]),
+    (1, &[(60, 0)], &[(10, 2), (10, 4), (10, 6), (10, 7), (20, 8)]),
+    (0, &[(15, 14)], &[(10, 12), (3, 10), (3, 7), (3, 4), (3, 2)]),
+];
+
+/// A Tekken 4 body to the pads: the fighter, its human's pad, the pads that feel what it takes.
+pub type T4Body<'a> = (&'a tekken_sim::t4::Fighter, Option<usize>, Vec<usize>);
 
 /// One slot's running script: the pattern, the step and its frames left.
 #[derive(Clone, Copy, Debug)]
@@ -103,16 +150,23 @@ pub struct Rumble {
     tick: u32,
     /// Per fighter: health and move last frame (the K.O., a move's start).
     last: Vec<(i32, Option<(tekken_sim::Current, u32)>)>,
+    /// The Tekken 4 fight's frame last taken.
+    frame: u32,
 }
 
 impl Rumble {
     pub fn new(data: Option<RumbleData>) -> Self {
-        Self { data, channels: [[[None; 4]; 2]; PADS], tick: 0, last: Vec::new() }
+        Self { data, channels: [[[None; 4]; 2]; PADS], tick: 0, last: Vec::new(), frame: 0 }
     }
 
     /// Everything off (0x80028F5C: mode changes, the title, the menus).
     pub fn stop(&mut self) {
         self.channels = [[[None; 4]; 2]; PADS];
+        self.last.clear();
+    }
+
+    /// The fight is gone: the next one's healths are new.
+    pub fn over(&mut self) {
         self.last.clear();
     }
 
@@ -133,6 +187,50 @@ impl Rumble {
             if let Some(first) = script.as_ref().and_then(|s| s.first()) {
                 pad[motor][slot] = Some(Channel { pattern, step: 0, left: first[0].max(1) });
             }
+        }
+    }
+
+    /// A Tekken 4 fight's frame (0x221648, after the step; once a frame): the moves' effects first, then what each body
+    /// took on its own pad (0x2214E8), then on the others'.
+    // shortcut: TEKKEN FORCE's bowled fighter (+0x255: 0x14, the same script as 0x13) and Steve's move 0xC12A (0x11) are
+    // left out
+    pub fn t4(&mut self, frame: u32, bodies: &[T4Body]) {
+        if std::mem::replace(&mut self.frame, frame) == frame {
+            return;
+        }
+        if self.last.len() != bodies.len() {
+            self.last = bodies.iter().map(|(f, _, _)| (f.health, None)).collect();
+        }
+        let mut later = Vec::new();
+        for (i, (f, own, others)) in bodies.iter().enumerate() {
+            let felt = f.felt();
+            for &n in &felt.shakes {
+                bodies.iter().filter_map(|b| b.1).for_each(|p| self.request(p, usize::from(n) + 1));
+            }
+            let before = std::mem::replace(&mut self.last[i].0, f.health);
+            let (took, ko) = (before - f.health, before > 0 && f.health <= 0);
+            let heavy = took >= HEAVY_DAMAGE;
+            // (event, my pattern, the others')
+            let events = [
+                (felt.burst, 0xF, Some(0x1C)),
+                (felt.dust, 0x1A, None),
+                (felt.guarded, 0x11, Some(4)),
+                (took > 0 && !heavy, 0x12, Some(5)),
+                (took > 0 && heavy, 0x13, Some(6)),
+                (took > 0 && felt.strong, 0x16, Some(9)),
+                (felt.fell, 0x19, None),
+                (ko, 0x17, Some(0xB)),
+                (felt.rattled, 0x10, None),
+            ];
+            for (_, mine, theirs) in events.into_iter().filter(|e| e.0) {
+                if let Some(p) = own {
+                    self.request(*p, mine);
+                }
+                later.extend(theirs.into_iter().flat_map(|n| others.iter().map(move |&p| (p, n))));
+            }
+        }
+        for (pad, n) in later {
+            self.request(pad, n);
         }
     }
 
@@ -328,6 +426,30 @@ mod tests {
         assert_eq!(r.tick()[1], (1.0, 79));
         r.stop();
         assert_eq!(r.tick()[1], (0.0, 0));
+    }
+
+    #[test]
+    fn tekken_4s_hits_by_their_damage() {
+        let mut f = [tekken_sim::t4::Fighter::default(), tekken_sim::t4::Fighter::default()];
+        f.iter_mut().for_each(|f| f.health = 100);
+        let mut r = Rumble::new(Some(RumbleData::t4()));
+        let mut run = |f: &[tekken_sim::t4::Fighter; 2], frame| {
+            r.t4(frame, &[(&f[0], Some(0), vec![1]), (&f[1], Some(1), vec![0])]);
+            let out = r.tick();
+            [out[0], out[1]]
+        };
+        assert_eq!(run(&f, 1), [(0.0, 0); 2]);
+        f[1].health -= 10;
+        assert_eq!(run(&f, 2), [(0.75, 207), (1.0, 0)], "the hitter's 5, the one hit's 0x12");
+        for n in 3..60 {
+            run(&f, n);
+        }
+        assert_eq!(run(&f, 60), [(0.0, 0); 2]);
+        f[1].health -= 25;
+        assert_eq!(run(&f, 61), [(0.875, 255), (1.0, 127)], "a heavy one: 6 and 0x13");
+        f[1].health = 0;
+        assert_eq!(run(&f, 62)[0], (1.0, 255), "the K.O.: 0xB");
+        assert_eq!(run(&f, 62)[1].1, 143, "0x17");
     }
 
     #[test]

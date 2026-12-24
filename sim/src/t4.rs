@@ -639,6 +639,8 @@ impl Spark {
     pub const WALL: u8 = 0xFD;
     /// A move's effect 0xA8 (0x1AC720): practice's WALL HIT line.
     pub const WALL_HIT: u8 = 0xFC;
+    /// A move's effect 0x0C: the fighter's own effect ([`Spark::ATTACK`]'s, mine).
+    pub const OWN: u8 = 0xFB;
 }
 
 /// A mist particle (0x241160, updated by 0x240FD0): a segment from `start` (+0x20) to `tip` (+0x50), both moving by
@@ -651,6 +653,18 @@ struct Mist {
     age: i16,
     dur: i16,
     live: bool,
+}
+
+/// What a frame of a fighter's gives the pads ([`Fighter::felt`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Felt {
+    pub guarded: bool,
+    pub strong: bool,
+    pub fell: bool,
+    pub rattled: bool,
+    pub shakes: Vec<u8>,
+    pub burst: bool,
+    pub dust: bool,
 }
 
 /// What a parry's or reversal's requirements read of the attacker (0x1B70EC..0x1B7540's s2): its hit level +0x154,
@@ -979,6 +993,10 @@ pub struct Fighter {
     slide: (f32, u16, bool),
     /// The camera shakes asked for this frame ([`Shake`]): yaw, list.
     shakes: Vec<(bool, u8)>,
+    /// My move's first touch of a breakable object with some damage in it (0x1B7DD0: +0x277, once a move +0x194).
+    rattled: bool,
+    /// Effect 9 ran this frame (the pads' pattern 0x1A).
+    dusted: bool,
     brk_hits: Vec<(usize, u32)>,
     /// The walls move me with my throw's partner (+0x188: set by each switch 0x1A2A2C, effect 0x4D), or with the
     /// opponent whatever the throw (+0x193: cleared by each switch 0x1A2A9C, effect 0x4E).
@@ -1800,6 +1818,7 @@ impl Fighter {
     fn wall_break(&mut self, l: &MoveList, o: usize, head_on: f32) -> Option<u32> {
         let at_once = self.smash.then_some(100_000);
         let d = ((self.dmg as f32 * 1.5) as i32).max(i32::from(self.took));
+        self.rattled |= d != 0 && self.broke.is_empty();
         if d == 0 || self.broke.contains(&o) {
             return at_once;
         }
@@ -2709,6 +2728,21 @@ impl Fighter {
     /// Hit this frame (its reaction still to come).
     pub fn struck_now(&self) -> bool {
         self.struck_now
+    }
+
+    /// What this frame gives the pads (0x2214E8, 0x221880): guarded, a strong side's hit, a fall's landing, an object
+    /// touched, the camera's shakes, and my moves' effects: a hit's at a bone, the dust.
+    pub fn felt(&self) -> Felt {
+        let own = |kind: u8| self.sparks.iter().any(|s| !s.hit && s.kind == kind);
+        Felt {
+            guarded: self.sparks.iter().any(|s| s.hit && s.kind == 5),
+            strong: self.strong,
+            fell: self.lands == 2,
+            rattled: self.rattled,
+            shakes: self.shakes.iter().map(|&(_, list)| list).collect(),
+            burst: own(Spark::OWN),
+            dust: self.dusted,
+        }
     }
 
     /// A new damaging motion eligible for the attack voice (0x22697c).
@@ -4110,25 +4144,34 @@ impl Fighter {
                 let y = f32::from(p);
                 (self.hips[1], self.y) = (self.hips[1] + y - self.y, y);
             }
-            // dust about my hips on the floor (0x1C1F60: 0x242458; the sound 0x221880 not yet)
-            0x09 => self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], ..Spark::default() }),
+            // dust about my hips on the floor (0x1C1F60: 0x242458; the pads' 0x221880)
+            0x09 => {
+                self.dusted = true;
+                self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], ..Spark::default() });
+            }
             // a wall's dust across it about my hips (0x1C1FA0: 0x242628 by the touched wall's angle +0x290)
             0x0A => self.sparks.push(Spark { kind: Spark::WALL, at: self.hips.map(|v| v as i32), dir: [i32::from(self.wall), 0, 0], ..Spark::default() }),
             // the effects at bone p (0x1C1770..0x1C18F0, table 0x30C970): 0x0E a hit's (kinds 0, 1), 0x0F kinds 7, 8,
-            // 0x10 kind 9 (the dust), 0x11 kind 5 (a guard's); 0x1B kind p & 0xFF at bone p >> 8; no direction
-            // shortcut: 0x10's floor test (0x186C28 by the bone 0x10 / 0x14), 0x1A's point (0x1A8B88) and 0x0C / 0x0D's
-            // character effects (0x23C978) are left out
-            0x0E | 0x0F | 0x10 | 0x11 | 0x1B => {
+            // 0x10 kind 9 (the dust; at a foot, bones 0x10 and 0x14, not in water: 0x186C28), 0x11 kind 5 (a guard's);
+            // 0x0C / 0x0D my own effect / the opponent's (0x23C978); 0x1B kind p & 0xFF at bone p >> 8; no direction
+            // shortcut: 0x1A's point (0x1A8B88) is left out
+            0x0C..=0x11 | 0x1B => {
                 let (bone, kinds): (u16, &[u8]) = match c {
+                    0x0C => (p, &[Spark::OWN]),
+                    0x0D => (p, &[Spark::ATTACK]),
                     0x0E => (p, &[0, 1]),
                     0x0F => (p, &[7, 8]),
                     0x10 => (p, &[9]),
                     0x11 => (p, &[5]),
                     _ => (p >> 8, &[p as u8]),
                 };
-                // (a move effect's bone: past the helper points none)
-                if bone < 0x6F {
+                // (a move effect's bone; Yoshimitsu's sword 0x70 / 0x71)
+                if bone < 0x72 && bone != 0x6F {
                     let at = self.point(l, bone as u8, [0; 3]);
+                    let water = self.floor.as_ref().filter(|_| c == 0x10 && matches!(p, 0x10 | 0x14)).and_then(|f| f.water(crate::Vec3::new(at[0] as f32, 0.0, at[2] as f32)));
+                    if water.is_some_and(|y| at[1] as f32 + self.base < y) {
+                        return;
+                    }
                     self.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, ..Spark::default() }));
                 }
             }
@@ -4476,6 +4519,7 @@ impl Fight {
             f.sparks.clear();
             f.named.clear();
             f.shakes.clear();
+            (f.rattled, f.dusted) = (false, false);
             f.floor.clone_from(&self.camera_events.floor);
         }
         // (0x216EE8)

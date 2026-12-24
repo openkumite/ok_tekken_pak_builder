@@ -867,6 +867,8 @@ struct App {
     /// (leaving it stops everything, as 0x80028F5C at a mode change).
     rumble: tekken::rumble::Rumble,
     rumble_fight: bool,
+    /// Tekken 4's, its own patterns.
+    t4_rumble: tekken::rumble::Rumble,
     /// The tag brawl's stage when a headless check names one (`--screen tag --stage N`).
     tag_stage: Option<usize>,
     /// `--hash-log N`: the fight's state hash logged every N fight steps (the determinism check).
@@ -2609,6 +2611,31 @@ impl App {
     /// gamepad, when that side is a human's (0x800AE1F8) and its VIBRATION is on (+0x29); in the menus only
     /// KEY CONFIGURATION's test plays.
     fn rumble_tick(&mut self) {
+        if let Some(run) = self.t4.as_ref() {
+            let demo = run.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
+            let mine = self.t4_online.as_ref().and(self.room.as_ref()).map(|r| r.mine());
+            if !demo && self.replay_view.is_none() {
+                let bodies = run.fight.felt_by(|a| match (&mine, &run.brawl, &run.fight.force) {
+                    (Some(mine), ..) => run.fight.player_of(a).filter(|p| mine.contains(p)).map(|p| p - mine.start),
+                    (_, Some(setup), _) => setup.slots.get(a)?.player,
+                    (_, _, Some(f)) => f.players.iter().position(|&x| x == a).map(|i| run.force_seats[i]),
+                    _ => Some(a),
+                });
+                self.t4_rumble.t4(run.fight.fight.frames(), &bodies);
+            }
+        } else {
+            self.t4_rumble.over();
+        }
+        if self.t4.is_some() || self.t4front.is_some() || self.t4_online.is_some() {
+            let out = self.t4_rumble.tick();
+            let Some(g) = self.gamepads.as_mut() else { return };
+            for (p, &(small, large)) in out.iter().enumerate() {
+                // (CONTROLLER SETUP has 1P's and 2P's; 3P's and 4P's as 1P's)
+                let on = self.records.controls.pads.get(p).unwrap_or(&self.records.controls.pads[0]).vibration;
+                g.rumble(p, if on { large } else { 0 }, if on { small } else { 0.0 });
+            }
+            return;
+        }
         let fight = self.fight.is_some() || self.tag.is_some();
         if self.rumble_fight && !fight {
             self.rumble.stop();
@@ -5396,6 +5423,8 @@ impl App {
                 for p in 0..2 {
                     if c.pads[p].vibration && !self.records.controls.pads[p].vibration {
                         self.rumble.request_test(p);
+                        // (Tekken 4's, 0x2210B0)
+                        self.t4_rumble.request(p, 9);
                     }
                 }
                 self.records.controls = c;
