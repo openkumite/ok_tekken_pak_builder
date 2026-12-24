@@ -596,13 +596,43 @@ fn locked(open: u32, cell: usize) -> bool {
     CELL_ROSTER.get(cell).copied().flatten().is_some_and(|r| open & 1 << r == 0)
 }
 
-/// The stage picker's entry `i` as it shows on `frame` (RANDOM: one of the stages, a frame each in turn).
-fn shown_stage(i: usize, frame: u32) -> usize {
+/// The stage picker's entries open with the save's stages `earned` ([`Progress::stages`]; 0x1EA1F0).
+fn stages_open(earned: u32) -> Vec<usize> {
+    let all = crate::save::unlock_all_characters();
+    (0..STAGES.len()).filter(|&i| i < OPEN_STAGES || all || earned & 1 << STAGES[i].0 != 0).collect()
+}
+
+/// The stage picker's entry `i` as it shows on `frame` (RANDOM: one of the `open` ones, a frame each in turn).
+fn shown_stage(i: usize, frame: u32, open: &[usize]) -> usize {
     if i == RANDOM_STAGE {
-        frame as usize % STAGES.len()
+        open.get(frame as usize % open.len().max(1)).copied().unwrap_or(0)
     } else {
         i.min(STAGES.len() - 1)
     }
+}
+
+/// The side that picks the stage: the VS session's last loser, `streak` its last winner's; P1 before a win, against the
+/// CPU and in the other modes.
+fn picker(mode: Mode, streak: (usize, u32), cpu: bool) -> usize {
+    usize::from(mode == Mode::Vs && !cpu && streak.1 > 0 && streak.0 == 0)
+}
+
+/// The stage picker (0x1E34D0): its entry, that stage's area, whether it is taken, and the picture sliding off since
+/// the last step (the stage, its area, the way, the frames: 12 of them).
+#[derive(Clone, Copy)]
+struct StagePick {
+    i: usize,
+    area: usize,
+    set: bool,
+    wipe: Option<(usize, usize, Way, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 /// MODE SELECT's items (table 0x30D4C8): name, needs two pads, help text, separator / label / bullet / picture nodes.
@@ -1012,6 +1042,42 @@ impl LocalPick {
         let roster = if cell_roster == 13 && button == 4 { 21 } else { dressed(cell_roster, button) };
         Self { roster, button }
     }
+
+    /// The pick with the roster `open`: Eddy, and Xiaoyu's two last costumes (Miharu's with them), are earned.
+    fn within(self, open: u32) -> Self {
+        match (self.roster, self.button) {
+            (22, _) if open & 1 << 22 == 0 => Self::new(3, 1),
+            (19, 2) if open & 1 << 23 == 0 => Self::new(19, 1),
+            (23, _) if open & 1 << 23 == 0 => Self::new(19, 3),
+            _ => self,
+        }
+    }
+
+    /// The costume the other side's same pick turns this one into (0x1E41A4).
+    fn next(self, open: u32) -> Self {
+        let cell = DRESSED.iter().find(|d| d.0 == self.roster).map_or(self.roster, |d| d.1);
+        let button = match (cell, self.button) {
+            (3 | 19, 2) => 1,
+            (13 | 19, 1) => 3,
+            (13 | 19, 3) => 1,
+            (13, 2) => 4,
+            (_, 4) if cell == 13 || cell == 19 => 2,
+            (_, 1) => 4,
+            _ => 1,
+        };
+        Self::new(cell, button).within(open)
+    }
+
+    /// A costume at random, the select's timer out (0x20E888 of the open ones).
+    fn random(cell_roster: usize, open: u32, seed: u32) -> Self {
+        let mut all: Vec<Self> = Vec::new();
+        for p in [1, 3, 2, 4].map(|b| Self::new(cell_roster, b).within(open)) {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+        all[(seed >> 8) as usize % all.len()]
+    }
 }
 
 /// The VS select's picture of a locked cell.
@@ -1043,9 +1109,15 @@ const ROSTER: [&str; 24] = [
     "Eddy Gordo",
     "Miharu Hirano",
 ];
-/// The stage picker's list (the arenas' numbers, their name pictures 63, 65..73, their areas' letter), then RANDOM, where
-/// it starts: the names in turn till picked (PCSX2, VS: PARKING AREA, later MALL; STATUE and HON-MARU locked there).
-const STAGES: [(usize, i32, bool); 10] = [(0, 63, true), (1, 65, true), (2, 66, true), (3, 67, false), (4, 68, true), (5, 69, true), (6, 70, false), (7, 71, false), (8, 72, false), (9, 73, false)];
+/// The stage picker's list (the arenas' numbers, their name pictures, how far right of AIRPORT's their area's letter is:
+/// 0x310060), then RANDOM, where it starts: the names in turn till picked (PCSX2, VS: PARKING AREA, later MALL). The last
+/// two are to be earned ([`Progress::stages`]).
+const STAGES: [(usize, i32, f32); 12] =
+    [(0, 63, 0.0), (1, 65, 8.0), (2, 66, -16.0), (3, 67, 0.0), (4, 68, 8.0), (5, 69, 0.0), (6, 70, 0.0), (7, 71, 0.0), (8, 72, 0.0), (9, 73, 0.0), (STATUE, 74, -8.0), (FINAL_STAGE, 76, 0.0)];
+/// STATUE, opened by Steve's STORY BATTLE; HON-MARU ([`FINAL_STAGE`]) by TEKKEN FORCE's clear (0x1BE42C).
+const STATUE: usize = 10;
+/// The first of [`STAGES`], open from the start.
+const OPEN_STAGES: usize = 10;
 const RANDOM_STAGE: usize = STAGES.len();
 /// Each stage's fight areas (0x2BD090, 12 bytes a stage: the count first): a fight not started from VS's picker takes
 /// record below the count at random (0x1E5480 -> 0x20E888; 0x1A7760 reads record +0x34 + 0xD0 k), VS its picker's.
@@ -1153,7 +1225,7 @@ enum Screen {
     Select {
         mode: Mode,
         sides: [Side; 2],
-        stage: Option<(usize, bool)>,
+        stage: Option<StagePick>,
         frame: u32,
         exit: Option<u32>,
     },
@@ -1355,6 +1427,8 @@ pub struct Progress {
     /// [`REWARDS`] given (+0x50).
     pub cleared: u32,
     pub given: u32,
+    /// The hidden stages earned (bits by arena number, the save's +0x58).
+    pub stages: u32,
     /// TIME ATTACK's records (0x1EA520: the fastest 20 of each character block, frames), fastest first.
     pub records: Vec<(u32, u32)>,
     /// The movies a STORY BATTLE played (bits by movie number), THEATER's to replay.
@@ -1710,6 +1784,29 @@ impl Progress {
         }
         true
     }
+
+    /// `roster` cleared STORY BATTLE (0x1EC5D8, table 0x310768): its character's own reward each time, and on its first
+    /// clear a set one of [`REWARDS`] for some, the next one for the others.
+    pub fn story_clear(&mut self, roster: usize) {
+        let Some(&b) = BLOCK.get(roster) else { return };
+        match b {
+            7 => self.earned |= 1 << 23,
+            8 => self.earned |= 1 << 22,
+            15 => self.earned |= 1 << 13,
+            16 => self.stages |= 1 << STATUE,
+            _ => {}
+        }
+        let own = [(4, 4), (5, 3), (6, 0), (7, 6), (14, 0), (15, 8), (16, 2)].into_iter().find(|o| o.0 == b).map(|o| o.1);
+        match own.filter(|&k| self.given & 1 << k == 0 && self.cleared & 1 << b == 0) {
+            Some(k) => {
+                (self.cleared, self.given) = (self.cleared | 1 << b, self.given | 1 << k);
+                self.earned |= REWARDS[k];
+            }
+            None => {
+                self.clear(roster);
+            }
+        }
+    }
 }
 
 /// Tekken 4's front end.
@@ -1749,6 +1846,8 @@ pub struct Front {
     team_pick: [Option<TeamPick>; 2],
     /// A blocked pick remains editable. Show which slot needs another outfit.
     costume_notice: Option<(usize, u32)>,
+    /// No one at P2's pads (the last step's).
+    cpu: bool,
     /// The front end's own random numbers (the ladder's picks), moved each step.
     seed: u32,
     /// The wins of the VS session (P1, P2, draws).
@@ -2001,6 +2100,7 @@ impl Front {
             force: None,
             team_pick: [None, None],
             costume_notice: None,
+            cpu: false,
             seed: 0x1234_5678,
             picked: None,
             done: None,
@@ -2130,7 +2230,7 @@ impl Front {
         let rosters = setup.slots.map(|s| roster.characters.get(s.character).map_or(0, |c| c.id));
         let buttons = setup.slots.map(|s| roster.characters.get(s.character)?.costumes.get(s.costume).copied().map(|b| b as u8));
         let buttons = [buttons[0]?, buttons[1]?, buttons[2]?, buttons[3]?];
-        let st = STAGES.iter().map(|s| s.0).chain([10, FINAL_STAGE]).nth(self.seed as usize % (STAGES.len() + 2)).unwrap_or(0);
+        let st = STAGES.iter().map(|s| s.0).nth(self.seed as usize % STAGES.len()).unwrap_or(0);
         let choice = Choice { mode: Mode::Vs, rosters: [rosters[0], rosters[2]], fighters: [ids[0], ids[2]], buttons: [buttons[0], buttons[2]], stage: 200 + st, area: None };
         Some((choice, ids, buttons))
     }
@@ -2249,7 +2349,7 @@ impl Front {
         let (a, b) = (self.rand(open.len()), self.rand(open.len()));
         let rosters = [open.get(a).copied().unwrap_or(0), open.get(b).copied().unwrap_or(0)];
         let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
-        let st = STAGES[self.rand(STAGES.len())].0;
+        let st = STAGES[self.rand(OPEN_STAGES)].0;
         // (its VS screen first: PCSX2, Get Ready for the Next Battle)
         let area = Some(self.rand(AREAS.get(st).copied().unwrap_or(1)));
         self.picked = Some(Choice { mode: Mode::Demo, rosters, fighters, buttons: [1, 2], stage: 200 + st, area });
@@ -3100,12 +3200,12 @@ impl Front {
             pool.retain(|&r| !members.iter().any(|&m| self.fighter_of(m) == self.fighter_of(r)));
         }
         let fights = match rival {
-            Some(r) => r.into_iter().map(|opp| (opp, STAGES[self.rand(STAGES.len())].0)).collect(),
+            Some(r) => r.into_iter().map(|opp| (opp, STAGES[self.rand(OPEN_STAGES)].0)).collect(),
             None => (0..members.len())
                 .map(|_| {
                     let k = self.rand(pool.len());
                     let opp = if pool.is_empty() { members[0] } else { pool.remove(k) };
-                    (opp, STAGES[self.rand(STAGES.len())].0)
+                    (opp, STAGES[self.rand(OPEN_STAGES)].0)
                 })
                 .collect(),
         };
@@ -3289,10 +3389,9 @@ impl Front {
             let Some(script) = st.scripts.get(l.at) else {
                 let player = l.player;
                 self.ladder = None;
-                if self.progress.clear(player) {
-                    self.open = opened(&self.fighters, self.progress.earned);
-                    self.saved = Some(self.progress.clone());
-                }
+                self.progress.story_clear(player);
+                self.open = opened(&self.fighters, self.progress.earned);
+                self.saved = Some(self.progress.clone());
                 return self.mode_select();
             };
             let Some(&op) = script.get(st.step) else {
@@ -3475,6 +3574,7 @@ impl Front {
 
     /// One frame with the two pads; `cpu`: no one at P2's (it takes P1's choice's steps with P1).
     pub fn step(&mut self, pads: [Pad; 2], cpu: bool) {
+        self.cpu = cpu;
         self.sounds.clear();
         self.music_new = false;
         self.costume_notice = self.costume_notice.and_then(|(p, n)| n.checked_sub(1).map(|n| (p, n)));
@@ -3727,6 +3827,9 @@ impl Front {
             }
             Screen::Select { mode, sides, stage, frame, exit } => {
                 *frame += 1;
+                // (the count of 30 at 0: a cell and a costume are taken for whoever has not, 0x1E3BC0)
+                let out = *frame >= 36 + 1800 - 59;
+                let stages = stages_open(self.progress.stages);
                 if let Some(n) = exit {
                     *n += 1;
                     if *n >= 47 && mode.ladder() {
@@ -3769,12 +3872,11 @@ impl Front {
                     if *n >= 47 {
                         let picks = sides.map(|s| s.pick.unwrap_or_else(|| LocalPick::new(roster_of(&self.fighters, self.open, s.cell, *frame), 1)));
                         let rosters = picks.map(|p| p.roster);
-                        let st = STAGES[stage.map_or(0, |s| shown_stage(s.0, *frame))].0;
+                        let st = STAGES[stage.map_or(0, |s| shown_stage(s.i, *frame, &stages))].0;
                         let buttons = picks.map(|p| p.button);
                         let extra = |r: usize| self.extras.get(r.checked_sub(EXTRA_ROSTER)?).map(|e| tekken::t4::TTT + e.record);
                         let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().or_else(|| extra(r)).unwrap_or(0));
-                        // shortcut: the picker has no areas (its first, the pack's start); upgrade with its up / down
-                        self.picked = Some(Choice { mode: *mode, rosters, fighters, buttons, stage: 200 + st, area: None });
+                        self.picked = Some(Choice { mode: *mode, rosters, fighters, buttons, stage: 200 + st, area: stage.map(|s| s.area) });
                         // (TEKKEN FORCE: its run from the first stage)
                         if *mode == Mode::Force {
                             self.picked = Some(self.force_begin(fighters[0], buttons[0], 0));
@@ -3858,7 +3960,8 @@ impl Front {
                             if let Some(t) = to.filter(|&t| t != s.cell) {
                                 s.cell = t;
                                 se.push(8);
-                            } else if ok[k] || alt[k] || rk[k] {
+                            }
+                            if out || to.is_none() && (ok[k] || alt[k] || rk[k]) {
                                 // (RP / RK: a [`DRESSED`] roster on its cell)
                                 let button = if alt[k] {
                                     2
@@ -3868,7 +3971,7 @@ impl Front {
                                     1
                                 };
                                 let roster = roster_of(&self.fighters, self.open, s.cell, *frame);
-                                let mut pick = LocalPick::new(roster, button);
+                                let mut pick = if out { LocalPick::random(roster, self.open, self.seed.wrapping_add(k as u32 * 256)) } else { LocalPick::new(roster, button).within(self.open) };
                                 // An unattended VS opponent needs a usable pick even if
                                 // the two saved cursors open on the same fighter.
                                 if cpu && *mode == Mode::Vs && k == 1 && other == Some(pick) {
@@ -3877,8 +3980,14 @@ impl Front {
                                     }
                                     pick = LocalPick::new(roster_of(&self.fighters, self.open, s.cell, *frame), 4);
                                 }
-                                let taken = if *mode == Mode::Team { self.team_pick.iter().flatten().any(|t| t.picks.contains(&pick)) } else { other == Some(pick) };
-                                if taken {
+                                // (the costume already on the screen: the next one; an imported fighter has one only)
+                                let others: Vec<LocalPick> = if *mode == Mode::Team { self.team_pick.iter().flatten().flat_map(|t| t.picks.clone()).collect() } else { other.into_iter().collect() };
+                                for o in &others {
+                                    if *o == pick {
+                                        pick = pick.next(self.open);
+                                    }
+                                }
+                                if others.contains(&pick) {
                                     self.costume_notice = Some((k, 90));
                                     continue;
                                 }
@@ -3903,7 +4012,8 @@ impl Front {
                             (s.phase, s.since) = (2, 0);
                             se.push(9);
                         }
-                        1 | 2 if back[k] && stage.is_none() => {
+                        1 | 2 if back[k] && stage.is_none_or(|s| !s.set) => {
+                            *stage = None;
                             (s.phase, s.since) = (s.phase - 1, 0);
                             if s.phase == 0 {
                                 s.pick = None;
@@ -3917,21 +4027,43 @@ impl Front {
                 if mode.solo() && sides[..sides_on].iter().all(|s| s.phase == 2) && exit.is_none() {
                     *exit = Some(0);
                 }
-                // both done: P1 picks the stage (left / right), then the screen fades out
+                // both done: the VS session's last loser (else P1; 0x197BF8) picks the stage (left / right) and its area (up
+                // / down), then the screen fades out
                 if !mode.solo() && sides.iter().all(|s| s.phase == 2) {
+                    let p = picker(*mode, self.streak, cpu);
                     match stage {
-                        None => *stage = Some((RANDOM_STAGE, false)),
-                        Some((i, false)) => {
-                            if left[0] || right[0] {
-                                *i = (*i + if right[0] { 1 } else { RANDOM_STAGE }) % (RANDOM_STAGE + 1);
+                        None => *stage = Some(StagePick { i: RANDOM_STAGE, area: 0, set: false, wipe: None }),
+                        Some(st) if !st.set => {
+                            st.wipe = st.wipe.map(|(a, b, w, n)| (a, b, w, n + 1)).filter(|w| w.3 < 12);
+                            let (was, area) = (st.i, st.area);
+                            let areas = STAGES.get(was).map_or(1, |s| AREAS[s.0]);
+                            let mut way = None;
+                            if left[p] || right[p] {
+                                let at = stages.iter().position(|&i| i == was).unwrap_or(stages.len());
+                                let n = stages.len() + 1;
+                                st.i = stages.get((at + if right[p] { 1 } else { n - 1 }) % n).copied().unwrap_or(RANDOM_STAGE);
+                                st.area = 0;
+                                way = Some(if right[p] { Way::Left } else { Way::Right });
                                 se.push(8);
-                            } else if ok[0] {
-                                // (RANDOM: the name it shows)
-                                *stage = Some((shown_stage(*i, *frame), true));
+                            } else if (up[p] && area > 0) || (down[p] && area + 1 < areas) {
+                                st.area = if up[p] { area - 1 } else { area + 1 };
+                                way = Some(if up[p] { Way::Down } else { Way::Up });
+                                se.push(8);
+                            }
+                            if let Some(w) = way {
+                                st.wipe = (was != RANDOM_STAGE && st.i != RANDOM_STAGE).then_some((was, area, w, 0));
+                            }
+                            if out || way.is_none() && ok[p] {
+                                // (RANDOM: the name it shows, an area of it at random)
+                                if st.i == RANDOM_STAGE {
+                                    st.i = shown_stage(st.i, *frame, &stages);
+                                    st.area = (self.seed >> 8) as usize % AREAS[STAGES[st.i].0];
+                                }
+                                (st.set, st.wipe) = (true, None);
                                 se.push(9);
                             }
                         }
-                        Some((_, true)) => {
+                        Some(_) => {
                             if sides[0].since > 60 || exit.is_none() {
                                 *exit = Some(0);
                             }
@@ -4217,9 +4349,8 @@ impl Front {
                         Some(r) => {
                             let (player, score) = (r.player, r.score);
                             let place = self.progress.force_record(player, score).then(|| self.force_place(player)).flatten();
-                            if place.is_some() {
-                                self.saved = Some(self.progress.clone());
-                            }
+                            self.progress.stages |= 1 << FINAL_STAGE;
+                            self.saved = Some(self.progress.clone());
                             self.screen = Screen::ForceAll { place, frame: 0 };
                         }
                         None => self.mode_select(),
@@ -5714,7 +5845,7 @@ impl Front {
                     s(base + 1 + 20 * k as i32, Look { alpha: Some(blink), ..Look::default() });
                 }
                 (1, _) => s(300, Look { dx, image: Some(58), ..Look::default() }),
-                (_, Some((_, false))) => s(300, Look { dx, image: Some(if k == 0 { 56 } else { 57 }), ..Look::default() }),
+                (_, Some(StagePick { set: false, .. })) => s(300, Look { dx, image: Some(if k == picker(*mode, self.streak, self.cpu) { 56 } else { 57 }), ..Look::default() }),
                 // (TEAM BATTLE's second player: its team set, SELECTED as P1's)
                 _ if team.is_some() => s(300, Look { dx, image: Some(59), ..Look::default() }),
                 _ => s(300, Look { dx, image: Some(if k == 0 { 59 } else { 57 }), ..Look::default() }),
@@ -5732,16 +5863,17 @@ impl Front {
                 }
             }
         }
-        // the stage's name, its arrow and line, P1's side
-        if let Some((i, _)) = stage {
-            let st = STAGES[shown_stage(*i, *frame)];
-            s(400, Look::default());
-            s(401, Look::default());
-            s(403, Look { image: Some(st.1), ..Look::default() });
-            if st.2 && *i != RANDOM_STAGE {
-                s(404, Look::default());
+        // the stage's name, its area, its arrow and line, the picker's side (P2's nodes 20 on)
+        if let Some(pick) = stage {
+            let st = STAGES[shown_stage(pick.i, *frame, &stages_open(self.progress.stages))];
+            let o = 20 * picker(*mode, self.streak, self.cpu) as i32;
+            s(400 + o, Look::default());
+            s(401 + o, Look::default());
+            s(403 + o, Look { image: Some(st.1), ..Look::default() });
+            if pick.i != RANDOM_STAGE && AREAS[st.0] > 1 {
+                s(404 + o, Look { image: Some([64, 77, 78][pick.area]), ..Look::default() });
             }
-            s(402, Look::default());
+            s(402 + o, Look::default());
         }
         if let Some(n) = exit.filter(|_| *mode != Mode::Vs) {
             fill(painter, v, [0, 0, 0], n as f32 / 47.0);
@@ -5946,7 +6078,6 @@ impl Front {
             draw("t4/front/f239_06.png".into(), rect(left, 0.0, right, 56.0), None, grey, hud, true);
         }
         // the timer: its shadow growing in, the seconds in the glyph font, mirrored faintly under
-        // shortcut: the 30 s count is shown, not acted on (the cursor's cell is not taken at 0); upgrade from 0x1E4A68
         let ps = ease(fe, 30.0);
         if ps > 0.0 {
             draw("t4/front/f239_13.png".into(), rect(320.0 - 84.0 * ps, 416.0 - 22.5 * ps, 320.0 + 84.0 * ps, 416.0 + 22.5 * ps), Some([0.0, 0.0, 168.0, 45.0]), grey, fade_out, false);
@@ -5969,11 +6100,10 @@ impl Front {
     }
 
     /// Scene 6's stage panel (PRACTICE; select.js's from file 113: P1 the picker) on its screen quads (the 3D panel
-    /// projected): the glow, the stage's first area's preview, its name and area letter A, the left / right arrows pulsing
-    /// over 32 frames (held once picked); RANDOM the stages in turn, a frame each.
-    /// shortcut: the areas' up / down and the previews' 12-frame wipe are left out (the picker has no areas); upgrade
-    /// from select.js
-    fn draw_stage_panel(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (i, picked): (usize, bool), frame: u32, alpha: f32) {
+    /// projected): the glow, the area's preview (the last one sliding off it for 12 frames), its name and area's letter,
+    /// the arrows pulsing over 32 frames, up / down against left / right (held once picked); RANDOM the stages in turn, a
+    /// frame each.
+    fn draw_stage_panel(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, pick: StagePick, frame: u32, alpha: f32) {
         type Q = [[f32; 2]; 4];
         const GLOW: Q = [[39.3, 277.2], [229.1, 298.7], [2.7, 403.7], [198.9, 442.0]];
         const PREVIEW: Q = [[41.9, 280.0], [226.1, 301.2], [6.8, 401.7], [197.0, 438.5]];
@@ -5981,19 +6111,45 @@ impl Front {
         const LETTER: Q = [[146.7, 399.6], [172.4, 404.2], [140.4, 426.5], [166.3, 431.5]];
         const LEFT: Q = [[14.3, 311.5], [46.2, 315.8], [-0.7, 362.4], [31.6, 367.9]];
         const RIGHT: Q = [[200.8, 336.9], [240.7, 342.4], [188.2, 394.4], [228.7, 401.3]];
-        let st = STAGES[shown_stage(i, frame)].0;
-        let pic = |file: String, q: Q, w: f32, h: f32, a: f32, blend: &str| quad(painter, v, art, &self.a.root, Some((&file, [w, h])), q, [0.0, 0.0, w, h], [128.0; 3], a * alpha, blend);
+        const UP: Q = [[119.9, 278.8], [143.4, 281.4], [116.0, 294.1], [139.6, 296.8]];
+        const DOWN: Q = [[86.0, 410.9], [110.3, 415.4], [81.7, 427.7], [106.0, 432.6]];
+        let (st, _, letter) = STAGES[shown_stage(pick.i, frame, &stages_open(self.progress.stages))];
+        let part = |file: String, q: Q, [w, h]: [f32; 2], uv: [f32; 4], a: f32, blend: &str| quad(painter, v, art, &self.a.root, Some((&file, [w, h])), q, uv, [128.0; 3], a * alpha, blend);
+        let pic = |file: String, q: Q, w: f32, h: f32, a: f32, blend: &str| part(file, q, [w, h], [0.0, 0.0, w, h], a, blend);
         pic("pictures/t4/select_panel_00.png".into(), GLOW, 256.0, 150.0, 1.0, "additive");
-        pic(format!("pictures/t4/select_{st:02}_0.png"), PREVIEW, 250.0, 144.0, 1.0, "alpha");
-        pic(format!("pictures/t4/name_{st:02}.png"), NAME, 160.0, 22.0, 1.0, "alpha");
-        if STAGES.get(shown_stage(i, frame)).is_some_and(|s| s.2) {
-            pic("pictures/t4/select_panel_35.png".into(), LETTER, 32.0, 28.0, 1.0, "alpha");
+        pic(format!("pictures/t4/select_{st:02}_{}.png", pick.area), PREVIEW, 250.0, 144.0, 1.0, "alpha");
+        let areas = pick.i != RANDOM_STAGE && AREAS[st] > 1;
+        if let Some((i, area, way, n)) = pick.wipe {
+            let t = (1.0 - (std::f32::consts::PI * n as f32 / 12.0).cos()) / 2.0;
+            // (what is left of it on the preview, and the part of its picture there)
+            let ([u0, u1, v0, v1], uv) = match way {
+                Way::Left => ([0.0, 1.0 - t, 0.0, 1.0], [250.0 * t, 0.0, 250.0, 144.0]),
+                Way::Right => ([t, 1.0, 0.0, 1.0], [0.0, 0.0, 250.0 * (1.0 - t), 144.0]),
+                Way::Up => ([0.0, 1.0, 0.0, 1.0 - t], [0.0, 144.0 * t, 250.0, 144.0]),
+                Way::Down => ([0.0, 1.0, t, 1.0], [0.0, 0.0, 250.0, 144.0 * (1.0 - t)]),
+            };
+            let mix = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let at = |u: f32, v: f32| mix(mix(PREVIEW[0], PREVIEW[1], u), mix(PREVIEW[2], PREVIEW[3], u), v);
+            part(format!("pictures/t4/select_{:02}_{area}.png", STAGES[i].0), [at(u0, v0), at(u1, v0), at(u0, v1), at(u1, v1)], [250.0, 144.0], uv, 1.0, "alpha");
+        } else {
+            pic(format!("pictures/t4/name_{st:02}.png"), NAME, 160.0, 22.0, 1.0, "alpha");
+            if areas {
+                let (dx, dy) = ((NAME[1][0] - NAME[0][0]) / 160.0 * letter, (NAME[1][1] - NAME[0][1]) / 160.0 * letter);
+                pic(format!("pictures/t4/select_panel_{}.png", 35 + pick.area), LETTER.map(|[x, y]| [x + dx, y + dy]), 32.0, 28.0, 1.0, "alpha");
+            }
         }
-        let t = if picked { 0.0 } else { 2.0 * std::f32::consts::PI * frame as f32 / 32.0 };
-        let a = ((1.0 + t.sin()) / 2.0 + 0.25).min(1.0);
+        let t = if pick.set { 0.0 } else { 2.0 * std::f32::consts::PI * frame as f32 / 32.0 };
+        let pulse = |s: f32| ((1.0 + s) / 2.0 + 0.25).min(1.0);
+        let (a, b) = (pulse(t.sin()), pulse(-t.sin()));
         pic("pictures/t4/select_panel_38.png".into(), LEFT, 48.0, 61.0, a, "additive");
-        // (the right arrow: the left one mirrored)
-        quad(painter, v, art, &self.a.root, Some(("pictures/t4/select_panel_38.png", [48.0, 61.0])), RIGHT, [48.0, 0.0, 0.0, 61.0], [128.0; 3], a * alpha, "additive");
+        // (the right arrow: the left one mirrored; the up one the down one turned over, each while there is an area that way)
+        part("pictures/t4/select_panel_38.png".into(), RIGHT, [48.0, 61.0], [48.0, 0.0, 0.0, 61.0], a, "additive");
+        if areas && pick.area > 0 {
+            part("pictures/t4/select_panel_39.png".into(), UP, [32.0, 18.0], [0.0, 18.0, 32.0, 0.0], b, "additive");
+        }
+        if areas && pick.area + 1 < AREAS[st] {
+            pic("pictures/t4/select_panel_39.png".into(), DOWN, 32.0, 18.0, b, "additive");
+        }
     }
 
     fn ring(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, cell: [f32; 2], spin: f32, k: usize) {
@@ -6189,6 +6345,76 @@ mod tests {
         assert_eq!(survival_carry(60, 184, 2100), 60 + 184 * 27 / 256);
         assert_eq!(survival_carry(60, 184, 1999), 60 + 184 * 27 / 256);
         assert_eq!(survival_carry(60, 184, 1799), 60 + 184 * 36 / 256);
+    }
+
+    #[test]
+    fn the_selects_count_takes_what_is_left_and_the_loser_picks_the_stage() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        f.boot = BOOT;
+        let rest = |f: &mut Front, n| (0..n).for_each(|_| f.step([Pad::default(); 2], false));
+        let stage = |f: &Front| if let Screen::Select { stage, .. } = &f.screen { *stage } else { None };
+        f.select(Mode::Vs, [10, 10]);
+        rest(&mut f, 1776);
+        assert!(matches!(&f.screen, Screen::Select { sides, .. } if sides.iter().all(|s| s.pick.is_none())), "the count is not out yet");
+        rest(&mut f, 1);
+        // (both on Paul: never the same costume)
+        let Screen::Select { sides, .. } = &f.screen else { panic!("expected select") };
+        assert!(sides[0].pick.is_some() && sides[0].pick != sides[1].pick);
+
+        // P1 won: P2 picks, past the last stage to the first, its area B, not above A
+        f.streak = (0, 1);
+        f.select(Mode::Vs, [10, 9]);
+        rest(&mut f, 40);
+        for _ in 0..2 {
+            f.step([Pad { buttons: 1, ..Pad::default() }; 2], false);
+            rest(&mut f, 1);
+        }
+        assert_eq!(stage(&f).map(|s| s.i), Some(RANDOM_STAGE));
+        let by = |f: &mut Front, k: usize, p: Pad| {
+            let mut pads = [Pad::default(); 2];
+            pads[k] = p;
+            f.step(pads, false);
+            rest(f, 1);
+        };
+        by(&mut f, 0, Pad { right: true, ..Pad::default() });
+        assert_eq!(stage(&f).map(|s| s.i), Some(RANDOM_STAGE), "not P1's to pick");
+        by(&mut f, 1, Pad { right: true, ..Pad::default() });
+        by(&mut f, 1, Pad { down: true, ..Pad::default() });
+        by(&mut f, 1, Pad { down: true, ..Pad::default() });
+        by(&mut f, 1, Pad { down: true, ..Pad::default() });
+        assert_eq!(stage(&f).map(|s| (s.i, s.area)), Some((0, 2)));
+        by(&mut f, 1, Pad { up: true, ..Pad::default() });
+        by(&mut f, 1, Pad { buttons: 1, ..Pad::default() });
+        rest(&mut f, 48);
+        assert_eq!(f.picked.take().map(|c| (c.stage, c.area)), Some((200, Some(1))));
+    }
+
+    #[test]
+    fn stories_open_their_own_rewards() {
+        let mut p = Progress::default();
+        // Steve: STATUE and Bryan's.. (0x310768's third); again: nothing new; Christie: Eddy and the next reward
+        p.story_clear(0);
+        assert_eq!((p.stages, p.earned, p.given), (1 << STATUE, REWARDS[2], 1 << 2));
+        p.story_clear(0);
+        assert_eq!((p.earned, p.given), (REWARDS[2], 1 << 2));
+        p.story_clear(3);
+        assert_eq!((p.earned, p.given), (REWARDS[2] | 1 << 22 | REWARDS[0], 0b101));
+        // (Hwoarang's own is given already: the next one)
+        p.story_clear(4);
+        assert_eq!(p.given, 0b111);
+        // Eddy and Miharu before they are earned: the cell's own costumes
+        assert_eq!(LocalPick::new(3, 2).within(START), LocalPick::new(3, 1));
+        assert_eq!(LocalPick::new(19, 4).within(START), LocalPick::new(19, 3));
+        assert_eq!(LocalPick::new(3, 2).within(START | p.earned).roster, 22);
+        // no pick turns into itself
+        for r in 0..21 {
+            for b in 1..=4 {
+                let pick = LocalPick::new(r, b);
+                let early = pick.within(START);
+                assert!(pick.next(u32::MAX) != pick && early.next(START) != early, "{r} {b}");
+            }
+        }
     }
 
     #[test]
@@ -6470,7 +6696,7 @@ mod tests {
     }
 
     #[test]
-    fn local_costume_locks_preserve_the_first_pick_until_undone() {
+    fn the_same_pick_takes_the_next_costume() {
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
         let root = Path::new(&pack).join("assets");
         let mut f = Front::load(&root, None).expect("the pack's front end");
@@ -6490,21 +6716,17 @@ mod tests {
             rest(&mut f, 40);
             if mode == Mode::Vs {
                 press(&mut f, [1, 2]);
-                assert_eq!(selected(&f), [Some(1), None]);
-                press(&mut f, [4, 0]);
+                assert_eq!(selected(&f), [Some(1), Some(4)]);
+                press(&mut f, [4, 4]);
                 assert_eq!(selected(&f), [None, None]);
                 press(&mut f, [0, 2]);
+                // (P2 has the costume: P1's becomes the other)
                 press(&mut f, [1, 0]);
-                assert_eq!(selected(&f), [None, Some(1)]);
-                assert!(f.costume_notice.is_some());
-                press(&mut f, [8, 0]);
+                assert_eq!(selected(&f), [Some(4), Some(1)]);
                 press(&mut f, [1, 1]);
             } else {
                 press(&mut f, [8, 0]);
                 press(&mut f, [8, 0]);
-                assert_eq!(selected(&f), [Some(4), None]);
-                assert!(f.costume_notice.is_some());
-                press(&mut f, [1, 0]);
             }
             assert_eq!(selected(&f), [Some(4), Some(1)]);
             press(&mut f, [1, 0]);
