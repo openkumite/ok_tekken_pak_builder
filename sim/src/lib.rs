@@ -3248,6 +3248,10 @@ pub struct Floor {
     pub water: Vec<[Vec3; 3]>,
     /// Its polygons of group flag 0x8000 (0x2148D8's list 3: where an event camera may stand, the entries' floor test).
     pub cam: Vec<[Vec3; 3]>,
+    /// Each triangle's PS2 group flags (what its ground is: [`Floor::ground`]).
+    pub flags: Vec<u32>,
+    /// Its polygons of group flag 2 (0x2148D8's list 5): its ceilings.
+    pub roof: Vec<[Vec3; 3]>,
     /// The PS2 arena's own height 0 on it (its place in the pack moves it): where a fall ends (0x1AFBA8).
     pub zero: f32,
 }
@@ -3280,6 +3284,20 @@ impl Floor {
     /// The highest triangle's height under `p` (x, z), any height (0x189D18 on the flag 1 groups: -FLT_MAX for none).
     pub fn top(&self, p: Vec3) -> Option<f32> {
         self.triangles.iter().filter_map(|t| height_at(t, p)).reduce(f32::max)
+    }
+
+    /// The ceiling over `p` (x, z): the lowest (0x18A750 on list 5).
+    pub fn ceiling(&self, p: Vec3) -> Option<f32> {
+        self.roof.iter().filter_map(|t| height_at(t, p)).reduce(f32::min)
+    }
+
+    /// What the ground under `p` (x, z) sounds like (0x225E78, by its highest polygon's flags): 0 sand and earth, 1 stone,
+    /// 2, 3, 4 water, 5 wood; None: the arena's own kind.
+    pub fn ground(&self, p: Vec3) -> Option<u8> {
+        let over = self.triangles.iter().zip(&self.flags).filter_map(|(t, &f)| Some((height_at(t, p)?, f)));
+        let f = over.reduce(|a, b| if b.0 > a.0 { b } else { a })?.1;
+        let kinds = [(4, 1), (8, 2), (0x10, 0), (0x20, 2), (0x40, 0), (0x80, 0), (0x100, 1), (0x200, 1), (0x400, 4), (0x800, 3), (0x2_0000, 5)];
+        kinds.into_iter().find(|k| f & k.0 != 0).map(|k| k.1)
     }
 
     /// Whether `p` (x, z) lies over one of [`Floor::rise`]'s polygons.
@@ -5433,6 +5451,18 @@ mod tests {
         assert_eq!([-500.0, 500.0].map(|x| floor.water(Vec3::new(x, 0.0, 0.0))), [None, Some(160.0)]);
         // (the eye's floor: the water's surface wet or not, where higher than the floor; the step past it)
         assert_eq!([-500.0, 500.0, 1200.0].map(|x| floor.eye(Vec3::new(x, 0.0, 0.0), 0.0)), [160.0, 160.0, 300.0]);
+    }
+
+    #[test]
+    fn the_ground_and_the_ceiling_by_the_polygons() {
+        let quad = |y: f32| [[Vec3::new(0.0, y, 0.0), Vec3::new(9.0, y, 0.0), Vec3::new(0.0, y, 9.0)]];
+        let floor = Floor { triangles: [quad(0.0), quad(1.0), quad(2.0)].concat(), flags: vec![5, 0x401, 1], roof: [quad(9.0), quad(7.0)].concat(), ..Default::default() };
+        let (over, off) = (Vec3::new(1.0, 0.0, 1.0), Vec3::new(-1.0, 0.0, 0.0));
+        // (the highest one names none; under it water, then stone)
+        assert_eq!((floor.ground(over), floor.ground(off)), (None, None));
+        let at = |n: usize| Floor { triangles: floor.triangles[..n].to_vec(), flags: floor.flags[..n].to_vec(), ..Default::default() }.ground(over);
+        assert_eq!((at(2), at(1)), (Some(4), Some(1)));
+        assert_eq!((floor.ceiling(over), floor.ceiling(off)), (Some(7.0), None));
     }
 
     #[test]

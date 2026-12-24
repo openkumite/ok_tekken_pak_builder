@@ -2250,6 +2250,8 @@ impl SceneSource<'_> {
                         wet: units(&st.t4_wet),
                         water: units(&st.t4_water),
                         cam: units(&st.t4_cam),
+                        flags: st.t4_flags.clone(),
+                        roof: units(&st.t4_roof),
                         zero: st.t4_place.w_axis.y * tekken::UNITS,
                     })
                 });
