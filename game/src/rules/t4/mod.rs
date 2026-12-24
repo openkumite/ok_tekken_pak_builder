@@ -1529,8 +1529,8 @@ impl T4Fight {
         for k in 0..2 {
             if !self.hidden[k] {
                 let [x, z] = self.shown().p[k].anchor;
-                // shortcut: the share +0x670 is 1 (0x1B2480 zeroes it for five characters' costumes in some modes, a move's
-                // effect at 0x1C285C sets it to p / 4096), and the wind is taken while +0x4C is not 0 too
+                // shortcut: the share +0x670 is 1 (0x1B2480 zeroes it for five costumes in some scenes before and after a fight;
+                // effect 0x8D, which sets it, is in no move), and the wind is taken while +0x4C is not 0 too
                 self.step_attachments(k, self.wind.at(x, z, 1.0), count < self.swung);
             }
         }
@@ -1667,12 +1667,16 @@ impl T4Fight {
                 continue;
             }
             self.heard[k] = (f.mv, f.frame);
-            let random_attack = f.voice_attack(self.list(k));
+            let (random_attack, walled) = (f.voice_attack(self.list(k)), f.walled);
             self.voice_wait[k] = self.voice_wait[k].saturating_sub(1);
             // the sound list's (0x226318): kinds 2 / 3 at frame 1 a line of mine (bank 2 / 3; while I stand), 0x8000 no
             // body sounds in this move (+0xF04), 0x8002 no random line (+0xF00), kind 6 nothing (its swing is the body's);
             // the random attack line follows (0x22697c), with the native half-rate gate
             let (mv, frame, alive) = (f.mv, f.frame, f.health > 0);
+            // (an attack on a breakable object's wall: SE 0x700D)
+            if walled {
+                self.se_id(0xD);
+            }
             let list = self.list(k).sound_list(mv).to_vec();
             // (a listed line is the move's one: PCSX2 says Steve's 1 + 2's line 2 / 7 once, at frame 1, not again at its
             // command's frame 3)
@@ -3273,14 +3277,16 @@ mod tests {
         assert_eq!((f.breaks().records.len(), f.breaks().shown(204), f.breaks().shown(203)), (5, false, true));
         f.practice(Some(Start { root: [1877.9, -1865.8], facing: 24554, frame: 1, hips: [2622.0, -2606.7], camera: None, frame2: 0, rise: 0.0 }));
         let pads = tekken::parse_script("1*2,n*20,1*2,n*20,2*2,n*20,4*3,n*40,1+2*3,n*60,3+4*3,n*60,4*3,n*40").unwrap();
-        let (mut cracked, mut flying) = (None, 0);
+        let (mut cracked, mut flying, mut knocks) = (None, 0, 0);
         for (t, p) in pads.iter().enumerate() {
             f.step([*p, Pad::default()]);
+            knocks += usize::from(f.fight.p[0].walled);
             if cracked.is_none() && f.breaks().shown(204) {
                 cracked = Some(t);
             }
             flying = flying.max(f.debris.pieces().count());
         }
+        assert!(knocks > 0, "the attacks on it heard (SE 0x700D)");
         // (the crack's shards (kind 3, 56 pieces) and the break's panes and bars (kind 4, 48), each once)
         assert!(flying >= 48, "debris flying: {flying}");
         let b = f.breaks();

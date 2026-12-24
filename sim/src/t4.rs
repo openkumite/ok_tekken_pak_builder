@@ -995,6 +995,8 @@ pub struct Fighter {
     shakes: Vec<(bool, u8)>,
     /// My move's first touch of a breakable object with some damage in it (0x1B7DD0: +0x277, once a move +0x194).
     rattled: bool,
+    /// My attack struck a breakable object's wall this frame (SE 0x700D, once a frame: gp-0x6A9C).
+    pub walled: bool,
     /// Effect 9 ran this frame (the pads' pattern 0x1A).
     dusted: bool,
     brk_hits: Vec<(usize, u32)>,
@@ -1814,7 +1816,7 @@ impl Fighter {
     /// (frames 10-40: by (frame - 10) / 30), else only while my own move is active: touched before, they are owed till
     /// its first active frame ([`Self::pay_walls`]), after it none; once a move for each object (+0xEC, 3 kept).
     /// Effect 0x5C's break at once (+0x192) gives 100000 when the rest gives none. None: nothing given.
-    /// shortcut: the sound 0x700D (gp-0x6A9C) is left out; upgrade with it.
+    /// An attack's own is heard ([`Self::walled`]).
     fn wall_break(&mut self, l: &MoveList, o: usize, head_on: f32) -> Option<u32> {
         let at_once = self.smash.then_some(100_000);
         let d = ((self.dmg as f32 * 1.5) as i32).max(i32::from(self.took));
@@ -1827,6 +1829,7 @@ impl Fighter {
         let k = if self.took != 0 {
             (self.frame as f32 - 10.0) / 30.0
         } else if (act & 0xFF..=act >> 8 & 0xFF).contains(&self.frame) {
+            self.walled = true;
             0.0
         } else {
             if self.frame < act & 0xFF && self.owed.len() < 4 && !self.owed.iter().any(|w| w.0 == o) {
@@ -1851,6 +1854,7 @@ impl Fighter {
         for (o, frames, wall) in std::mem::take(&mut self.owed) {
             let off = turn.wrapping_sub(0x8000).wrapping_sub(wall) as i16;
             if (if off < 0 { !off } else { off }) < 0x2390 {
+                self.walled = true;
                 self.brk_hits.push((o, frames));
             }
         }
@@ -4519,7 +4523,7 @@ impl Fight {
             f.sparks.clear();
             f.named.clear();
             f.shakes.clear();
-            (f.rattled, f.dusted) = (false, false);
+            (f.rattled, f.walled, f.dusted) = (false, false, false);
             f.floor.clone_from(&self.camera_events.floor);
         }
         // (0x216EE8)
