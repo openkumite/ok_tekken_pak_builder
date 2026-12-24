@@ -81,6 +81,10 @@ pub struct Melee {
     /// TEKKEN FORCE: each of the game's fighters (1P, slot 1, the soldiers; past them OpenKumite's co-op players)
     /// fallen 60 frames and more (+0x27E > 59), pushed by nobody.
     pub down: Vec<bool>,
+    /// TEKKEN FORCE: the CHAIN's links of the last step, a contact of a flying body each (0x1A5E44 -> 0x1B42B8).
+    pub chained: u32,
+    /// TEKKEN FORCE: who of a throw each one was pushed by this frame (+0x25D, +0x250).
+    ran_into: Vec<Option<usize>>,
     /// rand() draws the effects make between the faces' and the CPUs' this frame (0x23C3F0's two a particle; the
     /// effects are drawn, not simulated: a PCSX2 trace's, tests).
     pub fx_draws: usize,
@@ -495,6 +499,7 @@ impl Melee {
         for f in &mut self.actors {
             f.pushed = false;
         }
+        self.ran_into = vec![None; n];
         if self.free {
             self.force_push(&l);
         }
@@ -547,6 +552,11 @@ impl Melee {
         } else {
             (0..n).collect()
         };
+        // (+0x170 0x0A: a flying body)
+        let flying: Vec<bool> = (0..n).map(|k| self.free && l[k].word(self.actors[k].mv, 2).is_some_and(|w| w >> 8 & 0xFF == 0x0A)).collect();
+        // (who struck each one when it is not the one it faces, and if by a lent list)
+        let mut from: Vec<Option<(usize, bool)>> = vec![None; n];
+        self.chained = 0;
         for (i, &a) in ord.iter().enumerate() {
             for &b in &ord[i + 1..] {
                 if self.team[a] == self.team[b] || self.linked(a) || self.linked(b) {
@@ -558,12 +568,18 @@ impl Melee {
                 }
                 for (s, o) in [(a, b), (b, a)] {
                     let (ls, lo) = (l[s], l[o]);
-                    // (TEKKEN FORCE, 0x1A5CF8: a soldier in a move of kind 0x0A (+0x170: a flying body) hits no player)
-                    if self.free && self.actors[s].body == 3 && self.actors[o].body != 3 && ls.word(self.actors[s].mv, 2).is_some_and(|w| w >> 8 & 0xFF == 0x0A) {
+                    // (TEKKEN FORCE: a flying body hits soldiers alone, below; 0x1A6FE0, 0x1A7050, 0x1A5CF8)
+                    if flying[s] {
                         continue;
                     }
+                    let now = (self.fight.count % 0xFFFF) as u16;
                     let (sf, of) = self.two(s, o);
-                    if let Some((d, guarded, _)) = strike(sf, of, o, ls, lo, gd) {
+                    let was = sf.done;
+                    let hit = strike(sf, of, o, ls, lo, gd);
+                    if sf.done != was {
+                        of.blow = now;
+                    }
+                    if let Some((d, guarded, _)) = hit {
                         self.hits.push((s, o, d, guarded));
                         self.taken[o] += d as i32;
                         // (its reaction is a move of the hitter's list (0x1A6588), taken by this step's walk against
@@ -571,6 +587,44 @@ impl Melee {
                         self.target[o] = s;
                     }
                 }
+            }
+        }
+        // TEKKEN FORCE's flying bodies, a soldier's or the boss', against the standing soldiers of another blow (0x1A7098,
+        // 0x1A7124), then those a throw ran into (0x1A5EB8)
+        // shortcut: after all other tests, the PS2's in each soldier's turn; the same but for one struck twice in a frame
+        for &s in &ord {
+            if !flying[s] || !(self.actors[s].body == 3 || s == 1 && self.unpushed != Some(1) && self.actors[1].cpu) {
+                continue;
+            }
+            for &o in &ord {
+                let (f, v) = (&self.actors[s], &self.actors[o]);
+                let up = v.body == 3 && !flying[o] && v.health > 0 && self.down.get(o) != Some(&true) && l[o].word(v.mv, 10).unwrap_or(0) & 0x4_0000 == 0;
+                if s == o || !up || f.blow == v.blow || self.linked(s) || self.linked(o) {
+                    continue;
+                }
+                let (sf, of) = self.two(s, o);
+                let was = sf.done;
+                let hit = strike(sf, of, o, l[s], l[o], gd);
+                if sf.done != was {
+                    of.blow = sf.blow;
+                    self.chained += 1;
+                }
+                if let Some((d, guarded, _)) = hit {
+                    self.hits.push((s, o, d, guarded));
+                    self.taken[o] += d as i32;
+                    from[o] = Some((s, self.actors[s].borrowed));
+                    self.target[o] = self.facing(s);
+                }
+            }
+        }
+        for o in 0..n {
+            let Some(s) = self.ran_into[o] else { continue };
+            let (sf, of) = self.two(s, o);
+            if let Some(clean) = bowl(sf, of, o, own[0]) {
+                self.hits.push((s, o, 1, !clean));
+                self.taken[o] += 1;
+                from[o] = Some((s, true));
+                self.target[o] = 0;
             }
         }
         // the throws' damage (0x1A5F68 -> 0x1A4880)
@@ -651,8 +705,9 @@ impl Melee {
             let o = self.facing(i);
             let (own2, lent2) = ([own[i], own[o]], [lent(i, o), lent(o, i)]);
             self.lend(i, |m| {
+                let hit = from[i].map(|(k, lent)| (m.actors[k].hips, lent));
                 let (s, of) = m.two(i, o);
-                walk(s, of, own2, lent2, bits[i], struck_by[o]);
+                walk(s, of, own2, lent2, bits[i], hit.map_or(struck_by[o], |h| !h.1), hit.map(|h| h.0));
             });
         }
         if self.free {
@@ -665,7 +720,7 @@ impl Melee {
     /// both one's earlier ones (+0x6B0), then all are added. Two soldiers (+0x4C 6) push by their hips' spheres
     /// ([`crowd`], 0x1C06B0), the others as in a fight ([`push_out`], 0x1BFF18); a soldier fallen 60 frames (+0x27E)
     /// pushes nobody, nor do two in throws (+0x14C), and in one with a throw the first keeps none.
-    /// shortcut: 0x1C0D9C's throw marks (+0x250, +0x25D) are left out.
+    /// A foe pushed by one in a throw is marked (+0x250, +0x25D, 0x1C0D9C; not under 30 frames out of its own): [`bowl`].
     fn force_push(&mut self, l: &[&MoveList]) {
         let n = self.down.len().min(self.actors.len());
         let mut out = vec![[0.0f32; 2]; n];
@@ -693,6 +748,12 @@ impl Melee {
                 };
                 if push == ([0.0; 2], [0.0; 2]) {
                     continue;
+                }
+                let aside = |f: &Fighter, k: usize| self.team[k] != self.team[0] && f.pair == 0 && (f.pair_was == 0 || f.ticks >= 30);
+                if x.pair != 0 && aside(y, b) {
+                    self.ran_into[b] = Some(a);
+                } else if y.pair != 0 && aside(x, a) {
+                    self.ran_into[a] = Some(b);
                 }
                 out[a] = if x.pair != 0 || y.pair != 0 { [0.0; 2] } else { push.0 };
                 out[b] = push.1;

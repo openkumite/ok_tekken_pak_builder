@@ -1632,12 +1632,11 @@ impl T4Fight {
                     f.popups.push(Popup { kind: 0, value: 10, at, left: 30, row: 0 });
                 }
             }
-            let by = f.melee.facing(a);
-            if Self::force_list(f, self, by).word(f.melee.actors[by].mv, 2).is_some_and(|w| w >> 8 & 0xFF == 0x0A) {
-                f.chain += 1;
-                (f.chain_left, f.chain_flash) = (0x80, 0x80);
-                f.score += if f.chain < 10 { f.chain * 100 } else { 1000 };
-            }
+        }
+        for _ in 0..f.melee.chained {
+            f.chain += 1;
+            (f.chain_left, f.chain_flash) = (0x80, 0x80);
+            f.score += if f.chain < 10 { f.chain * 100 } else { 1000 };
         }
         f.score = f.score.min(999_999);
     }
@@ -1955,6 +1954,11 @@ impl T4Fight {
         };
         let clear = held(want, 900.0);
         let mut eye = f.group.map_or(clear, |g| held(g.eye.with_y(aim.y).lerp(clear, 0.08), 200.0));
+        // (a wall come between them at a corner: round it over a few frames, not in one)
+        if let Some(g) = f.group {
+            let from = g.eye.with_y(eye.y);
+            eye = from + (eye - from).clamp_length_max(400.0);
+        }
         let height = aim.y + 1850.0 + (4250.0 - eye.distance(aim)).max(0.0) * 0.35;
         eye.y = f.group.map_or(height, |g| g.eye.y + (height - g.eye.y) * 0.12);
         // (OpenKumite's own: a body at the eye (co-op's players, a soldier the eye was held behind) has it over its head:
@@ -2268,6 +2272,43 @@ mod tests {
         l.force_bodies();
         let w = |m: u32| [2, 11, 12].map(|k| l.word(m, k).unwrap());
         assert_eq!((w(707), w(1)[2], w(64)), ([0xA1F, 0x0D14_0D03, 0x1601], 0x1901, [0x40_0412, 0x0108_0008, 0xE0C]));
+    }
+
+    /// `OK_T4_PACK=… cargo test --release force_bodies_bowl`: stage 1's soldiers crowded round Kazuya's launchers and
+    /// throws: a flying one knocks others down and links the CHAIN (0x1A71B8), a throw those standing by, for 1 damage
+    /// (0 guarded or in the air: 80 %)
+    /// (0x1A5EC8, 0x1A6108); both by the player's list's own reactions.
+    #[test]
+    fn force_bodies_bowl() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let (mut chained, mut bowled) = (0, 0);
+        for (seed, script) in (1..=6).flat_map(|k| [(k, "f*12,f+1+2*3,n*50"), (k, "f*10,1+3*3,n*60,f*8,2+4*3,n*60")]) {
+            let mut f = T4Fight::load(&root, [14, 5], [3, 1], None, Default::default()).unwrap();
+            let (stage, kinds) = Force::load(&root, 12).unwrap();
+            f.force(stage, kinds);
+            f.force.as_mut().unwrap().melee.fight.rand.seed = seed * 7919;
+            let pads = tekken::parse_script(script).unwrap();
+            for k in 0..60 * 60 {
+                f.step_force(&[pads[k % pads.len()]]);
+                let g = f.force.as_ref().unwrap();
+                if g.over.is_some() {
+                    break;
+                }
+                chained += g.melee.chained;
+                for &(s, o, d, guarded) in &g.melee.hits {
+                    if s >= 2 && o >= 2 || g.melee.links.iter().any(|&(a, b)| [a, b].contains(&s)) {
+                        assert!(d <= 1, "actor {s} on {o}: {d}");
+                        bowled += u32::from(!guarded || g.melee.links.iter().any(|&(a, b)| [a, b].contains(&s)));
+                    }
+                }
+            }
+        }
+        eprintln!("chained {chained} bowled {bowled}");
+        assert!(chained > 0 && bowled > 0, "chained {chained} bowled {bowled}");
     }
 
     /// `OK_T4_PACK=… cargo test --release soldiers_keep_fighting -- --nocapture`
