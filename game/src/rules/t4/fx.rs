@@ -574,8 +574,8 @@ impl Effects {
     /// foot's fast step (over 6400), sprays three frames (0x241DC8: kind 29 along its way) and is heard; a foot standing in
     /// water at least 30 mm deep (Beach: any) rings it every tenth frame (kinds 10). The hips or the chest falling in
     /// splash round the body (0x2418B0), a hand or foot leaving it rings and drips (0x241BF8). On Beach's dry sand (count
-    /// over 3) a foot puffs sand on the wind (kind 47, by chance as it moves: 0x241FC0's rand x 50 < its x / z step squared
-    /// + 1) and prints the sand 190 mm on from its last print (kind 46, 0x241FC0).
+    /// over 3) a foot puffs sand on the wind (kind 47, by chance as it moves: 0x241FC0's rand x 50 < 1 + its x / z step
+    /// squared) and prints the sand 190 mm on from its last print (kind 46, 0x241FC0).
     /// shortcut: the feet are the posed toes, not 0x187808's points (the toe node, 110 mm up standing: within 140 mm of the floor stands for its 28 of the
     /// sole, 150 over the water for its point's reach), a hand's reach is 100 (the PS2's 50 to 150 by its palm's turn), a
     /// ring lies at the limb, not where it cuts the surface; Underground's dust and the rings' wobble (0x2435C0's phase)

@@ -1383,7 +1383,7 @@ enum Screen {
     },
     Select {
         mode: Mode,
-        sides: [Side; 2],
+        sides: Box<[Side; 2]>,
         stage: Option<StagePick>,
         frame: u32,
         exit: Option<u32>,
@@ -4037,7 +4037,7 @@ impl Front {
             Mode::Force => 0x11A,
             _ => 0x118,
         });
-        self.screen = Screen::Select { mode, sides: cells.map(|cell| Side { cell, ..Side::default() }), stage: None, frame: 0, exit: None };
+        self.screen = Screen::Select { mode, sides: Box::new(cells.map(|cell| Side { cell, ..Side::default() })), stage: None, frame: 0, exit: None };
         self.team_pick = [(mode == Mode::Team).then_some(TeamPick { count: 4, counted: false, picks: Vec::new() }), None];
         // (the 3D select's sky: file 246's IPU movie)
         self.bg = (!self.flat_select(mode)).then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok()).flatten();
