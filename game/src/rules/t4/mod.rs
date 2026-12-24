@@ -1711,7 +1711,7 @@ impl T4Fight {
             } else if step {
                 let ids = STEPS[ground][usize::from(light)];
                 let r = (self.random() & 255) as usize;
-                self.se_id(ids[r * ids.len() >> 8]);
+                self.se_id(ids[(r * ids.len()) >> 8]);
             } else if falls {
                 let r = (self.random() & 255) as u16 >> 6;
                 self.se_id(match ground {
@@ -1727,7 +1727,7 @@ impl T4Fight {
             let r = self.random() & 255;
             self.se_id(if light && frame < 9 {
                 0x32 + (r >> 6) as u16
-            } else if r * 3 >> 8 == 2 {
+            } else if (r * 3) >> 8 == 2 {
                 0x14
             } else {
                 0x15
