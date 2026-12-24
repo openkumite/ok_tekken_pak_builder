@@ -499,7 +499,7 @@ impl T4Fight {
     /// Side `k`'s drawn pose while it is thrown by the other game's fighter (world, m), the replay's as it kept them.
     pub(super) fn paired_pose(&self, k: usize) -> Option<Vec<Mat4>> {
         let shown = match self.phase {
-            Phase::Replay(_, n) => self.paired.history.get(n as usize / 2)?.as_ref(),
+            Phase::Replay(_, n) => self.paired.history.get(replay_at(n, self.paired.history.len())?)?.as_ref(),
             _ => self.paired.shown.as_ref(),
         };
         shown.filter(|s| s.0 == k).map(|s| s.1.clone())
@@ -545,7 +545,7 @@ impl T4Fight {
     /// and shown as the replay shows the fight's.
     pub(super) fn keep_extras(&mut self, push: bool) {
         let shown = match self.phase {
-            Phase::Replay(_, n) => Some(n as usize / 2),
+            Phase::Replay(_, n) => replay_at(n, self.history.len()),
             _ => None,
         };
         let empty = self.history.is_empty();
