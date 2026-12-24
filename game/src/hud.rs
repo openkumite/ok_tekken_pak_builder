@@ -1118,7 +1118,7 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
     }
     // (0x1F0B30: in practice, mode 7, or ROUND TIME's infinity: cells 10 and 11, the infinity, 16 right of the digits and
     // 448 apart)
-    if h.practice || h.clock > 100 * 60 {
+    if h.clock > 100 * 60 {
         cell(pic("atlas", 0), 4880.0, 544.0, 10.0, 30.0, 32.0);
         cell(pic("atlas", 0), 4880.0 + 448.0, 544.0, 11.0, 30.0, 32.0);
     } else {

@@ -372,6 +372,8 @@ struct T4Run {
     choice: Option<t4front::Choice>,
     /// P1's START held on the last step (PRACTICE leaves on a new press); P2's (TEAM BATTLE's challenger).
     start_held: bool,
+    /// SELECT held on the pause menu's frame before.
+    select_held: bool,
     p2_start_held: bool,
     /// The frames each of its rounds was fought (TIME ATTACK's clock: 0x1E8FC8 sums each match's).
     rounds: Vec<u32>,
@@ -402,7 +404,10 @@ struct T4Run {
 
 /// A COMMAND LIST row's demonstration (0x1AB580): the list fades out, the demonstration in, and back at its end.
 struct T4Demo {
-    row: usize,
+    shows: t4front::PauseAction,
+    /// The personal combo it records, and SELECT held the frame before.
+    combo: Option<tekken::t4::demo::Combo>,
+    select_held: bool,
     stage: DemoStage,
     /// The stage's frames so far.
     frames: u32,
@@ -3391,7 +3396,7 @@ impl App {
             // (0x1A92C0: any human's START; the menu is 1P's pad)
             let start = p1.start || !practice && !cpu[1] && sp2.unwrap_or(pads[1]).start;
             if self.t4.as_ref().is_some_and(|r| r.demo.is_some()) {
-                self.step_t4_demo(start);
+                self.step_t4_demo(Pad { start, ..p1 }, held_select);
                 return;
             }
             if self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
@@ -3402,9 +3407,9 @@ impl App {
                 }
                 match action {
                     Some(t4front::PauseAction::ModeSelect) => self.quit_t4(),
-                    Some(t4front::PauseAction::Demo(row)) => {
+                    Some(shows @ (t4front::PauseAction::Demo(_) | t4front::PauseAction::Play(_) | t4front::PauseAction::Record(_))) => {
                         if let Some(run) = self.t4.as_mut() {
-                            run.demo = Some(T4Demo { row, stage: DemoStage::Leaves, frames: 0, script: None, parked: None });
+                            run.demo = Some(T4Demo { shows, combo: None, select_held: true, stage: DemoStage::Leaves, frames: 0, script: None, parked: None });
                         }
                     }
                     Some(t4front::PauseAction::CharacterSelect) => {
@@ -3438,6 +3443,7 @@ impl App {
                     }
                 });
                 self.open_t4_pause(rows, roster, mode, cpu[1]);
+                let kept = self.t4front.as_ref().map(|f| f.combos().to_vec()).unwrap_or_default();
                 if let (Some(run), Some(p)) = (self.t4.as_ref(), self.t4front.as_mut().and_then(|f| f.pause.as_mut()).filter(|_| practice)) {
                     let l = &run.fight.lists[1];
                     let (rows, ids) = t4_command_rows(l, true, true);
@@ -3446,6 +3452,7 @@ impl App {
                     if mode == t4front::Mode::Practice && run.fight.extra[0].is_none() && tekken::t4::demo::has_dummy(&self.assets.root) {
                         let ids = t4_command_rows(mine, true, false).1;
                         p.demos = ids.into_iter().map(|k| mine.rows.get(k).filter(|w| !w.demo.is_empty() && !w.plays.is_empty()).map(|_| k)).collect();
+                        p.show_combos(&kept, mine.character);
                     }
                 }
                 if let Some(run) = self.t4.as_mut() {
@@ -5806,6 +5813,7 @@ impl App {
                 won: 0,
                 choice,
                 start_held: true,
+                select_held: true,
                 p2_start_held: true,
                 rounds: Vec::new(),
                 effects,
@@ -6079,9 +6087,11 @@ impl App {
 
     /// One step of Tekken 4's fight pause (CONTROLLER SETUP edits the save's controls by the buttons the gamepads hold).
     fn step_t4_pause(&mut self, pads: [Pad; 2]) -> Option<t4front::PauseAction> {
+        let select = self.select_held();
+        let new = self.t4.as_mut().is_some_and(|r| !std::mem::replace(&mut r.select_held, select) && select);
         let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
         let f = self.t4front.as_mut()?;
-        f.controls = self.records.controls.clone();
+        (f.controls, f.select) = (self.records.controls.clone(), new);
         f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
         let action = f.step_pause(pads);
         if let Some(a) = self.audio.as_mut() {
@@ -6095,8 +6105,10 @@ impl App {
     }
 
     /// One step of a COMMAND LIST demonstration (0x19C348): its fades of 8 frames, the script, START or its end back to
-    /// the list, the practice at the round's start again.
-    fn step_t4_demo(&mut self, start: bool) {
+    /// the list, the practice at the round's start again. A personal combo records `pad` till SELECT or 30 s (0x1AC060).
+    /// shortcut: kept without the memory card's questions (0x1AC134), as this port's whole save.
+    fn step_t4_demo(&mut self, pad: Pad, select: bool) {
+        let start = pad.start;
         let Some(run) = self.t4.as_mut() else { return };
         let Some(mut demo) = run.demo.take() else { return };
         let pressed = start && !run.start_held;
@@ -6104,17 +6116,39 @@ impl App {
         demo.frames += 1;
         let faded = demo.frames >= T4Demo::FADE;
         match demo.stage {
-            DemoStage::Leaves if faded => match self.open_t4_demo(demo.row) {
-                Ok((script, parked)) => (demo.script, demo.parked, demo.stage, demo.frames) = (Some(script), Some(parked), DemoStage::Plays, 0),
-                Err(e) => return log::warn!("Tekken 4's demonstration of row {}: {e:#}", demo.row),
+            DemoStage::Leaves if faded => match self.open_t4_demo(demo.shows) {
+                Ok((script, parked)) => {
+                    (demo.script, demo.parked, demo.stage, demo.frames) = (script, Some(parked), DemoStage::Plays, 0);
+                    if let (t4front::PauseAction::Record(slot), Some(run)) = (demo.shows, self.t4.as_ref()) {
+                        demo.combo = Some(tekken::t4::demo::Combo { character: run.fight.lists[0].character, slot, at: replay::now(), ..Default::default() });
+                    }
+                }
+                Err(e) => return log::warn!("Tekken 4's demonstration {:?}: {e:#}", demo.shows),
             },
             DemoStage::Plays | DemoStage::Ends => {
                 let bits = demo.script.as_mut().and_then(tekken::t4::demo::Script::pad);
-                run.fight.step_demo(bits.unwrap_or(0));
+                let stop = !std::mem::replace(&mut demo.select_held, select) && select;
+                let mut over = bits.is_none() || pressed;
+                match (&mut demo.combo, demo.shows) {
+                    // (its pads till it ends; its fade's are not kept)
+                    (Some(c), _) if demo.stage == DemoStage::Plays => {
+                        let pad = Pad { start: false, ..pad };
+                        c.record(pad);
+                        run.fight.step_combo(pad);
+                        let full = demo.frames as usize >= tekken::t4::demo::COMBO_FRAMES;
+                        run.fight.clock = (tekken::t4::demo::COMBO_FRAMES as u32).saturating_sub(demo.frames);
+                        over = stop || full;
+                        if full {
+                            run.fight.se_id(0xD1);
+                        }
+                    }
+                    (_, t4front::PauseAction::Demo(_)) => run.fight.step_demo(bits.unwrap_or(0)),
+                    _ => run.fight.step_combo(tekken::t4::demo::pad(bits.unwrap_or(0))),
+                }
                 if let Some(a) = self.audio.as_mut() {
                     run.fight.sounds.iter().for_each(|s| a.sound(s));
                 }
-                if demo.stage == DemoStage::Plays && (bits.is_none() || pressed) {
+                if demo.stage == DemoStage::Plays && over {
                     (demo.stage, demo.frames) = (DemoStage::Ends, 0);
                 } else if demo.stage == DemoStage::Ends && faded {
                     if let Some((fight, models, scene, pause)) = demo.parked.take() {
@@ -6122,9 +6156,17 @@ impl App {
                         run.fight.practice_again();
                         if let Some(f) = self.t4front.as_mut() {
                             f.pause = pause;
+                            if let Some(c) = demo.combo.take() {
+                                f.keep_combo(c);
+                            }
                         }
                     }
                     (demo.stage, demo.frames) = (DemoStage::Returns, 0);
+                    // (a combo on the disk at once: the game may be closed from here)
+                    if let Some(p) = self.t4front.as_mut().and_then(|f| f.written()) {
+                        self.records.t4 = Some(p);
+                        self.records.save();
+                    }
                 }
             }
             DemoStage::Returns if faded => return,
@@ -6135,12 +6177,20 @@ impl App {
         }
     }
 
-    /// Row `row`'s demonstration put in the fight's place: its script, and what it replaced.
+    /// What the COMMAND LIST shows put in the fight's place: its script (none: a combo to record), and what it replaced.
     #[allow(clippy::type_complexity)]
-    fn open_t4_demo(&mut self, row: usize) -> Result<(tekken::t4::demo::Script, (t4net::State, Vec<SkinnedModel>, Scene, Option<t4front::Pause>))> {
+    fn open_t4_demo(&mut self, shows: t4front::PauseAction) -> Result<(Option<tekken::t4::demo::Script>, (t4net::State, Vec<SkinnedModel>, Scene, Option<t4front::Pause>))> {
         let r = self.renderer.as_ref().context("no renderer")?;
         let run = self.t4.as_mut().context("no fight")?;
-        let (fight, script) = run.fight.demo(row)?;
+        let (fight, script) = match shows {
+            t4front::PauseAction::Demo(row) => run.fight.demo(row).map(|(f, s)| (f, Some(s)))?,
+            t4front::PauseAction::Play(slot) => {
+                let who = run.fight.lists[0].character;
+                let kept = self.t4front.as_ref().and_then(|f| f.combos().iter().find(|c| (c.character, c.slot) == (who, slot)));
+                (run.fight.combo()?, Some(kept.context("no such combo")?.script()))
+            }
+            _ => (run.fight.combo()?, None),
+        };
         let models = (0..2).map(|k| skinned_character(r, fight.character(k), usize::MAX, true)).collect();
         let arena = self.scene.take().context("no arena")?;
         self.scene = Some(Scene::demo_room(r, &self.assets.root, &arena));
@@ -8820,12 +8870,15 @@ impl App {
                 // Tekken 4's fight HUD (none over TEKKEN FORCE's ending)
                 let t4_hud = self.t4.as_ref().filter(|r| r.fight.force.as_ref().is_none_or(|f| !f.ending)).and_then(|r| {
                     let f = &r.fight;
+                    // (a personal combo recording: its 30 s run down, 0x1F0C80)
+                    let recording = r.demo.as_ref().is_some_and(|d| d.combo.is_some());
                     // (TEAM BATTLE: a mark a member, lit for each battle won)
                     let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).or_else(|| self.t4_online.as_ref()?.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
                     let mut h = hud::T4Hud {
                         health: [0, 1].map(|k| f.fight.p[k].health.max(0)),
                         max: f.max_health,
-                        clock: f.clock,
+                        // (0x1F0B30: PRACTICE's is the infinity sign)
+                        clock: if f.practice && !recording { u32::MAX } else { f.clock },
                         wins,
                         rounds,
                         practice: f.practice,
@@ -8970,9 +9023,9 @@ impl App {
                 // (a demonstration's row, its name and command in TRAINING's box: a recorded combo's not)
                 let t4_shown = self.t4.as_ref().and_then(|r| {
                     let d = r.demo.as_ref().filter(|d| d.shown())?;
+                    let t4front::PauseAction::Demo(row) = d.shows else { return None };
                     let l = &r.fight.lists[0];
-                    let w = l.rows.get(d.row).filter(|w| w.kind != 9)?;
-                    Some((w.name.clone(), t4_row_command(l, d.row as u16)))
+                    Some((l.rows.get(row)?.name.clone(), t4_row_command(l, row as u16)))
                 });
                 let t4_black = self.t4.as_ref().and_then(|r| r.demo.as_ref()).map(T4Demo::black);
                 let t4_root = &self.assets.root;
@@ -9032,6 +9085,9 @@ impl App {
                                 }
                                 if numbers {
                                     p.totals(&painter, &v, art, t4_root, f.totals);
+                                }
+                                if self.t4.as_ref().and_then(|r| r.demo.as_ref()).is_some_and(|d| d.combo.is_some()) {
+                                    p.recording(&painter, &v, art, t4_root);
                                 }
                                 if let Some(c) = capture {
                                     p.capture(&painter, &v, art, t4_root, c, *frame);
