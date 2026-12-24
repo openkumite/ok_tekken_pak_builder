@@ -851,6 +851,8 @@ impl T4Fight {
             self.fight.rand = self.new_rand();
             cpu.start(&mut self.fight.rand, [&self.fight.p[0], &self.fight.p[1]], l, level);
             self.fight.cpu = Some(Box::new(cpu));
+        } else if let Some(cpu) = self.fight.cpu.as_mut() {
+            cpu.set_level(level);
         }
         (self.fight.cpu_sides, self.fight.cpu_mode) = (sides, level.mode);
     }
@@ -3447,6 +3449,13 @@ mod tests {
         let Some(root) = pack() else { return };
         let mut f = T4Fight::load(&root, [16, 16], [1, 2], None, Arc::default()).unwrap();
         f.set_cpu([false, true], Level { mode: 2, difficulty: 1, stage: 7 });
+        // (the pause's DIFFICULTY LEVEL reaches the round under way)
+        let side = |f: &T4Fight| f.fight.cpu.as_ref().map(|c| c.side[1].clone());
+        let before = side(&f);
+        f.set_cpu([false, true], Level { mode: 2, difficulty: 4, stage: 7 });
+        assert!(before.is_some() && side(&f) != before);
+        f.set_cpu([false, true], Level { mode: 2, difficulty: 1, stage: 7 });
+        assert!(side(&f) == before);
         f.rounds_to_win = u32::MAX;
         let (mut n, mut prev, mut since, mut gap, mut hurt) = (0, 0u16, 0u32, 0u32, 0);
         let mut health = f.fight.p[0].health;

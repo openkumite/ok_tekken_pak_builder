@@ -89,6 +89,21 @@ impl Data {
         let r = self.reach.get(body.max(0) as usize).map_or(&[][..], Vec::as_slice);
         std::array::from_fn(|k| r.get(k).copied().unwrap_or(0))
     }
+
+    /// Side `s`'s parameters where the game is `at` (0x1C30E8: ATTRACT and mode 10 one record; mode 5 MEDIUM; else the
+    /// difficulty by the stage; TEKKEN FORCE its own table, 0x1C3578).
+    fn set_level(&self, s: &mut State, at: Level) {
+        // shortcut: mode 6's table 0x2B5918 (by its wins) is left out; upgrade with that mode
+        let (d, st) = (if at.mode == 5 { 1 } else { at.difficulty.min(4) }, at.stage.min(7));
+        let table = if at.mode == 9 { &self.force } else { &self.params };
+        let p = if matches!(at.mode, 1 | 10) { &self.demo[..] } else { table.get(d).and_then(|x| x.get(st)).map_or(&[][..], Vec::as_slice) };
+        for (i, v) in p.iter().enumerate() {
+            s.seth(0x334 + 2 * i, i32::from(*v));
+        }
+        s.set(0x3C4, d as i32);
+        s.set(0x3C8, st as i32);
+        s.set(0x254, i32::from(s.h(0x36C).max(s.h(0x370))));
+    }
 }
 /// The pad of a numpad direction (0x30D450 / 0x30D488: 1..9, 5 and 0 none).
 const DIRS: [u16; 10] = [0, 0xC000, 0x4000, 0x6000, 0x8000, 0, 0x2000, 0x9000, 0x1000, 0x3000];
@@ -422,20 +437,7 @@ impl Cpu {
             for o in [0x3C, 0x68, 0xC4, 0x64, 0x44, 0x7C, 0x60, 0x5C, 0x70, 0x58, 0xC8, 0x310, 0x94, 0x2B0, 0x11C] {
                 s.set(o, -1);
             }
-            // the parameters (0x1C30E8: ATTRACT and mode 10 one record; mode 5 MEDIUM; else the difficulty by the
-            // stage)
-            // shortcut: mode 6's table 0x2B5918 (by its wins) is left out; upgrade with that mode
-            let (d, st) = (at.difficulty.min(4), at.stage.min(7));
-            let (d, st) = if at.mode == 5 { (1, st) } else { (d, st) };
-            // (TEKKEN FORCE its own table, 0x1C3578)
-            let table = if at.mode == 9 { &self.data.force } else { &self.data.params };
-            let p = if matches!(at.mode, 1 | 10) { &self.data.demo[..] } else { table.get(d).and_then(|x| x.get(st)).map_or(&[][..], Vec::as_slice) };
-            for (i, v) in p.iter().enumerate() {
-                s.seth(0x334 + 2 * i, i32::from(*v));
-            }
-            s.set(0x3C4, d as i32);
-            s.set(0x3C8, st as i32);
-            s.set(0x254, i32::from(s.h(0x36C).max(s.h(0x370))));
+            self.data.set_level(&mut s, at);
             for (i, v) in self.data.reach(l[k].body()).into_iter().chain(self.data.reach(l[1 - k].body())).enumerate() {
                 s.seth(0x3AC + 2 * i, i32::from(v));
             }
@@ -490,6 +492,11 @@ impl Cpu {
         } else {
             0
         }
+    }
+
+    /// The pause menu's DIFFICULTY LEVEL (0x1D3A40): both sides' parameters now, their states kept.
+    pub fn set_level(&mut self, at: Level) {
+        self.side.iter_mut().for_each(|s| self.data.set_level(s, at));
     }
 
     /// A placed soldier's parameters by its level (0x1D3CD0, the rest of its state kept from the soldier before):
