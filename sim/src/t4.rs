@@ -4255,7 +4255,7 @@ pub struct Fight {
     /// the pad given over P1's attack alone; 2 crouches; 6, 7 the quick rolls, 8 quick recovery, 9 the backward roll.
     pub dummy_does: u8,
     /// A COMMAND LIST row's demonstration: what its mannequin does (its record's +0x00) and when (+0x08).
-    demo: Option<(u16, u16)>,
+    pub demo: Option<(u16, u16)>,
     /// PRACTICE's COUNTER ATTACK (0x1AC4B8): a hit from the front, no combo running, counts as one in the attack's start-up.
     pub counter_hits: bool,
     /// The fight camera ([`Camera`], from practice's restart 62 frames before the start) and whether its screen side

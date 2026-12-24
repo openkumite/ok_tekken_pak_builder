@@ -11,6 +11,7 @@
 use crate::art::{self, Art};
 use crate::rules as tekken;
 use crate::rules::sound::{Sound, Track};
+use crate::rules::t4::demo::{Combo, COMBOS};
 use egui::{epaint::Vertex, Color32, Mesh, Pos2};
 use kumite_settings::controls::{Command, Controls, PadButton};
 use serde::Deserialize;
@@ -159,9 +160,9 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
                 x += icon(code, x, y);
                 continue;
             }
-            // (0x10: the help texts' padding, SOUND OPTIONS' volume scale; drawn as a space: by eye)
+            // (0x10: the help texts' padding, a pixel by the font's table)
             if c == 0x20 || c == 0x03 || c == 0x10 {
-                x += 8.0;
+                x += if c == 0x10 { 1.0 } else { 8.0 };
                 continue;
             }
             let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -551,6 +552,15 @@ impl PracticeHud {
             Tape::Playing | Tape::Still if lit => at(230, 220),
             _ => {}
         }
+    }
+
+    /// A personal combo recording (0x24E5E4): STOP : SELECT.
+    pub fn recording(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path) {
+        let l = &self.0;
+        [221, 223].into_iter().for_each(|id| sprite(painter, v, art, root, l, id, Look::default()));
+        // (STOP in the first line's place, as COMMAND CAPTURE's)
+        let ([x, y], [px, py]) = (centre(l, 310), centre(l, 220));
+        sprite(painter, v, art, root, l, 310, Look { dx: px - x, dy: py - y, ..Look::default() });
     }
 
     /// DEFENSIVE TRAINING's line (0x24E548): with nothing picked where to pick, else SELECT and START, or STOP while it runs
@@ -1756,6 +1766,8 @@ pub struct Progress {
     pub training: Vec<(u32, u32, String)>,
     /// CHARACTER USAGE's counts by character block (0x1EB020: the save's +0x34 counters but the wins).
     pub usage: Vec<u32>,
+    /// The combos recorded in PRACTICE's COMMAND LIST.
+    pub combos: Vec<Combo>,
     /// TEKKEN FORCE's records: each character block's best score and its name, the blocks played so far.
     pub force: Vec<(u32, u32, String)>,
     /// GAME OPTIONS and SOUND OPTIONS but the difficulty.
@@ -2082,6 +2094,12 @@ impl Progress {
         self
     }
 
+    /// A personal combo recorded, in its slot's old one's place.
+    pub fn keep_combo(&mut self, combo: Combo) {
+        self.combos.retain(|c| (c.character, c.slot) != (combo.character, combo.slot));
+        self.combos.push(combo);
+    }
+
     /// A TEKKEN FORCE run by `roster` scoring `score`: its character's best (over the fresh 30000), kept unnamed, if so.
     pub fn force_record(&mut self, roster: usize, score: u32) -> bool {
         let Some(&b) = BLOCK.get(roster) else { return false };
@@ -2160,6 +2178,8 @@ pub struct Front {
     /// player's gamepad holds (CONTROLLER SETUP's SETTINGS).
     pub controls: Controls,
     pub held: [Vec<PadButton>; 2],
+    /// SELECT newly pressed this step (the app's).
+    pub select: bool,
     pub music: Option<Track>,
     music_new: bool,
     /// The save's progress, and a copy to keep once changed (taken by the app).
@@ -2236,6 +2256,9 @@ pub struct Pause {
     pub dummy: (Vec<(String, String)>, Option<usize>, Vec<usize>),
     /// P1's rows' numbers in its move list, those with a demonstration.
     pub demos: Vec<Option<usize>>,
+    /// Its own combos' rows, after the others (PRACTICE: which are recorded), and their instructions open.
+    pub combos: Option<[bool; COMBOS]>,
+    told: bool,
     list: Option<usize>,
     /// Its rows (PRACTICE's [`ALL_ROWS`], [`CPU_ROWS`] and [`DEFENCE_ROWS`], else [`FIGHT_ROWS`], [`FORCE_PAUSE`] or [`TRAINING_ROWS`]).
     shown: &'static [usize],
@@ -2348,6 +2371,24 @@ impl Training {
     }
 }
 
+impl Pause {
+    /// The personal combo at the COMMAND LIST's row `row`: which, and whether it is recorded.
+    fn combo_at(&self, row: usize) -> Option<(usize, bool)> {
+        let k = row.checked_sub(self.rows.len().checked_sub(COMBOS)?)?;
+        Some((k, *self.combos?.get(k)?))
+    }
+
+    /// `character`'s own combos' rows, as `kept` in the save.
+    pub fn show_combos(&mut self, kept: &[Combo], character: u16) {
+        if self.combos.is_some() {
+            self.rows.truncate(self.rows.len() - COMBOS);
+        }
+        let of = |k: usize| kept.iter().find(|c| c.character == character && c.slot == k);
+        self.rows.extend((0..COMBOS).map(|k| (format!("Personal Combo {}", k + 1), of(k).map_or("Not registered".into(), Combo::date))));
+        self.combos = Some(std::array::from_fn(|k| of(k).is_some()));
+    }
+}
+
 /// What the pause menu chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseAction {
@@ -2356,6 +2397,9 @@ pub enum PauseAction {
     ModeSelect,
     /// The COMMAND LIST's row (its number in the move list) to demonstrate: the menu stays for its return.
     Demo(usize),
+    /// One of the player's own combos to play or to record, as [`PauseAction::Demo`].
+    Play(usize),
+    Record(usize),
 }
 
 /// FREESTYLE's rows' separators (nodes 100 + k) and the settings' rows (TRAINING DUMMY, COUNTER ATTACK, COMMAND
@@ -2501,6 +2545,7 @@ impl Front {
             done: None,
             sounds: Vec::new(),
             controls: Controls::default(),
+            select: false,
             held: Default::default(),
             music: None,
             music_new: false,
@@ -2561,6 +2606,21 @@ impl Front {
             10
         } else {
             9
+        }
+    }
+
+    /// The combos recorded in PRACTICE's COMMAND LIST.
+    pub fn combos(&self) -> &[Combo] {
+        &self.progress.combos
+    }
+
+    /// A combo recorded: in the save, and in the list open.
+    pub fn keep_combo(&mut self, combo: Combo) {
+        let who = combo.character;
+        self.progress.keep_combo(combo);
+        self.saved = Some(self.progress.clone());
+        if let Some(p) = self.pause.as_mut() {
+            p.show_combos(&self.progress.combos, who);
         }
     }
 
@@ -3131,7 +3191,23 @@ impl Front {
         };
         // (0x1A9610: the row kept but for the last one; FREESTYLE's is MODE SELECT)
         let at = if mode == Mode::Practice || self.pause_at + 1 >= shown.len() { 0 } else { self.pause_at };
-        self.pause = Some(Pause { cursor: shown[at], frame: 0, rows, roster, dummy: Default::default(), demos: Vec::new(), list: None, shown, setup: None, mode, intro: 0, ask: None, how: false });
+        self.pause = Some(Pause {
+            cursor: shown[at],
+            frame: 0,
+            rows,
+            roster,
+            dummy: Default::default(),
+            demos: Vec::new(),
+            combos: None,
+            told: false,
+            list: None,
+            shown,
+            setup: None,
+            mode,
+            intro: 0,
+            ask: None,
+            how: false,
+        });
         // (the START that opened it is held)
         self.prev = [Pad { start: true, ..Pad::default() }; 2];
         self.sounds.clear();
@@ -3266,6 +3342,7 @@ impl Front {
         let mut out = None;
         // (0x1A9ED4: any of the four)
         let face = hit(|p| p.buttons & 0xF != 0);
+        let triangle = hit(|p| p.buttons & 2 != 0);
         if let Some(p) = self.pause.as_mut() {
             p.frame += 1;
             let ready = p.intro >= PAUSE_INTRO;
@@ -3287,7 +3364,12 @@ impl Front {
                 if face {
                     (p.how, p.intro, se) = (false, 0, Some(8));
                 }
+            } else if p.told {
+                if triangle {
+                    (p.told, se) = (false, Some(8));
+                }
             } else {
+                let combo = p.list.filter(|_| !defence).and_then(|t| p.combo_at(t));
                 match p.list.as_mut() {
                     // the COMMAND LIST page: up / down a row, left / right four, a button or START back to the menu
                     Some(top) => {
@@ -3322,7 +3404,17 @@ impl Front {
                         } else if let Some(&Some(row)) = p.demos.get(*top).filter(|_| cross && practice && !pads[0].left && !pads[0].right) {
                             // (0x1AB580)
                             (out, se) = (Some(PauseAction::Demo(row)), Some(9));
-                        } else if face {
+                        } else if let Some((slot, kept)) = combo.filter(|_| !pads[0].left && !pads[0].right && (self.select || cross || triangle)) {
+                            // (0x1AB91C)
+                            if self.select {
+                                out = Some(PauseAction::Record(slot));
+                            } else if triangle {
+                                (p.told, se) = (true, Some(8));
+                            } else if kept {
+                                (out, se) = (Some(PauseAction::Play(slot)), Some(9));
+                            }
+                        } else if face && !(cross && practice && !p.demos.is_empty()) {
+                            // (0x1ABA80: cross never closes PRACTICE's list)
                             (p.list, p.intro) = (None, 0);
                             se = Some(8);
                         }
@@ -3373,7 +3465,7 @@ impl Front {
         if let Some(id) = se {
             self.se(id);
         }
-        if out.is_some_and(|o| !matches!(o, PauseAction::Demo(_)))
+        if out.is_some_and(|o| !matches!(o, PauseAction::Demo(_) | PauseAction::Play(_) | PauseAction::Record(_)))
             && let Some(p) = self.pause.take()
             && p.mode != Mode::Practice
         {
@@ -3393,6 +3485,9 @@ impl Front {
         let grown = if page { 1.0 } else { p.intro.min(6) as f32 / 6.0 };
         for id in [2, 3, 4, 6].into_iter().filter(|&id| id != 6 || page || p.intro >= PAUSE_INTRO) {
             s(&a.frame, id, Look { color: (id == 3).then_some(p.mode.scheme()[1]), sy: (id != 6).then_some(grown), ..Look::default() });
+        }
+        if p.told {
+            return self.draw_told(painter, v, art);
         }
         if let Some(cursor) = p.list {
             return self.draw_command_list(painter, v, art, p, cursor);
@@ -3623,7 +3718,10 @@ impl Front {
         s(6, Look::default());
         s(5, Look::default());
         // (the panel, red as P1's)
-        rect(23.0, 77.0, 617.0, 391.0, Color32::from_rgba_unmultiplied(150, 30, 30, 110));
+        // (PCSX2's pictures of one screen with the cursor on and off a row: one red at three strengths, the row's name
+        // even, the rest from nothing at the left)
+        let red = |a: f32| Color32::from_rgba_unmultiplied(255, 80, 78, (a * 255.0) as u8);
+        rect(24.0, 80.0, 616.3, 391.5, red(0.22));
         let defence = p.mode == Mode::Practice && self.training.mode == 2;
         let (rows, roster) = if defence { (&p.dummy.0, p.dummy.1) } else { (&p.rows, p.roster) };
         let n = rows.len();
@@ -3632,16 +3730,23 @@ impl Front {
         for (k, (name, cmd)) in rows.iter().enumerate().skip(top).take(LIST_ROWS) {
             let y = 80.0 + 78.0 * (k - top) as f32;
             if k == cursor {
-                rect(23.0, y - 3.0, 617.0, y + 75.0, Color32::from_rgba_unmultiplied(200, 50, 50, 90));
+                rect(176.0, y - 0.2, 616.3, y + 23.6, red(0.24));
+                let ([x0, x1], [y0, y1]) = ([184.0, 616.3].map(|x| at(v, x, 0.0).x), [y + 23.6, y + 77.6].map(|y| at(v, 0.0, y).y));
+                let mut mesh = Mesh::default();
+                [(x0, y0, 0.0), (x1, y0, 0.46), (x0, y1, 0.0), (x1, y1, 0.46)].into_iter().for_each(|(x, y, a)| mesh.colored_vertex(Pos2::new(x, y), red(a)));
+                mesh.indices.extend([0, 1, 2, 1, 3, 2]);
+                painter.add(egui::Shape::mesh(mesh));
             }
-            rect(184.0, y + 74.0, 617.0, y + 75.5, Color32::from_rgba_unmultiplied(230, 230, 230, 150));
+            if k + 1 < (top + LIST_ROWS).min(n) {
+                rect(184.0, y + 77.8, 608.0, y + 79.1, Color32::from_rgba_unmultiplied(230, 230, 230, 150));
+            }
             // (DEFENCE: a move not picked in grey, 0x24C214)
             let dim = defence && !picked(k);
             let write = |msg: &str, x: f32, y: f32, colour: usize| {
                 font_text(painter, v, art, &a.root, &a.font, msg, (x, y), 1.0, if dim { colour } else { 7 }, |code, x, y| self.icon(painter, v, art, code, x, y));
             };
             write(name, 196.0, y + 2.0, 11);
-            write(cmd, 596.0 - self.command_width(cmd), y + 50.0, 10);
+            write(cmd, 596.0 - self.command_width(cmd), y + 54.5, 10);
         }
         // the counter: the cursor's row and the count, three digits each
         s(330, Look::default());
@@ -3665,8 +3770,35 @@ impl Front {
             quad(painter, v, art, &a.root, Some((plate, [128.0, 18.0])), [[40.0, 195.0], [168.0, 195.0], [40.0, 213.0], [168.0, 213.0]], [0.0, 0.0, 128.0, 18.0], [128.0; 3], 1.0, "alpha");
         }
         s(7, Look::default());
-        let help = if defence { a.practice_messages.get(56 + usize::from(picked(cursor))) } else { a.command_messages.first() }.map_or("", String::as_str);
+        if let Some((_, kept)) = p.combo_at(cursor).filter(|_| !defence) {
+            // (PCSX2: against the right)
+            let help = a.command_messages.get(if kept { 1 } else { 2 }).map_or("", String::as_str);
+            return self.text(painter, v, art, help, 568.0 - self.command_width(help), 403.0);
+        }
+        // (0x24D15C: Demo where there is one, else "When character is facing right")
+        let help = if defence { a.practice_messages.get(56 + usize::from(picked(cursor))) } else { a.command_messages.get(if p.demos.get(cursor).is_some_and(Option::is_some) { 0 } else { 3 }) };
+        let help = help.map_or("", String::as_str);
         self.text(painter, v, art, help, 320.0 - self.command_width(help) / 2.0, 403.0);
+    }
+
+    /// The personal combos' instructions (0x270988: message 18, its last line in the bar below).
+    fn draw_told(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        for id in [6, 5, 7] {
+            sprite(painter, v, art, &self.a.root, &self.a.frame, id, Look::default());
+        }
+        let Some((text, back)) = self.a.messages.get(18).and_then(|m| m.rsplit_once('\n')) else { return };
+        // (its heading's square, a character the font's pictures lack, and lines 24 apart: PCSX2)
+        for (k, line) in text.lines().enumerate() {
+            let y = 114.0 + 24.0 * k as f32;
+            match line.strip_prefix("\u{81}\u{a1} ") {
+                Some(line) => {
+                    painter.rect_filled(egui::Rect::from_min_max(at(v, 123.0, y + 3.6), at(v, 137.0, y + 17.6)), 0.0, Color32::from_gray(224));
+                    self.text(painter, v, art, line, 147.5, y);
+                }
+                None => self.text(painter, v, art, line, 122.0, y),
+            }
+        }
+        self.text(painter, v, art, back, 428.0, 403.0);
     }
 
     /// TRAINING's row to do (0x1D45F8 -> 0x24B208, PCSX2 t4eng28): a red box at the bottom, the row's name at its top left,
@@ -7511,6 +7643,49 @@ mod tests {
         assert_eq!(press(&mut f, square), Some(PauseAction::CharacterSelect));
         f.training.begin();
         assert_eq!((f.training.mode, f.training.level, f.training.interval, f.training.picked.len()), (0, 2, 1, 0));
+    }
+
+    /// PRACTICE's COMMAND LIST's personal combos (0x1AB91C): SELECT records, cross plays a recorded one and closes no
+    /// row's list, triangle tells how; the save holds one a slot.
+    #[test]
+    fn personal_combos() {
+        let Some(root) = std::env::var_os("OK_T4_PACK") else { return };
+        let mut f = Front::load(&Path::new(&root).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        let none = Pad::default();
+        let (down, square, triangle, cross) = (Pad { down: true, ..none }, Pad { buttons: 1, ..none }, Pad { buttons: 2, ..none }, Pad { buttons: 4, ..none });
+        f.progress.keep_combo(Combo { character: 14, slot: 1, ..Combo::default() });
+        f.progress.keep_combo(Combo { character: 14, slot: 1, at: 60, ..Combo::default() });
+        assert_eq!(f.progress.combos.len(), 1);
+        f.open_pause(vec![Default::default()], None, Mode::Practice, true);
+        let p = f.pause.as_mut().unwrap();
+        (p.demos, p.list) = (vec![None], Some(0));
+        (0..2).for_each(|_| p.show_combos(&f.progress.combos, 14));
+        assert_eq!((p.rows.len(), p.rows[2].1.as_str(), p.rows[3].1.as_str()), (4, "01/01/70 00:01", "Not registered"));
+        f.step_pause([none; 2]);
+        let press = |f: &mut Front, p: Pad| {
+            let out = f.step_pause([p, none]);
+            out.or_else(|| f.step_pause([none; 2]))
+        };
+        let open = |f: &Front| f.pause.as_ref().is_some_and(|p| p.list.is_some());
+        assert!(press(&mut f, cross).is_none() && open(&f), "no demonstration, and the list stays");
+        press(&mut f, down);
+        assert!(press(&mut f, cross).is_none() && open(&f), "nothing recorded");
+        press(&mut f, down);
+        assert_eq!(press(&mut f, cross), Some(PauseAction::Play(1)));
+        press(&mut f, triangle);
+        assert!(f.pause.as_ref().unwrap().told && press(&mut f, square).is_none() && f.pause.as_ref().unwrap().told);
+        press(&mut f, triangle);
+        assert!(!f.pause.as_ref().unwrap().told && open(&f));
+        f.select = true;
+        assert_eq!(f.step_pause([none; 2]), Some(PauseAction::Record(1)));
+        f.select = false;
+        press(&mut f, square);
+        assert!(!open(&f));
+        // (in the save at once, and as it was once read again)
+        let new = Combo { character: 14, slot: 2, at: 120, runs: vec![(0, 5), (0x80, 3)] };
+        f.keep_combo(new.clone());
+        let kept: Progress = serde_json::from_str(&serde_json::to_string(&f.written().expect("to write")).unwrap()).unwrap();
+        assert!(kept.combos.len() == 2 && kept.combos.contains(&new));
     }
 
     #[test]
