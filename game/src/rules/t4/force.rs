@@ -1709,7 +1709,7 @@ impl T4Fight {
                 }
                 let (y, scale) = (p.floor_y(side), p.lists[side].scale / 100.0);
                 for s in &p.fight.p[side].sparks {
-                    self.spark(s, y, scale, by(&f.melee, a));
+                    self.spark(s, y, scale, by(&f.melee, a).filter(|_| s.kind != tekken_sim::t4::Spark::OWN));
                 }
             }
         }
