@@ -101,6 +101,11 @@ impl AttackSlot {
 }
 
 impl Data {
+    /// The first cell of the sun flare's pictures (slot 6).
+    pub fn flare_cell(&self) -> Option<u32> {
+        self.slots.get(6).map(|s| s.cell)
+    }
+
     pub fn load(root: &Path) -> Option<Self> {
         tekken_sim::data::load(&root.join("t4/effects/effects.json")).map_err(|e| log::warn!("Tekken 4's effects: {e:#}")).ok()
     }
@@ -142,7 +147,7 @@ struct Particle {
     emitter: Option<(f32, i32, i32, bool)>,
 }
 
-/// A foot's floor effects (0x2429C4's points 0 / 1): its count (+0x60: down to -6 a frame in water, up to 6 on the
+/// A limb's floor effects (0x2429C4's points: the feet, the hands, the hips, the chest): its count (+0x60: down to -6 a frame in water, up to 6 on the
 /// floor), its travel in the water (0x1CE1E00), its place a frame ago, the splash handler's frames (0x241DC8) and the
 /// beach handler's (0x241FC0) last footprint.
 #[derive(Clone, Copy, Debug, Default)]
@@ -152,6 +157,24 @@ struct Foot {
     was: Option<Vec3>,
     splash: u32,
     print: Option<Vec3>,
+    /// The water's surface while the limb is in it, else where it left it.
+    level: f32,
+    wet: bool,
+    /// The body's splash as it falls in (0x2418B0) and the limb's as it leaves (0x241BF8, with its squared step before):
+    /// the frame it is at.
+    fall: Option<u32>,
+    leave: Option<(u32, f32)>,
+}
+
+/// What a fighter's splashes need besides its limbs' places ([`Effects::limbs`]).
+pub struct Wader {
+    /// The facing (radians), the way from the chest to the pelvis (x, z) and the size (+0xDB0).
+    pub facing: f32,
+    pub along: Vec3,
+    pub scale: f32,
+    /// The body falls in (move +0x28 bit 5, or a throw): the whole splash; an attack or its counter window: its last frame.
+    pub falls: bool,
+    pub strikes: bool,
 }
 
 /// The particles alive.
@@ -160,7 +183,12 @@ pub struct Effects {
     pub data: Option<Data>,
     live: Vec<Particle>,
     seed: u32,
-    feet: [[Foot; 2]; 2],
+    feet: [[Foot; 6]; 2],
+    /// gp-0x50B8: the frames till a side's body may splash again.
+    dry: [i32; 2],
+    /// gp-0x57EC: the frames since the last splash was heard; and one is due (SE 0x98).
+    quiet: u32,
+    pub splashed: bool,
     /// gp-0x50BC: 0x2429C4's frames.
     frames: u32,
     /// Each side's own effect ([`Attack`]).
@@ -540,25 +568,31 @@ impl Effects {
         }
     }
 
-    /// 0x2429C4 for side `side`'s feet a frame: `at` each foot (mm), the floor under it and the water's surface where
-    /// it is wet ([`tekken_sim::Floor::water`]), the fighter's facing (radians), the arena's wind there and its number.
-    /// In the water a foot's travel (its squared step a frame) past 7000 rings the surface (kind 11) and, on a fast step
-    /// (over 6400), sprays three frames (0x241DC8: kind 29 along its way); a foot standing in water at least 30 mm deep
-    /// (Beach: any) rings it every tenth frame (kinds 10). On Beach's dry sand (count over 3) a foot puffs sand on the
-    /// wind (kind 47, by chance as it moves: 0x241FC0's rand x 50 < its x / z step squared + 1) and prints the sand 190 mm on from its last print (kind 46, 0x241FC0).
+    /// 0x2429C4 for side `side`'s limbs a frame: `at` each one (mm: the feet, the hands, the hips, the chest), the floor
+    /// under it and the water's surface where it is wet ([`tekken_sim::Floor::water`]), the arena's wind and its number.
+    /// In the water a limb's travel (its squared step a frame) past 7000 rings the surface (kind 11) and, on a hand's or
+    /// foot's fast step (over 6400), sprays three frames (0x241DC8: kind 29 along its way) and is heard; a foot standing in
+    /// water at least 30 mm deep (Beach: any) rings it every tenth frame (kinds 10). The hips or the chest falling in
+    /// splash round the body (0x2418B0), a hand or foot leaving it rings and drips (0x241BF8). On Beach's dry sand (count
+    /// over 3) a foot puffs sand on the wind (kind 47, by chance as it moves: 0x241FC0's rand x 50 < its x / z step squared
+    /// + 1) and prints the sand 190 mm on from its last print (kind 46, 0x241FC0).
     /// shortcut: the feet are the posed toes, not 0x187808's points (the toe node, 110 mm up standing: within 140 mm of the floor stands for its 28 of the
-    /// sole, 150 over the water for its point's reach); the hands, the hips and the head (0x2418B0's splash as a body
-    /// falls in, 0x241BF8's as a limb leaves), kind 27, Underground's dust, the splash sound and the rings' wobble
-    /// (0x2435C0's phase) are left out
-    #[allow(clippy::too_many_arguments)]
-    pub fn feet(&mut self, side: usize, at: [Vec3; 2], floor: [f32; 2], water: [Option<f32>; 2], facing: f32, wind: Vec3, stage: usize) {
+    /// sole, 150 over the water for its point's reach), a hand's reach is 100 (the PS2's 50 to 150 by its palm's turn), a
+    /// ring lies at the limb, not where it cuts the surface; Underground's dust and the rings' wobble (0x2435C0's phase)
+    /// are left out
+    pub fn limbs(&mut self, side: usize, at: [Vec3; 6], floor: [f32; 6], water: [Option<f32>; 6], w: &Wader, wind: Vec3, stage: usize) {
+        const REACH: [f32; 6] = [150.0, 150.0, 100.0, 100.0, 140.0, 120.0];
         if side == 0 {
             self.frames = self.frames.wrapping_add(1);
+            self.quiet = self.quiet.saturating_add(1);
         }
+        self.dry[side] = (self.dry[side] - 1).max(-1);
         let ring = |a: f32| if a > PI { a - TAU } else { a };
+        let hips_in = water[4].is_some_and(|l| at[4].y < l + REACH[4]);
         for (p, (&at, (&floor, &water))) in at.iter().zip(floor.iter().zip(&water)).enumerate() {
             let mut f = self.feet[side][p];
-            let wet = water.filter(|&w| at.y < w + 150.0);
+            let foot = p < 2;
+            let wet = water.filter(|&l| at.y < l + REACH[p]);
             let near = at.y < floor + 140.0;
             f.count = if wet.is_some() {
                 (f.count - 1).max(-6)
@@ -567,12 +601,22 @@ impl Effects {
             } else {
                 f.count
             };
-            // (the IK point 0x186C88 is the foot's bone a frame ago: 0x187808 keeps it there)
+            // (the IK point 0x186C88 is the limb's bone a frame ago: 0x187808 keeps it there)
             let ik = f.was.unwrap_or(at);
             let step = at - ik;
             f.was = Some(at);
             let moved = step.length_squared();
-            if stage == 5 && f.count > 3 {
+            f.level = wet.unwrap_or(f.level);
+            let was_wet = std::mem::replace(&mut f.wet, wet.is_some());
+            if p >= 4 && f.wet && !was_wet && !(p == 5 && hips_in) && self.dry[side] < 0 && (w.falls || w.strikes) {
+                f.fall = Some(if w.falls { 0 } else { 5 });
+                self.dry[side] = 35;
+            }
+            if p < 4 && was_wet && !f.wet {
+                self.spawn(11, ik.with_y(f.level), [0; 3], ring(w.facing + 2.356_194_5));
+                (f.leave, f.splash) = (Some((0, 0.0)), 0);
+            }
+            if foot && stage == 5 && f.count > 3 {
                 // (the beach handler: sand on the wind by chance as the IK point trails its bone (x, z), a print 190 mm
                 // on, both at the IK point)
                 if self.rand() * 50.0 < step.with_y(0.0).length_squared() + 1.0 {
@@ -589,21 +633,21 @@ impl Effects {
             } else if wet.is_some() {
                 f.print = None;
             }
-            if let Some(w) = wet {
-                let deep = !matches!(stage, 5 | 0x15) || w - floor > 30.0;
-                if (self.frames + 4 * side as u32 + 2 * p as u32).is_multiple_of(10) && deep {
+            if let Some(l) = wet {
+                let deep = !matches!(stage, 5 | 0x15) || l - floor > 30.0;
+                if foot && (self.frames + 4 * side as u32 + 2 * p as u32).is_multiple_of(10) && deep {
                     let a = self.rand() * TAU - PI;
-                    self.spawn(10, Vec3::new(at.x, w, at.z), [0; 3], a);
+                    self.spawn(10, Vec3::new(at.x, l, at.z), [0; 3], a);
                     let b = ring(a + self.rand() * 0.314);
-                    self.spawn(10, Vec3::new(at.x, w, at.z), [0; 3], b);
+                    self.spawn(10, Vec3::new(at.x, l, at.z), [0; 3], b);
                 }
                 if f.travel >= 0.0 {
                     f.travel += moved;
                     if f.travel >= 7000.0 {
                         f.travel = -4.9;
-                        self.spawn(11, Vec3::new(at.x, w, at.z), [0; 3], ring(facing + 2.356_194_5));
-                        if moved > 6400.0 {
-                            f.splash = 3;
+                        self.spawn(11, Vec3::new(at.x, l, at.z), [0; 3], ring(w.facing + 2.356_194_5));
+                        if p < 4 && moved > 6400.0 {
+                            (f.splash, f.leave) = (3, None);
                         }
                     }
                 } else {
@@ -613,12 +657,49 @@ impl Effects {
                 f.travel = 7000.0;
             }
             if f.splash > 0 {
-                // (0x241DC8: its way, sprayed back and forth by its frame)
+                // (0x241DC8: its way, sprayed back and forth by its frame; heard as it ends)
                 let n = step.with_y(0.0).normalize_or_zero() * if f.splash.is_multiple_of(2) { -3000.0 } else { 3000.0 };
                 self.spawn(29, at, [n.x as i32, 10000, n.z as i32], 0.0);
                 f.splash = if f.count > 3 { 0 } else { f.splash - 1 };
+                if f.splash == 0 && self.quiet >= 21 {
+                    (self.quiet, self.splashed) = (0, true);
+                }
+            }
+            if let Some((n, before)) = f.leave {
+                // (0x241BF8: every other frame along its way, a ring's drops while it is fast; done once it slows)
+                f.leave = (n < 5 || moved >= before).then_some((n + 1, if n < 2 { 0.0 } else { moved })).filter(|_| n < 10);
+                if n % 2 == 1 && (n < 5 || moved >= before) {
+                    let d = (step.normalize_or_zero() * 10000.0).as_ivec3().to_array();
+                    let d = [d[0], d[1] + 1000, d[2]];
+                    self.spawn(29, ik, d, 0.0);
+                    if moved > 10000.0 {
+                        self.spawn(27, ik, d, 0.0);
+                    }
+                }
+            }
+            if let Some(n) = f.fall {
+                self.fall_in(at.with_y(f.level), n, w, stage);
+                f.fall = (n < 5).then_some(n + 1);
             }
             self.feet[side][p] = f;
+        }
+    }
+
+    /// 0x2418B0 at frame `n` of 6: drops (kind 27) thrown up round the body from an ellipse on the water at `at`, growing,
+    /// 0.65 as wide as it is long; twice as high again in the first four frames.
+    fn fall_in(&mut self, at: Vec3, n: u32, w: &Wader, stage: usize) {
+        let drops = if stage == 2 { 3 } else { 11 };
+        let radius = (0.6 - (6 - n) as f32 / 30.0) * 1150.0 * w.scale;
+        let step = 0x7FFF / drops * 2;
+        for i in 0..drops {
+            let a = (i * step + self.rand_int() % step) as f32 * TAU / 65536.0 - PI;
+            let (long, wide) = (radius * a.sin(), radius * 0.65 * a.cos());
+            let off = Vec3::new(w.along.x * long + w.along.z * wide, 0.0, w.along.x * wide - w.along.z * long);
+            let up = (n as f32 + self.rand()) * radius;
+            self.spawn(27, at + off, [off.x as i32, up as i32, off.z as i32], 0.0);
+            if stage != 2 && n < 4 {
+                self.spawn(27, at + off, [off.x as i32, up as i32 * 2, off.z as i32], 0.0);
+            }
         }
     }
 
@@ -955,6 +1036,37 @@ mod tests {
             assert!((p.at - Vec3::new(0.0, 770.0, 0.0)).length() > 459.0 && (p.at - Vec3::new(0.0, 770.0, 0.0)).length() < 461.0, "{}", p.at);
             assert!(p.at.z.abs() < 1e-3, "{}", p.at);
         }
+    }
+
+    /// The body falling into water (0x2418B0): drops for six frames round it, twice as many in the first four, once in 35
+    /// frames, an attack's only one frame's; a hand leaving it rings and drips; nothing while it just lies there.
+    #[test]
+    fn a_body_falling_in_splashes_once() {
+        let drop = Kind { kind: 4, flags: 2, scale: [100; 3], alpha: 255, size: 100, count: 1, life: 1, ..Kind::default() };
+        let data = Data { picture: String::new(), columns: 1, rows: 1, slots: vec![Slot { cell: 0, frames: 1 }], kinds: vec![drop; 50], ..Data::default() };
+        let run = |falls: bool, strikes: bool, hand_out: bool| {
+            let mut e = Effects::new(Some(data.clone()));
+            let w = Wader { facing: 0.0, along: Vec3::X, scale: 1.0, falls, strikes };
+            (0..30)
+                .map(|f| {
+                    // (the feet far over the water; the hips and the chest under it from frame 5, the hand till frame 20)
+                    let body = if f < 5 { 1000.0 } else { 50.0 };
+                    let hand = if f < 20 || !hand_out { 50.0 } else { 50.0 + 90.0 * (f - 19) as f32 };
+                    let at = [5000.0, 5000.0, hand, 5000.0, body, body].map(|y| Vec3::new(0.0, y, 0.0));
+                    let had = e.live.len();
+                    e.limbs(0, at, [0.0; 6], [Some(100.0); 6], &w, Vec3::X, 3);
+                    let of = |k: usize| e.live[had..].iter().filter(|p| p.kind == k).count();
+                    (of(27), of(29), of(11))
+                })
+                .collect::<Vec<_>>()
+        };
+        let drops: Vec<usize> = run(true, false, false).iter().map(|f| f.0).collect();
+        assert_eq!(drops[5..12], [22, 22, 22, 22, 11, 11, 0]);
+        assert_eq!(drops.iter().sum::<usize>(), 110, "the chest right behind the hips does not splash again");
+        assert_eq!(run(false, true, false).iter().map(|f| f.0).sum::<usize>(), 11);
+        assert_eq!(run(false, false, false).iter().map(|f| f.0 + f.1).sum::<usize>(), 0);
+        let out = run(false, false, true);
+        assert!(out[..20].iter().all(|f| f.1 == 0) && out[20..].iter().map(|f| f.1).sum::<usize>() > 0 && out[20..].iter().any(|f| f.2 == 1));
     }
 
     /// Laboratory's vents (PCSX2 t4fx15 lab_mist): emitter 49 starts a burst of 33 at once, which emits a puff of 22

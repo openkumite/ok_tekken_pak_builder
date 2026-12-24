@@ -2277,11 +2277,8 @@ fn subtract(painter: &egui::Painter, rect: egui::Rect, file: &Path, k: f32) {
 }
 
 impl Front {
-    /// Where the CPU's parameters are read from (0x1C30E8): the game's mode (0x2A9878: the attract demo 1, STORY BATTLE
-    /// 4 by its fight +0x44, TIME ATTACK 5 at one level, PRACTICE 7, else 2), the GAME DIFFICULTY and the match up the
-    /// ladder (+0x30).
-    /// shortcut: the mode numbers of STORY BATTLE and TIME ATTACK are read from 0x1C30E8's cases, not seen in RAM;
-    /// upgrade with a PCSX2 check of 0x35A51C in each mode
+    /// Where the CPU's parameters are read from (0x1C30E8): the game's mode ([`Mode::number`]), the GAME DIFFICULTY and the
+    /// match up the ladder (+0x30), or the ladder's own level (SURVIVAL by its wins, TEAM BATTLE by its battle +0x44).
     pub fn cpu_level(&self, mode: Mode) -> tekken_sim::t4::cpu::Level {
         // (the PS2's VS BATTLE needs two pads (0x30D4C8): its CPU against one, and TAG BRAWL's, are OpenKumite's; they
         // play ARCADE's last stage at the GAME DIFFICULTY, not its first fight's, which waits 300-400 frames an attack)
