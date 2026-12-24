@@ -1346,6 +1346,11 @@ const LABEL_ADV: f32 = 27.0 * 0.4;
 /// ref_vs FIGHT! within a pixel); places on the 640 x 448 screen. The wide HUD moves a text whole (a text across the
 /// middle stays), its letters as close as on the 4:3 screen.
 pub fn t4_banners(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, banners: &[tekken::t4::Banner]) {
+    t4_banners_tinted(painter, v, art, root, doc, banners, Color32::WHITE);
+}
+
+/// [`t4_banners`] in `tint`.
+pub fn t4_banners_tinted(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, banners: &[tekken::t4::Banner], tint: Color32) {
     use egui::{Pos2, Rect};
     let g = &doc["banners"]["glyphs"];
     let (cw, ch) = (n(&g["cell"][0]).max(1.0), n(&g["cell"][1]).max(1.0));
@@ -1370,7 +1375,7 @@ pub fn t4_banners(painter: &egui::Painter, v: &View, art: &Art, root: &std::path
             let uv = Rect::from_min_max(Pos2::new(u, w), Pos2::new(u + cw / sw as f32, w + ch / sh as f32));
             let (mx, my) = (x0 + i as f32 * adv + adv / 2.0, b.y + cell_h / 2.0);
             let (hx, hy) = (gw / 2.0 * scale, gh / 2.0 * scale);
-            painter.image(tex.id(), Rect::from_min_max(at(mx - hx, my - hy), at(mx + hx, my + hy)), uv, Color32::from_white_alpha((alpha * 255.0) as u8));
+            painter.image(tex.id(), Rect::from_min_max(at(mx - hx, my - hy), at(mx + hx, my + hy)), uv, tint.gamma_multiply(alpha));
         }
     }
 }

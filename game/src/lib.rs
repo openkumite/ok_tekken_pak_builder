@@ -339,8 +339,8 @@ struct T4Run {
     /// P1's START held on the last step (PRACTICE leaves on a new press); P2's (TEAM BATTLE's challenger).
     start_held: bool,
     p2_start_held: bool,
-    /// The frames its rounds were fought (TIME ATTACK's clock: 0x1E8FC8 sums each match's).
-    fought: u32,
+    /// The frames each of its rounds was fought (TIME ATTACK's clock: 0x1E8FC8 sums each match's).
+    rounds: Vec<u32>,
     /// The effects' atlas (`t4/effects/effects.png`), then each side's own effect's (`t4/effects/attack_<k>.png`), by
     /// the sprites' sheet; filtered as the GS draws them.
     effects: [Option<Arc<gpu::Texture>>; 3],
@@ -3091,7 +3091,7 @@ impl App {
             // (the records page's arena and its fly-through behind it, while it shows)
             match (self.t4front.as_ref().and_then(|f| f.flyby()), self.t4_flyby.is_some()) {
                 (Some(_), false) if self.t4.is_none() => {
-                    let stage = self.t4_last_stage;
+                    let stage = self.t4front.as_ref().and_then(|f| f.after_run.1).unwrap_or(self.t4_last_stage);
                     let keys = ttt::t4_entry(&self.assets.root, stage)
                         .and_then(|e| kumite_fs::read(&self.assets.root.join(e["flyby"].as_str()?)).ok())
                         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -3179,12 +3179,8 @@ impl App {
                         _ => None,
                     };
                     if let Some(c) = &run.choice {
-                        // (0x1E8FC8: a won match's time to the total)
-                        // (SURVIVAL: the lost fight's too, PCSX2 t4eng27: TOTAL 00:00:29 after a 6 s win and a 24 s loss; TEAM
-                        // BATTLE: every battle's, for the winner's health)
-                        if winner == Some(0) || matches!(c.mode, t4front::Mode::Survival | t4front::Mode::Team) {
-                            f.add_time(run.fought, winner, run.fight.ended, run.fight.max_health);
-                        }
+                        // (0x1E8FC8: the match's time to the run's)
+                        f.add_time(&std::mem::take(&mut run.rounds), winner, run.fight.ended, run.fight.max_health);
                         f.count_usage(c.mode, winner.filter(|_| !run.fight.drawn()), c.rosters);
                         // (0x1E91B8: a drawn VS match is nobody's)
                         f.after_match(c.mode, winner.filter(|_| c.mode != t4front::Mode::Vs || !run.fight.drawn()), c.rosters);
@@ -3332,12 +3328,16 @@ impl App {
                     }
                 });
                 let p1 = if demo { Pad::default() } else { sp1.unwrap_or(pads[0]) };
-                for &[k, frames, _] in self.t4_break.iter().filter(|b| b[2] as u64 == run.fought as u64) {
+                for &[k, frames, _] in self.t4_break.iter().filter(|b| b[2] as u64 == u64::from(run.rounds.iter().sum::<u32>())) {
                     run.fight.fight.breaks.hit(k as usize, frames);
                 }
                 run.fight.step([p1, p2]);
                 if run.fight.phase == tekken::t4::Phase::Fight {
-                    run.fought += 1;
+                    let k = run.fight.round.max(1) as usize;
+                    if run.rounds.len() < k {
+                        run.rounds.resize(k, 0);
+                    }
+                    run.rounds[k - 1] += 1;
                 }
                 run.frame += 1;
                 if let Some(a) = self.audio.as_mut() {
@@ -5610,7 +5610,7 @@ impl App {
                 choice,
                 start_held: true,
                 p2_start_held: true,
-                fought: 0,
+                rounds: Vec::new(),
                 effects,
                 practice_hud,
                 names,
@@ -8567,7 +8567,7 @@ impl App {
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
-                let t4_ta = self.t4front.as_ref().and_then(|f| f.time_attack()).zip(self.t4.as_ref()).map(|((st, t, label), r)| (st, t + r.fought, label));
+                let t4_ta = self.t4front.as_ref().and_then(|f| f.time_attack()).zip(self.t4.as_ref()).map(|((st, t, label), r)| (st, t + r.rounds.iter().sum::<u32>(), label));
                 let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo)).map(|r| r.frame as u32);
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
                 // (a second pad plugged: PCSX2 t4eng28's TEAM BATTLE shows PRESS P2 START on its side)
