@@ -238,6 +238,8 @@ pub struct Force {
     kinds: Vec<(Arc<Character>, Arc<MoveList>)>,
     /// A type's model with another's list (type, list, the list on the model's skeleton and size), made at a placing.
     mixed: Vec<(usize, usize, Arc<MoveList>)>,
+    /// The lists lent in the last step (the borrower's, the lender's, [`MoveList::lent`]).
+    lent: Vec<(Arc<MoveList>, Arc<MoveList>, Arc<MoveList>)>,
     /// The soldiers' bodies two by two (records 2k, 2k + 1) with a separate visibility flag per record.
     pub pairs: Vec<T4Fight>,
     pub melee: Melee,
@@ -603,6 +605,7 @@ impl T4Fight {
             stage: Arc::new(stage),
             kinds,
             mixed: Vec::new(),
+            lent: Vec::new(),
             pairs,
             melee,
             enemies: vec![None; RECORDS],
@@ -1333,15 +1336,18 @@ impl T4Fight {
             let own: Vec<&MoveList> = lists.iter().map(|l| &**l).collect();
             // (one playing its foe's list after a throw (+0xB8): that list lent, as TAG BRAWL's, so its own moves take it
             // home and it turns to its next foe again)
-            // shortcut: built from the frame's start, so a throw's first frame plays the own list; upgrade if a
-            // throw's start shows it
-            let borrowed: Vec<Option<MoveList>> = (0..n)
-                .map(|i| {
-                    let j = f.melee.facing(i);
-                    (f.melee.actors[i].borrowed && lists[i].character != lists[j].character).then(|| lists[j].lent(lists[i].clone()))
+            // (made when the step first asks, a throw's first frame too; kept while in use, a copy is 4 MB)
+            let made: Vec<std::cell::OnceCell<Arc<MoveList>>> = vec![std::cell::OnceCell::new(); n * n];
+            let kept = std::mem::take(&mut f.lent);
+            let lent = |i: usize, j: usize| -> &MoveList {
+                if lists[i].character == lists[j].character {
+                    return own[i];
+                }
+                made[i * n + j].get_or_init(|| {
+                    let old = kept.iter().find(|k| Arc::ptr_eq(&k.0, &lists[i]) && Arc::ptr_eq(&k.1, &lists[j]));
+                    old.map_or_else(|| Arc::new(lists[j].lent(lists[i].clone())), |k| k.2.clone())
                 })
-                .collect();
-            let lent = |i: usize, _j: usize| -> &MoveList { borrowed.get(i).and_then(Option::as_ref).unwrap_or(own[i]) };
+            };
             // (held, the players' pads are none, their first frame a tap of left unless they stand: a run ends, 0x19F688)
             let tap = f.hold != 0 && !f.held;
             f.held = f.hold != 0;
@@ -1419,6 +1425,12 @@ impl T4Fight {
             idle.dedup();
             let cpus: Vec<_> = idle.iter().map(|&a| f.melee.cpu[a].take()).collect();
             f.melee.step(&own, &lent, &pads);
+            for (k, l) in made.iter().enumerate().filter_map(|(k, l)| Some((k, l.get()?))) {
+                let (home, of) = (&lists[k / n], &lists[k % n]);
+                if !f.lent.iter().any(|k| Arc::ptr_eq(&k.0, home) && Arc::ptr_eq(&k.1, of)) {
+                    f.lent.push((home.clone(), of.clone(), l.clone()));
+                }
+            }
             idle.iter().zip(cpus).for_each(|(&a, c)| f.melee.cpu[a] = c);
             // (1P's move's name, kept while 1P stays in that move)
             let p = &f.melee.actors[0];
@@ -2302,6 +2314,10 @@ mod tests {
                 for &(s, o, d, guarded) in &g.melee.hits {
                     if s >= 2 && o >= 2 || g.melee.links.iter().any(|&(a, b)| [a, b].contains(&s)) {
                         assert!(d <= 1, "actor {s} on {o}: {d}");
+                        // (a thrown one's body is where its throw puts it from the first frame on)
+                        let [p, q] = [s, o].map(|k| g.melee.actors[k].hips);
+                        let off = flat2(p[0] - q[0], p[2] - q[2]).sqrt();
+                        assert!(off < 2500.0, "actor {s} on {o} from {off} mm");
                         bowled += u32::from(!guarded || g.melee.links.iter().any(|&(a, b)| [a, b].contains(&s)));
                     }
                 }
