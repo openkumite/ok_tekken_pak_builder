@@ -263,6 +263,9 @@ pub struct MistSprite {
     pub color: [f32; 4],
 }
 
+/// A square of the PS2's 640 x 448 pixels on the 4:3 screen: its width over its height.
+pub const SQUARE: f32 = 448.0 / 480.0;
+
 impl Effects {
     /// The arena's floor mist (scene extras `ps2_mist`, its place `place`): 0x2400A8's particles, each from 0x1D48A8's
     /// x, y, z, the speed's three and 0x2A3178's phase.
@@ -875,7 +878,7 @@ impl Effects {
     /// Each is drawn nearer the eye by its row's `z` (0x23B970: its depth Z + 4 z, the camera's Z falling 1.31203e7 / w^2
     /// a mm at w mm).
     /// Flat ones (flags 0x40) lie on the floor turned by their yaw, their half side size x factor mm.
-    /// shortcut: the PS2's square is 640 / 448 of the 4:3 picture (7 % narrower than ours).
+    /// (The drawing narrows them by [`SQUARE`].)
     pub fn sprites(&self, eye: Vec3, tan: f32) -> Vec<Sprite> {
         let Some(d) = self.data.as_ref() else { return Vec::new() };
         self.live

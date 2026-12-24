@@ -144,7 +144,7 @@ impl T4Fight {
     pub fn practice_again(&mut self) {
         self.practice(None);
         (self.damage, self.lines, self.totals) = ((0, 0), [0; 3], [0; 2]);
-        (self.combo, self.suffered, self.said) = (Default::default(), Default::default(), [(0, 0); 8]);
+        (self.combo, self.suffered, self.said) = (Default::default(), Default::default(), super::Said::default());
     }
 }
 

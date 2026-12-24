@@ -305,8 +305,7 @@ pub struct T4Fight {
     /// Each side's costume (its slot & 3, 0x1E3310).
     costume: [u8; 2],
     /// PRACTICE's DAMAGE line (0x1ACBA0, 0x2AFC78 +0x308 / +0x314): the dummy's damage of the last frame it took any
-    /// and that as a percent of the undiluted (truncated).
-    /// shortcut: +0x310's percent is left out; upgrade with its callers
+    /// and that as a percent of the undiluted (truncated; the game's other percent, +0x310, nothing sets).
     pub damage: (u32, u32),
     /// PRACTICE's attack levels at the hits and guards ([`Mark`]), and the frames of its COUNTER, CLEAN and WALL HIT
     /// lines (0x2AFC78 +0x300 / +0x304 / +0x630: 120, one less a frame): COUNTER when the dummy takes damage on its
@@ -318,16 +317,16 @@ pub struct T4Fight {
     /// value).
     pub counter_attack: bool,
     pub totals: [i32; 2],
-    /// PRACTICE's combo line ([`tekken_sim::t4::Combo`]: N HITS, N DAMAGE) and P1's move names (0x2AF2F8 + 0x34C: 8
-    /// slots of frames left and COMMAND LIST row, 0x1AAC20; one less a frame as drawn, 0x1AAD98).
-    /// shortcut: the dummy's names (shown with its settings 2 / 10) are left out; upgrade with the dummy's settings.
+    /// PRACTICE's combo line ([`tekken_sim::t4::Combo`]: N HITS, N DAMAGE) and P1's move names ([`Said`]).
     pub combo: tekken_sim::t4::Combo,
     /// The dummy's on P1 (0x1AD268), for P1's health.
     suffered: tekken_sim::t4::Combo,
     /// TEKKEN FORCE's limit on the soldiers' takeoffs, falls and swings (0x225E40, table 0x2CDBB0: 13, 0, 3): the frames
     /// left in which none sounds again. None outside it.
     crowd: Option<[u8; 3]>,
-    pub said: [(u32, usize); 8],
+    pub said: Said,
+    /// The moves' names on outside PRACTICE ([`T4Fight::toggle_names`]).
+    names: bool,
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
     /// The 3D picture's width over its height as shown (the app's; TAG BRAWL's camera frames the four across it).
@@ -336,6 +335,8 @@ pub struct T4Fight {
     pub solo: bool,
     /// VS and TEAM BATTLE (0x2A9878 +8): a draw that takes both to the match is a drawn match, else the match is one's.
     pub even: bool,
+    /// The side that won the last VS match (0x35A460).
+    pub last_winner: usize,
     /// The rounds drawn: each counted for both, so the match is a round shorter (0x1BC110).
     pub draws: u32,
     /// START held last frame, each side's pad's; pressed now, by either (it ends an intro, the replay, the result).
@@ -437,6 +438,29 @@ pub struct Mark {
     pub at: Vec3,
     pub guarded: bool,
     pub age: u32,
+}
+
+/// The names of each side's moves as shown (0x2AF2F8 + 0x34C, 0x1AAC20): 8 slots of frames left (one less a frame as
+/// drawn, 0x1AAD98) and COMMAND LIST row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said([[(u32, usize); 8]; 2]);
+
+impl Said {
+    fn age(&mut self) {
+        self.0.iter_mut().flatten().for_each(|s| s.0 = s.0.saturating_sub(1));
+    }
+
+    /// Each of `rows` takes a free slot of `side`'s for 120 frames, the others cut to 84 at most.
+    fn add(&mut self, side: usize, rows: &[usize]) {
+        let slots = &mut self.0[side];
+        for &row in rows {
+            if let Some(k) = slots.iter().position(|s| s.0 == 0) {
+                let cut = slots.iter().map(|s| s.0.saturating_sub(84)).max().unwrap_or(0);
+                slots.iter_mut().for_each(|s| s.0 = s.0.saturating_sub(cut));
+                slots[k] = (120, row);
+            }
+        }
+    }
 }
 
 impl Mark {
@@ -684,11 +708,13 @@ impl T4Fight {
             counter_attack: false,
             totals: [0; 2],
             crowd: None,
-            said: [(0, 0); 8],
+            said: Said::default(),
+            names: false,
             show_loser: false,
             aspect: 4.0 / 3.0,
             solo: false,
             even: true,
+            last_winner: 0,
             draws: 0,
             start_held: [true; 2],
             skip: false,
@@ -876,6 +902,11 @@ impl T4Fight {
 
     fn new_rand(&self) -> tekken_sim::t4::cpu::Rand {
         tekken_sim::t4::cpu::Rand { seed: self.seed, ..Default::default() }
+    }
+
+    /// Does the CPU play side `k`?
+    pub fn cpu_side(&self, k: usize) -> bool {
+        self.cpu.is_some_and(|c| c.0[k])
     }
 
     /// The CPU plays `sides` (none: players only) with the game at `level` (its mode, difficulty and stage): from
@@ -1337,8 +1368,7 @@ impl T4Fight {
 
     pub fn step(&mut self, pads: [Pad; 2]) {
         self.sounds.clear();
-        // (the names drawn last frame, one less: 0x1AAD98)
-        self.said.iter_mut().for_each(|s| s.0 = s.0.saturating_sub(1));
+        self.said.age();
         self.banners.iter_mut().for_each(|b| b.age += 1);
         self.banners.retain(|b| b.age < 2 * FADE + b.hold);
         // (the replay shows the past; the fight waits, and holds once the match's win move has run once: PCSX2 holds both
@@ -1410,16 +1440,8 @@ impl T4Fight {
                 }
                 self.fight = fight;
             }
-            if self.practice {
-                // (0x1AAC20) a name takes a free slot for 120 frames, the others cut to 84 at most
-                for i in 0..self.fight.p[0].named.len() {
-                    let row = self.fight.p[0].named[i];
-                    if let Some(k) = self.said.iter().position(|s| s.0 == 0) {
-                        let cut = self.said.iter().map(|s| s.0.saturating_sub(84)).max().unwrap_or(0);
-                        self.said.iter_mut().for_each(|s| s.0 = s.0.saturating_sub(cut));
-                        self.said[k] = (120, row);
-                    }
-                }
+            if self.practice || self.names {
+                (0..2).for_each(|k| self.said.add(k, &self.fight.p[k].named));
             }
             self.move_sounds();
             for (k, hit) in hits.iter().enumerate() {
@@ -1458,8 +1480,21 @@ impl T4Fight {
     }
 
     /// P1's move names shown in PRACTICE: frames left and the row's name.
-    pub fn said(&self) -> impl Iterator<Item = (u32, &str)> {
-        self.said.iter().filter(|s| s.0 > 0).filter_map(|&(n, row)| Some((n, self.lists[0].rows.get(row)?.name.as_str())))
+    pub fn said(&self, side: usize) -> impl Iterator<Item = (u32, &str)> {
+        self.said.0[side].iter().filter(|s| s.0 > 0).filter_map(move |&(n, row)| Some((n, self.lists[side].rows.get(row)?.name.as_str())))
+    }
+
+    /// SELECT in a fight but PRACTICE's (0x1AADD8): the moves' names on, or off and gone; not over a replay or a result
+    /// (the states 9, 10 and 0x1C).
+    pub fn toggle_names(&mut self) {
+        if self.practice || matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_)) {
+            return;
+        }
+        self.names = !self.names;
+        if !self.names {
+            self.said = Said::default();
+        }
+        self.se(8);
     }
 
     /// Spark `s` of a body standing on `y` (its list's `scale`) into the effects; `by` the side whose own effect an
@@ -2132,6 +2167,7 @@ impl T4Fight {
                     (true, Some(w)) => Phase::Won(w),
                     (true, None) => {
                         self.round += 1;
+                        self.said = Said::default();
                         self.clock = self.round_frames;
                         self.fight = self.start_fight();
                         self.seat_extras();
@@ -2157,14 +2193,13 @@ impl T4Fight {
         }
     }
 
-    /// The side with more rounds; as many, the CPU against one player (0x1BBE80).
-    /// shortcut: two players' is the last VS match's winner on the PS2, here P1 (it only picks who stays in a two-player
-    /// TEAM BATTLE after a drawn battle); upgrade when the front end keeps the VS winner.
+    /// The side with more rounds; as many, the CPU against one player, else the last VS match's winner (0x1BBE80).
     fn ahead(&self) -> usize {
         match self.wins[0].cmp(&self.wins[1]) {
             std::cmp::Ordering::Greater => 0,
             std::cmp::Ordering::Less => 1,
-            std::cmp::Ordering::Equal => usize::from(self.solo),
+            std::cmp::Ordering::Equal if self.solo => 1,
+            std::cmp::Ordering::Equal => self.last_winner,
         }
     }
 
@@ -3086,6 +3121,36 @@ mod tests {
         assert!(d > 0 && line == (d as u32, 100), "Paul walking in takes it: {d}, DAMAGE {line:?}");
     }
 
+    /// SELECT in a fight (0x1AADD8): both sides' moves' names on, and gone with the next; PRACTICE's need none.
+    #[test]
+    fn select_shows_the_moves_names() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [14, 14], [1, 1], None, Arc::default()).unwrap();
+        f.phase = Phase::Fight;
+        // (Flash Punch Combo: 1, 1, 2; the names said at any time)
+        let combo = |f: &mut T4Fight, side: usize| {
+            let mut most = 0;
+            for n in 0..150 {
+                let mut pads = [Pad::default(); 2];
+                pads[side].buttons = match n {
+                    0..3 | 9..12 => 1,
+                    18..21 => 2,
+                    _ => 0,
+                };
+                f.step(pads);
+                most = most.max(f.said(side).count());
+            }
+            most
+        };
+        assert_eq!([combo(&mut f, 0), combo(&mut f, 1)], [0, 0]);
+        f.toggle_names();
+        let shown = [combo(&mut f, 0), combo(&mut f, 1)];
+        assert!(shown[0] > 0 && shown[1] > 0, "{shown:?}");
+        combo(&mut f, 0);
+        f.toggle_names();
+        assert_eq!([0, 1].map(|k| f.said(k).count()), [0, 0]);
+    }
+
     /// `OK_T4_PACK=<a Tekken 4 pack>`: PRACTICE's health stays down while the dummy reels from Paul's low kick and is full
     /// the frame its combo is over; run out in a combo, it is full at once.
     #[test]
@@ -3718,6 +3783,8 @@ mod tests {
             let last = if even { (None, [2, 2]) } else { (Some(1), [1, 2]) };
             assert_eq!(results, [(None, [1, 1]), last], "solo {solo}, even {even}");
             assert_eq!((finals, f.phase), (1, Phase::Won(usize::from(solo))));
+            f.last_winner = 1;
+            assert_eq!(f.ahead(), 1);
         }
     }
 
