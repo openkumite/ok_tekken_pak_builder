@@ -655,6 +655,11 @@ const ITEMS: [(&str, bool, usize, [i32; 4]); 14] = [
     ("ONLINE", false, 3, [-1, -1, -1, 503]),
     ("REPLAYS", false, 3, [-1, -1, -1, 504]),
 ];
+/// [`ITEMS`]' row of `name`.
+fn item(name: &str) -> usize {
+    ITEMS.iter().position(|i| i.0 == name).unwrap_or(0)
+}
+
 /// TEKKEN FORCE's stages (arenas 12..15) and their bosses (PCSX2 t4force1: P2's character, +0x40, at each stage; the
 /// ending's CAST): the first P2's pick at the select (0x1DF3A8: its RANDOM record, 0x1E33B0 drawing from [`FORCE_POOL`]
 /// for the CPU's side), then Kuma, Kazuya, Heihachi (the pack's fighters 11, 14, 13).
@@ -2759,6 +2764,7 @@ impl Front {
     pub fn force_over(&mut self, cleared: bool, score: u32, (frames_left, health, full, taken): (u32, i32, i32, [u32; 5])) {
         let Some(r) = self.force.as_mut() else { return };
         if !cleared {
+            r.score = score;
             self.screen = Screen::Continue { count: CONTINUE, over: None };
             (self.music, self.music_new) = (self.song("continue"), true);
             return;
@@ -2850,8 +2856,34 @@ impl Front {
         Some(((base + got.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>()).min(999_999), left[0] * 60))
     }
 
+    /// GAME OVER's end (0x1E04B0): TEKKEN FORCE's score among its records, then the records scene in every mode (0x1FE318:
+    /// from TIME ATTACK's page, a placed score from its own) over the last arena, a drawn one if past the eleven (0x1FDFF4).
+    fn game_over(&mut self) {
+        (self.music, self.music_new) = (None, true);
+        let drawn = Some(200 + self.rand(11));
+        if let Some((player, score)) = self.force.as_ref().map(|r| (r.player, r.score)) {
+            self.ladder = None;
+            if self.progress.force_record(player, score) {
+                self.saved = Some(self.progress.clone());
+                return self.force_records(self.force_place(player));
+            }
+            self.force = None;
+            self.after_run = (item("TEKKEN FORCE"), drawn);
+        } else {
+            let run = self.ladder.take();
+            let past = run.as_ref().and_then(|l| l.fights.get(l.at)).is_some_and(|f| f.1 > 10);
+            let name = match run.map(|l| l.mode) {
+                Some(Mode::Story) => "STORY BATTLE",
+                Some(Mode::TimeAttack) => "TIME ATTACK",
+                _ => "ARCADE",
+            };
+            self.after_run = (item(name), drawn.filter(|_| past));
+        }
+        self.screen = Screen::Records { player: 0, place: None, entry: None, page: 0, t: 0, frame: 0 };
+    }
+
     fn force_records(&mut self, place: Option<usize>) {
-        self.after_run = (4, None);
+        self.after_run = (item("TEKKEN FORCE"), Some(200 + self.rand(11)));
         let player = self.force.take().map_or(0, |r| r.player);
         let entry = place.map(|_| Entry::new(RECORD_ENTRY_FRAMES));
         self.screen = Screen::Records { player, place, entry, page: FORCE_PAGE, t: 0, frame: 0 };
@@ -4749,9 +4781,8 @@ impl Front {
             Screen::Continue { count, over } => match over {
                 Some(n) => {
                     *n += 1;
-                    if *n >= GAME_OVER {
-                        (self.ladder, self.force) = (None, None);
-                        self.mode_select();
+                    if *n > GAME_OVER {
+                        self.game_over();
                     }
                 }
                 // (TEKKEN FORCE: the stage again from a score of 0, PCSX2 t4force1)
@@ -7021,7 +7052,7 @@ mod tests {
             // (Heihachi in his second costume, the black gi: 0x310240's mask 2, PCSX2 t4force3 +0x48 = 53)
             assert!(c.fighters[1] != 13 || c.buttons[1] == 3, "Heihachi's costume button {}", c.buttons[1]);
             if stage == 2 {
-                f.force_over(false, 0, (0, 0, 264, [0; 5]));
+                f.force_over(false, 900, (0, 0, 264, [0; 5]));
                 f.step([Pad { start: true, ..Pad::default() }; 2], true);
                 assert_eq!((f.take().map(|c| c.stage), f.force_carry().0), (Some(214), 0));
             }
@@ -7068,6 +7099,37 @@ mod tests {
         (0..60).for_each(|_| f.step([Pad::default(); 2], true));
         let Screen::Records { page, place: Some(0), .. } = f.screen else { panic!("the records' name entry") };
         assert_eq!((page, f.progress.force.len()), (FORCE_PAGE, 1));
+    }
+
+    /// (0x1E04B0: CONTINUE? run out, GAME OVER 181 frames, then the records: a placed TEKKEN FORCE score's name entry)
+    #[test]
+    fn game_over_leads_to_the_records() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let none = [Pad::default(); 2];
+        let over = |f: &mut Front| {
+            f.boot = BOOT;
+            let n = (0..5000).take_while(|_| {
+                f.step(none, true);
+                matches!(f.screen, Screen::Continue { .. })
+            });
+            assert_eq!(n.count() as u32, CONTINUE + GAME_OVER);
+        };
+        for (mode, name) in [(Mode::Arcade, "ARCADE"), (Mode::TimeAttack, "TIME ATTACK")] {
+            let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+            f.ladder = Some(f.new_ladder(mode, 8));
+            f.after_match(mode, Some(1), [8, 0]);
+            over(&mut f);
+            assert!(matches!(f.screen, Screen::Records { place: None, entry: None, page: 0, .. }));
+            assert_eq!(ITEMS[f.after_run.0].0, name);
+        }
+        for (score, placed) in [(FORCE_FRESH, false), (FORCE_FRESH + 1, true)] {
+            let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+            f.force = Some(ForceRun { player: 8, fighter: 14, button: 1, stage: 1, totals: vec![0], score: 0, boss: 11, costumes: Default::default(), players: 1, seats: [0, 1, 2, 3], cast: vec![] });
+            f.force_over(false, score, (0, 0, 264, [0; 5]));
+            over(&mut f);
+            let Screen::Records { page, place, entry, .. } = &f.screen else { panic!("the records") };
+            assert_eq!((*page == FORCE_PAGE, place.is_some(), entry.is_some(), f.progress.force.len() == 1), (placed, placed, placed, placed));
+        }
     }
 
     #[test]
