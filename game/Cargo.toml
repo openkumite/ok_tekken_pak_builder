@@ -24,9 +24,9 @@ glam.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 ok_pak_assets.workspace = true
 kumite_fs.workspace = true
-kumite_net = { path = "../../openkumite/crates/kumite_net", features = ["runtime"] }
-kumite_sdk = { path = "../../openkumite/crates/kumite_sdk", features = ["egui"] }
-kumite_settings = { path = "../../openkumite/crates/kumite_settings" }
+kumite_net = { git = "https://github.com/openkumite/openkumite", branch = "main", features = ["runtime"] }
+kumite_sdk = { git = "https://github.com/openkumite/openkumite", branch = "main", features = ["egui"] }
+kumite_settings = { git = "https://github.com/openkumite/openkumite", branch = "main" }
 log.workspace = true
 ok_pak_common.workspace = true
 png = "0.18"
@@ -38,8 +38,8 @@ zune-jpeg = "0.5"
 
 [dev-dependencies]
 ok_pak_assets = { workspace = true, features = ["test-data"] }
-kumite_net = { path = "../../openkumite/crates/kumite_net", features = ["test-support"] }
-kumite_settings = { path = "../../openkumite/crates/kumite_settings", features = ["engine"] }
+kumite_net = { git = "https://github.com/openkumite/openkumite", branch = "main", features = ["test-support"] }
+kumite_settings = { git = "https://github.com/openkumite/openkumite", branch = "main", features = ["engine"] }
 ok_converter_common.workspace = true
 ok_tekken_pak_builder = { path = ".." }
 postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
