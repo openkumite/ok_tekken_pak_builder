@@ -8871,7 +8871,9 @@ impl App {
             (Some(s), None) if self.t4_flyby.is_some() => (s.sky.iter().collect(), s.statics.iter().collect(), vec![]),
             (Some(s), None) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_ref() else { return };
-                (s.sky.iter().collect(), s.statics.iter().collect(), run.visible_models().map(|(_, _, _, model)| model).collect())
+                // (a pause leaves the arena alone, no fighters: PCSX2 t4eng27 b0, r10, t4eng30 d4)
+                let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
+                (s.sky.iter().collect(), s.statics.iter().collect(), run.visible_models().filter(|_| !paused).map(|(_, _, _, model)| model).collect())
             }
             (Some(s), None) if self.embu.is_some() => {
                 let Some(run) = self.embu.as_ref() else { return };
@@ -9197,12 +9199,13 @@ impl App {
                     }
                     // (the mode's labels over the bars stay through the K.O., its replay and the result: 0x1EB938 draws them each
                     // frame of the fight's scene, PCSX2 t4eng30's TEAM BATTLE win)
-                    let labels = !demo && !paused;
+                    // (... and a pause, over its dimming: PCSX2 t4eng30 d4, t4eng27 r10)
+                    let labels = !demo && !self.t4front.as_ref().is_some_and(|f| f.challenging());
                     Some((
                         r.hud.as_ref()?,
                         plates,
                         h,
-                        f.hud_shown() && labels,
+                        f.hud_shown() && labels && !paused,
                         labels,
                         &f.banners,
                         r.practice_hud.as_ref().map(|p| {
@@ -9371,6 +9374,11 @@ impl App {
                         }
                         let v = hud_v;
                         hud::t4_banners(&painter, &v, art, t4_root, doc, banners);
+                        // (the modes' names: over a pause)
+                        let painter = match t4pause {
+                            Some(_) => ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("t4_labels"))),
+                            None => painter,
+                        };
                         // shortcut: the labels' turns (40 frames each, 20 between) and GAME OVER's look are by eye on a
                         // PCSX2 recording; upgrade from the attract scene's draw
                         // (PCSX2: "STAGE  n" in cyan, the total as mm:ss:cc, TIME ATTACK in white, the glyph font at about half
@@ -9405,7 +9413,7 @@ impl App {
                             t4front::glyphs(&painter, &v, art, t4_root, doc, "SURVIVAL", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
                         }
                         // (P1's at the left, P2's so far from the right as its digits need)
-                        if let Some((side, n)) = t4_streak {
+                        if let Some((side, n)) = t4_streak.filter(|_| t4pause.is_none()) {
                             let v = art::Screen::fit(ctx.content_rect());
                             let big = if n == 1 { "WIN: 1".to_string() } else { format!("WINS:{n}") };
                             let digits = n.to_string().len() as f32;
@@ -9440,7 +9448,7 @@ impl App {
                             if team {
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
                             }
-                            let line = if t4_two {
+                            let line = if t4_two || t4pause.is_some() {
                                 None
                             } else if lost {
                                 Some("PLEASE WAIT")
