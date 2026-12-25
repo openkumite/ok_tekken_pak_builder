@@ -308,8 +308,20 @@ impl Art {
         self.pic_with(file, egui::TextureOptions::LINEAR)
     }
 
+    /// [`Self::pic_linear`] times `rgb` / 128 (128 and up), each texel stopping at full as the GS's do.
+    pub fn pic_bright(&self, file: &str, rgb: [u8; 3]) -> Option<(TextureHandle, [usize; 2])> {
+        self.pic_times(file, egui::TextureOptions::LINEAR, rgb)
+    }
+
     fn pic_with(&self, file: &str, options: egui::TextureOptions) -> Option<(TextureHandle, [usize; 2])> {
-        let key = if options == egui::TextureOptions::NEAREST { file.to_string() } else { format!("{file}#linear") };
+        self.pic_times(file, options, [128; 3])
+    }
+
+    fn pic_times(&self, file: &str, options: egui::TextureOptions, rgb: [u8; 3]) -> Option<(TextureHandle, [usize; 2])> {
+        let mut key = if options == egui::TextureOptions::NEAREST { file.to_string() } else { format!("{file}#linear") };
+        if rgb != [128; 3] {
+            key += &format!("{rgb:?}");
+        }
         if let Some(p) = self.pics.borrow().get(&key) {
             return p.clone();
         }
@@ -323,7 +335,8 @@ impl Art {
             kumite_fs::prefetch(&[&path]);
             return None;
         }
-        let p = load_png(&path).ok().map(|im| {
+        let p = load_png(&path).ok().map(|mut im| {
+            brighten(&mut im, rgb);
             let size = im.resolution();
             (self.ctx.load_texture(&key, im, options), size)
         });
@@ -579,6 +592,17 @@ impl Art {
     }
 }
 
+/// `im` times `rgb` / 128, each texel stopping at full before its alpha (the colours are premultiplied).
+fn brighten(im: &mut egui::ColorImage, rgb: [u8; 3]) {
+    if rgb != [128; 3] {
+        for p in im.pixels_mut() {
+            let [r, g, b, a] = p.to_array();
+            let up = |c: u8, k: u8| (u32::from(c) * u32::from(k) / 128).min(u32::from(a)) as u8;
+            *p = Color32::from_rgba_premultiplied(up(r, rgb[0]), up(g, rgb[1]), up(b, rgb[2]), a);
+        }
+    }
+}
+
 /// Decode a PNG (any colour type) to an egui image.
 pub fn load_png(path: &Path) -> anyhow::Result<egui::ColorImage> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(kumite_fs::read(path)?));
@@ -622,6 +646,14 @@ mod tests {
         assert_eq!(art.indexed_size("names/x.png"), None);
         assert_eq!(super::Art::load(&egui::Context::default(), &dir).indexed_size("names/x.png"), Some([2, 1]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_brightened_texel_stops_at_its_alpha() {
+        let px = |r, g, b, a| super::Color32::from_rgba_premultiplied(r, g, b, a);
+        let mut im = egui::ColorImage::new([2, 1], vec![px(100, 100, 100, 180), px(180, 180, 180, 180)]);
+        super::brighten(&mut im, [192, 128, 255]);
+        assert_eq!(im.pixels(), [px(150, 100, 180, 180), px(180, 180, 180, 180)]);
     }
 
     /// A picture named under a relative root (the browser's "assets"), as Tekken 4's front end names them, is found.

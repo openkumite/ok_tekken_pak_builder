@@ -179,8 +179,11 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
 /// texels `uv`, the GS's colour (128 = 1.0), alpha and blend.
 #[allow(clippy::too_many_arguments)]
 fn quad(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, file: Option<(&str, [f32; 2])>, q: [[f32; 2]; 4], uv: [f32; 4], rgb: [f32; 3], alpha: f32, blend: &str) {
+    // (the GS brightens a texel up to twice, a vertex colour here to its own at most: such a picture is brightened itself)
+    // shortcut: "alpha" ones only; an additive one stops at the texel's own colour
+    let bright = if blend == "alpha" { rgb.map(|k| k.clamp(128.0, 255.0) as u8) } else { [128; 3] };
     let (tex, size) = match file {
-        Some((f, size)) => match art.pic_linear(&root.join(f).to_string_lossy()) {
+        Some((f, size)) => match art.pic_bright(&root.join(f).to_string_lossy(), bright) {
             Some((t, _)) => (Some(t), size),
             None => return,
         },
@@ -204,19 +207,7 @@ fn quad(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, file: 
         m.vertices.push(Vertex { pos: at(v, p[0], p[1]), uv, color });
     }
     m.indices.extend([0, 1, 2, 1, 3, 2]);
-    // (the GS brightens a texel up to twice, a vertex colour here to its own at most: the rest is added over it)
-    // shortcut: opaque ones only, as the GS clamps before its alpha; a see-through one needs a shader of its own
-    let over = rgb.map(|k| c(k - 128.0));
-    let bright = (blend == "alpha" && alpha >= 1.0 && over != [0; 3]).then(|| {
-        let color = art::additive(Color32::from_rgb(over[0], over[1], over[2]));
-        let mut b = m.clone();
-        b.vertices.iter_mut().for_each(|v| v.color = color);
-        b
-    });
     painter.add(m);
-    if let Some(b) = bright {
-        painter.add(b);
-    }
 }
 
 /// The VS session's streak after a match `winner` won (None: drawn, 0x1DEA30): one more, at most 999, or the other side's
