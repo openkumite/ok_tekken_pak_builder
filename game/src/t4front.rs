@@ -171,8 +171,10 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
             let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
             let (gx, gy) = ((g % cols) as f32 * cell, (g / cols) as f32 * cell);
             let yo = num(&f["yoff"][c as usize]);
-            let q = [[x, y + yo], [x + cell, y + yo], [x, y + yo + cell], [x + cell, y + yo + cell]];
-            quad(painter, v, art, root, Some((image, [sw, sh])), q, [gx, gy, gx + cell, gy + cell], col, alpha, "alpha");
+            // (half a texel in from the cell's edge, or the filter shows the glyphs beside it)
+            let (a, b) = (0.5, cell - 0.5);
+            let q = [[x + a, y + yo + a], [x + b, y + yo + a], [x + a, y + yo + b], [x + b, y + yo + b]];
+            quad(painter, v, art, root, Some((image, [sw, sh])), q, [gx + a, gy + a, gx + b, gy + b], col, alpha, "alpha");
             x += num(&f["advance"][c as usize]);
         }
         y += num(&f["line_pitch"]).max(20.0);
@@ -1829,6 +1831,9 @@ impl Entry {
     }
 }
 
+/// The frames TRAINING's RESULTS come in over (0x24FA10).
+const RESULTS_IN: u32 = 12;
+
 /// Letter `c` of [`ENTRY_LETTERS`]: its two arrows only while they are the `current` one, else a space.
 fn entry_letter(c: u8, current: bool) -> char {
     match ENTRY_LETTERS.get(usize::from(c)) {
@@ -1855,8 +1860,8 @@ fn name_of(names: &[(u32, usize, String)], b: u32, place: usize) -> String {
     names.iter().find(|n| n.0 == b && n.1 == place).map_or_else(fresh, |n| n.2.clone())
 }
 
-/// The name entry's count (PCSX2 t4eng28: 31 shown as it opens; the records scene's 59).
-const ENTRY_FRAMES: u32 = 31 * 60;
+/// The name entry's count (0x24F400: 3600 frames; the records scene's shows 59 first).
+const ENTRY_FRAMES: u32 = 60 * 60;
 const RECORD_ENTRY_FRAMES: u32 = 60 * 60 - 1;
 /// Each character block's three letters (TIME ATTACK's and TRAINING's fresh records, PCSX2: PAU, LAW, KIN .. KAZ).
 const INITIALS: [&str; 19] = ["PAU", "LAW", "LEI", "KIN", "YOS", "NIN", "HWO", "XIA", "CHR", "JIN", "JUL", "KUM", "BRY", "HEI", "KAZ", "VIO", "STE", "MAR", "COM"];
@@ -3567,19 +3572,26 @@ impl Front {
     /// 69 apart: the rank (2011-2013 by row), the portrait in its frame over its name (2020-2022), the time mm:ss:cc
     /// (2040-2047), the initials (2050); the letter being set underlined, the count beside it; the drill's time big at the
     /// bottom (2700-2708 in the box 7), START EXIT left of it once named.
-    /// shortcut: the screen's entrance is left out, the cursor's colour by eye; upgrade from 0x24F108's draw.
     #[allow(clippy::too_many_arguments)]
     fn draw_training_results(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (player, time_done): (usize, u32), place: Option<usize>, entry: Option<&Entry>, frame: u32) {
         let a = &self.a;
         let l = &a.training;
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
-        // (over the arena dimmed, TRAINING still top right)
-        fill(painter, v, [0, 0, 0], 0.6);
+        // (over the arena dimmed by 76 of 128, TRAINING still top right; in over 12 frames, the bars opening over 6 and
+        // then the logo: 0x24FA10, 0x24D680, 0x24D8D8)
+        let shown = (frame as f32 / RESULTS_IN as f32).min(1.0);
+        let open = (frame as f32 / 6.0).min(1.0);
+        fill(painter, v, [0, 0, 0], 76.0 / 128.0 * shown);
         for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(Mode::Training.scheme()[1]), wide: self.wide, ..Look::default() });
+            fr(id, Look { sy: Some(open), color: (id == 3).then_some(Mode::Training.scheme()[1]), wide: self.wide, ..Look::default() });
         }
-        fr(6, Look::default());
+        if open == 1.0 {
+            fr(6, Look::default());
+        }
         label_mid(painter, v, art, &a.root, &self.hud, "TRAINING", 480.0);
+        let mut faded = painter.clone();
+        faded.multiply_opacity(shown);
+        let painter = &faded;
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
         let pic = |id: i32| l.nodes.get(&id).map(|n| n.image);
         s(2005, Look::default());
@@ -3628,13 +3640,15 @@ impl Front {
             }
             if let (Some(e), Some(p)) = (entry, place)
                 && p == k
+                && frame >= RESULTS_IN
             {
-                // (the letter set now over an orange bar, its light going round as the records scene's; the count right)
-                let dx = 24.0 * (e.letters.len() - 1) as f32;
+                // (0x24F8AC: the count right of the letters, the records' `_` under the one being set, its light going
+                // round in 60 frames)
+                let [x0, y0, _, y1] = shifted(l, 2050, [0.0, dy - 448.0]);
+                self.text(painter, v, art, &format!("{:02}", e.left / 60), x0 + 74.0, y1 - 20.0);
                 let light = ((frame as f32 * std::f32::consts::PI / 30.0).sin() + 1.0) / 2.0;
-                let bar = egui::Rect::from_min_max(at(v, 520.0 + dx, 141.5 + dy), at(v, 543.0 + dx, 147.5 + dy));
-                painter.rect_filled(bar, 0.0, Color32::from_rgb(235, 150, 24).gamma_multiply(light));
-                self.text(painter, v, art, &(e.left / 60).to_string(), 594.0, 124.0 + dy);
+                let x = x0 - 4.0 + 24.0 * (e.letters.len() - 1) as f32;
+                big_text(painter, v, art, &a.root, &self.hud, "_", 2, (x, y0), 21, light);
             }
         }
         // the drill's time big at the bottom right
@@ -5475,15 +5489,17 @@ impl Front {
             Screen::BrawlModes { .. } | Screen::Brawl(_) => {}
             Screen::TrainingResults { player, place, entry, frame, .. } => {
                 *frame += 1;
-                // (the name entry: left / right the letter, a button sets it, the third or the count's end the name)
+                // (the name entry, once the page is in: left / right the letter, a button sets it, the third or the count's
+                // end the name)
+                let ready = *frame > RESULTS_IN;
                 if let Some(e) = entry {
-                    if let Some(name) = e.step((left[0], right[0], ok[0] && !start), &mut se) {
+                    if ready && let Some(name) = e.step((left[0], right[0], ok[0] && !start), &mut se) {
                         let (r, p) = (*player, place.unwrap_or(0));
                         *entry = None;
                         self.progress.name_training(r, p, name);
                         self.saved = Some(self.progress.clone());
                     }
-                } else if start {
+                } else if start && ready {
                     se.push(10);
                     self.mode_select();
                 }
@@ -9042,6 +9058,16 @@ mod tests {
         f.a.music = ["results", "challenger", "demo_1", "demo_2", "statue_19", "statue_20"].into_iter().map(|n| (n.to_string(), song(n))).collect::<serde_json::Map<_, _>>().into();
         f.training_done(0, 100);
         assert_eq!(file(f.music.clone()).as_deref(), Some("results.flac"));
+        // (its name entry: 60 seconds once the page is in, no button before)
+        f.boot = BOOT;
+        let left = |f: &Front| if let Screen::TrainingResults { entry, .. } = &f.screen { entry.as_ref().map(|e| (e.left, e.letters.len())) } else { None };
+        f.step([Pad { buttons: 1, ..Pad::default() }, Pad::default()], false);
+        (1..RESULTS_IN).for_each(|_| f.step([Pad::default(); 2], false));
+        assert_eq!(left(&f), Some((3600, 1)));
+        (0..3599).for_each(|_| f.step([Pad::default(); 2], false));
+        assert_eq!(left(&f), Some((1, 1)));
+        f.step([Pad::default(); 2], false);
+        assert_eq!(left(&f), None);
         f.mode_select();
         f.step([Pad::default(); 2], false);
         assert_eq!(file(f.music.clone()), None);
