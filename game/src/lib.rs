@@ -9452,12 +9452,12 @@ impl App {
                                 }
                             }
                         }
-                        // (PCSX2 t4eng27: TEAM BATTLE over P1's bar; P2's side, ARCADE's too, the prompt in turn with the credits,
+                        // (PCSX2 t4eng27: TEAM BATTLE over the bar of the run's player, 0x1EB5D8; the other side, ARCADE's too, the prompt in turn with the credits,
                         // PLEASE WAIT once P1's member is beaten)
                         if let Some((t, lost, team)) = t4_team.filter(|_| (*labels || t4_challenging) && t4_wait.is_none()) {
                             let v = art::Screen::fit(ctx.content_rect());
                             if team {
-                                t4front::label_mid(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 140.0);
+                                t4front::label_mid(&painter, &v, art, t4_root, doc, "TEAM BATTLE", [480.0, 140.0][t4_other]);
                             }
                             let line = if t4_two || t4pause.is_some() {
                                 None

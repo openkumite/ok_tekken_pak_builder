@@ -1461,8 +1461,8 @@ struct Ladder {
     /// STORY BATTLE: each fight's script (0x19 the next page set, 0x04 the VS screen and the fight, 0x1D the next movie),
     /// the page sets and movies still to come, the step of this fight's script next.
     story: Option<Story>,
-    /// TEAM BATTLE: P1's team (`player` its member now; the CPU's in `fights`, `at` its beaten), P1's beaten and each
-    /// battle's (P1's, the CPU's, the winner).
+    /// TEAM BATTLE: the run's player's team (`player` its member now; the CPU's in `fights`, `at` its beaten), its beaten and each
+    /// battle's (the left member, the right one, the winning side).
     team: Option<Team>,
     /// ARCADE: the challenger the next match is against, in the ladder opponent's place.
     rival: Option<LocalPick>,
@@ -1493,7 +1493,7 @@ impl TeamPick {
 /// The sides a player chooses on, on `mode`'s select: a run's player's, the challenger's too once in; else both.
 fn choosing(mode: Mode, seats: [bool; 2], team: &[Option<TeamPick>; 2]) -> [bool; 2] {
     match mode {
-        Mode::Team => [true, team[1].is_some()],
+        Mode::Team => [0, 1].map(|k| team[k].is_some()),
         m if m.solo() => seats,
         _ => [true; 2],
     }
@@ -2310,7 +2310,7 @@ pub struct Front {
     /// The run's player's side: P2's once a challenger has taken ARCADE over (0x2A9878 +0x29).
     pub side: usize,
     /// P2's pad leads as the left player's: it chose a mode whose run only the left side plays.
-    /// shortcut: TEAM BATTLE, PRACTICE, TRAINING and TEKKEN FORCE; upgrade by playing them on P2's side as the original
+    /// shortcut: PRACTICE, TRAINING and TEKKEN FORCE; upgrade by playing them on P2's side as the original
     pub second: bool,
     /// The sides a player chooses on, on a run's select ([`choosing`]).
     seats: [bool; 2],
@@ -3013,15 +3013,19 @@ impl Front {
             let Some(l) = self.ladder.as_mut() else { return self.mode_select() };
             let opp = l.fights.get(l.at).map_or(0, |f| f.0);
             let Some(t) = l.team.as_mut() else { return self.mode_select() };
-            t.battles.push((l.player, opp, winner));
-            if winner != Some(0) {
+            // (the battles and RESULTS' teams as they stand on the screen, left first)
+            let mut pair = [l.player, opp];
+            pair.rotate_left(self.side);
+            t.battles.push((pair[0], pair[1], winner));
+            if winner != Some(self.side) {
                 t.beaten += 1;
             }
-            if winner != Some(1) {
+            if winner != Some(1 - self.side) {
                 l.at += 1;
             }
             if t.beaten >= t.members.len() || l.at >= l.fights.len() {
-                let teams = [t.members.clone(), l.fights.iter().map(|f| f.0).collect()];
+                let mut teams = [t.members.clone(), l.fights.iter().map(|f| f.0).collect()];
+                teams.rotate_left(self.side);
                 self.screen = Screen::TeamResults { teams, battles: t.battles.clone(), frame: 0, scroll: (0, 0), leave: None };
                 self.play("results");
                 self.ladder = None;
@@ -4531,7 +4535,7 @@ impl Front {
             _ => 0x118,
         });
         self.screen = Screen::Select { mode, sides: Box::new(cells.map(|cell| Side { cell, ..Side::default() })), stage: None, frame: 0, exit: None };
-        self.team_pick = [(mode == Mode::Team).then(TeamPick::new), None];
+        self.team_pick = [0, 1].map(|k| (mode == Mode::Team && k == self.side).then(TeamPick::new));
         self.seats = [self.side == 0, self.side == 1];
         // (the 3D select's sky: file 246's IPU movie)
         self.bg = (!self.flat_select(mode)).then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok()).flatten();
@@ -4867,7 +4871,7 @@ impl Front {
                         // (0x1E1248: the pad that chose is the run's player, P2's on the right)
                         match ITEMS[*cursor].0 {
                             _ if !by_p2 => {}
-                            "STORY BATTLE" | "ARCADE" | "TIME ATTACK" | "SURVIVAL" => self.side = 1,
+                            "STORY BATTLE" | "ARCADE" | "TIME ATTACK" | "TEAM BATTLE" | "SURVIVAL" => self.side = 1,
                             "VS BATTLE" => {}
                             _ => self.second = true,
                         }
@@ -4891,7 +4895,8 @@ impl Front {
                         match self.ladder.as_mut() {
                             Some(l) => (l.player, l.player_button) = (player, pick.button),
                             None if mode == Mode::Team => {
-                                let picks = self.team_pick.each_mut().map(|t| t.take().map(|t| t.picks));
+                                // (the run's player's team first, whichever side it is on)
+                                let picks = [self.side, 1 - self.side].map(|k| self.team_pick[k].take().map(|t| t.picks));
                                 let [members, rival] = picks.each_ref().map(|t| t.as_ref().map(|t| t.iter().map(|p| p.roster).collect()));
                                 let two = rival.is_some();
                                 let mut ladder = self.new_team(members.unwrap_or_else(|| vec![player]), rival);
@@ -7638,14 +7643,21 @@ impl Front {
         // 429, 43 apart, 346-389 down; the one fighting framed red, a CPU member not met yet "?")
         if let Some((l, t)) = self.ladder.as_ref().and_then(|l| Some((l, l.team.as_ref()?))).filter(|_| kv > 0.0) {
             let cpu: Vec<usize> = l.fights.iter().map(|f| f.0).collect();
-            for (k, (list, x0, now)) in [(&t.members, 37.0, l.player), (&cpu, 429.0, cpu.get(l.at).copied().unwrap_or(usize::MAX))].into_iter().enumerate() {
+            for (k, (list, now)) in [(&t.members, t.beaten), (&cpu, l.at)].into_iter().enumerate() {
+                let x0 = if k == self.side { 37.0 } else { 429.0 };
                 for (j, &r) in list.iter().enumerate() {
                     let x = x0 + 43.0 * j as f32;
                     let met = k == 0 || j <= l.at;
-                    let pic = if met { 3 + CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9) as i32 } else { 23 };
-                    let edge = if r == now && met { Color32::from_rgba_unmultiplied(230, 40, 40, (255.0 * kv) as u8) } else { Color32::from_white_alpha((200.0 * kv) as u8) };
+                    let edge = if j == now { Color32::from_rgba_unmultiplied(230, 40, 40, (255.0 * kv) as u8) } else { Color32::from_white_alpha((200.0 * kv) as u8) };
                     painter.rect_filled(egui::Rect::from_min_max(at(v, x - 1.5, 344.5), at(v, x + 41.5, 390.5)), 0.0, edge);
-                    sprite_picture(painter, v, art, &self.a.root, &self.a.select, pic, [x, 346.0, x + 40.0, 389.0]);
+                    let place = [x, 346.0, x + 40.0, 389.0];
+                    match r.checked_sub(EXTRA_ROSTER).and_then(|i| self.extras.get(i)).filter(|_| met) {
+                        Some(e) => picture(painter, v, art, &self.a.root, &e.face, place, 128.0),
+                        None => {
+                            let pic = if met { 3 + CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9) as i32 } else { 23 };
+                            sprite_picture(painter, v, art, &self.a.root, &self.a.select, pic, place);
+                        }
+                    }
                 }
             }
         }
@@ -8203,6 +8215,19 @@ mod tests {
         f.after_match(Mode::Team, Some(1), [18, 0]);
         let Screen::TeamResults { battles, .. } = &f.screen else { panic!("RESULTS") };
         assert_eq!(battles.iter().map(|b| b.2).collect::<Vec<_>>(), [Some(0), Some(1), Some(1)]);
+        // (P2's run: its team on the right, the CPU's on the left)
+        f.side = 1;
+        let l = f.new_team(vec![8, 18], None);
+        let cpu: Vec<usize> = l.fights.iter().map(|x| x.0).collect();
+        f.ladder = Some(l);
+        f.after_match(Mode::Team, Some(0), [cpu[0], 8]);
+        assert_eq!((f.team_marks(), f.ladder.as_ref().map(|l| (l.player, l.at))), (Some(([1, 0], 2)), Some((18, 0))));
+        assert_eq!(f.picked.as_ref().map(|c| c.rosters), Some([cpu[0], 18]));
+        f.after_match(Mode::Team, Some(1), [cpu[0], 18]);
+        f.after_match(Mode::Team, Some(1), [cpu[1], 18]);
+        let Screen::TeamResults { teams, battles, .. } = &f.screen else { panic!("RESULTS") };
+        assert_eq!(teams, &[cpu.clone(), vec![8, 18]]);
+        assert_eq!(battles, &[(cpu[0], 8, Some(0)), (cpu[0], 18, Some(1)), (cpu[1], 18, Some(1))]);
     }
 
     #[test]
@@ -8287,10 +8312,10 @@ mod tests {
                 f.step(if p2 { [none, ok] } else { [ok, none] }, false);
                 (0..80).for_each(|_| f.step([none; 2], false));
                 assert!(matches!(f.screen, Screen::Select { .. }), "{} by {p2}", item.0);
-                let right = matches!(item.0, "STORY BATTLE" | "ARCADE" | "TIME ATTACK" | "SURVIVAL");
+                let right = matches!(item.0, "STORY BATTLE" | "ARCADE" | "TIME ATTACK" | "TEAM BATTLE" | "SURVIVAL");
                 assert_eq!((f.side == 1, f.second), (p2 && right, p2 && !right && item.0 != "VS BATTLE"), "{}", item.0);
                 if item.0 != "VS BATTLE" {
-                    let picked = |f: &Front| matches!(&f.screen, Screen::Select { sides, .. } if sides[f.side].phase > 0) || f.team_pick[0].as_ref().is_some_and(|t| t.counted);
+                    let picked = |f: &Front| matches!(&f.screen, Screen::Select { sides, .. } if sides[f.side].phase > 0) || f.team_pick[f.side].as_ref().is_some_and(|t| t.counted);
                     f.step(if p2 { [ok, none] } else { [none, ok] }, false);
                     assert!(!picked(&f), "{}: the other pad picks nothing", item.0);
                     f.step([none; 2], false);
