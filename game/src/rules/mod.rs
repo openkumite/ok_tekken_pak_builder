@@ -1423,8 +1423,9 @@ impl Game {
         if let Some(t) = self.fight.teams.as_deref_mut() {
             for (team, carry) in t.iter_mut().zip(self.tag_carry) {
                 if let Some([(_, lead_cap), (health, cap)]) = carry {
-                    team.members[0].cap = lead_cap;
-                    (team.members[1].health, team.members[1].cap) = (health, cap);
+                    let [lead, partner] = &mut team.members;
+                    lead.cap = lead_cap.min(lead.max_health);
+                    (partner.health, partner.cap) = (health.min(partner.max_health), cap.min(partner.max_health));
                 }
             }
         }

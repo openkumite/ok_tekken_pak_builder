@@ -634,9 +634,11 @@ pub struct Run {
     /// Arcade, Time Attack, 1 ON 1: the CPU teams and arenas, fight by fight.
     pub ladder: Vec<(Team, usize)>,
     pub fight: usize,
-    /// Team Battle: who of each team fights now and the health carried (16.16).
-    pub member: [usize; 2],
+    /// The leads' health carried (16.16).
     pub health: [Option<i32>; 2],
+    /// TEAM BATTLE: who fights now, who is out.
+    #[serde(default)]
+    pub battle: Box<Battle>,
     /// Survival: the wins; VS: the tally; Time Attack: the frames.
     pub wins: [u32; 2],
     pub frames: u32,
@@ -656,10 +658,77 @@ pub struct Run {
     pub doubles: bool,
 }
 
+/// TEAM BATTLE's state, a tag battle of two teams of up to 8 (0x43B7F8's 30 bytes a side; played in PCSX2): one round a
+/// fight; who is beaten in it is out, the next of the team comes into the place and leads; the partner stays.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Battle {
+    /// Each side's two places (0x440940): the member (of its team) in it.
+    pub pair: [[Option<usize>; 2]; 2],
+    /// The place that starts the fight (gp-0x6388).
+    pub lead: [usize; 2],
+    /// The places' health and recoverable cap carried (16.16); None: full.
+    carry: [[Option<(i32, i32)>; 2]; 2],
+    /// The members beaten.
+    pub out: [Vec<usize>; 2],
+    /// How many the side picked by hand (+0x5C): the others' faces stay hidden until they fight.
+    pub known: [usize; 2],
+    /// The fights so far.
+    pub log: Vec<BattleFight>,
+}
+
+/// A face of the VS screen's rows: the member (roster index, costume; None: not known yet), whether it is beaten.
+pub type VsFace = (Option<(usize, usize)>, bool);
+
+/// A TEAM BATTLE fight: each side's lead and partner, the member of it beaten.
+pub type BattleFight = ([[Option<usize>; 2]; 2], [Option<usize>; 2]);
+
+impl Battle {
+    fn new(teams: &[Team; 2]) -> Self {
+        Self { pair: teams.each_ref().map(|t| [0, 1].map(|m| (m < t.len()).then_some(m))), known: teams.each_ref().map(Vec::len), ..Self::default() }
+    }
+
+    /// The fight is over (0x3AE440, 0x3C1620, 0x3593F8): `winner` (None: a draw, both sides lose theirs), `active`: who
+    /// fought at its end (0 the lead, 1 the partner), the members' health in that order. The winners get `refill` % of
+    /// their full health back.
+    fn after(&mut self, sizes: [usize; 2], winner: Option<usize>, active: [usize; 2], tag: Option<&Members>, refill: i32) {
+        let before = [0, 1].map(|k| [0, 1].map(|m| self.pair[k][self.lead[k] ^ m]));
+        let mut beaten = [None; 2];
+        for k in 0..2 {
+            let lead = self.lead[k];
+            for m in 0..2 {
+                self.carry[k][m ^ lead] = tag.map(|t| t[k][m]).map(|(h, cap, max)| {
+                    let up = if winner == Some(k) { (i64::from(max) * i64::from(refill) / 100) as i32 } else { 0 };
+                    ((h + up).min(max), (cap + up).min(max))
+                });
+            }
+            if winner == Some(k) {
+                continue;
+            }
+            let place = active[k] ^ lead;
+            beaten[k] = self.pair[k][place];
+            self.out[k].extend(beaten[k]);
+            // (the members come in the order they were picked)
+            let next = (0..sizes[k]).find(|m| !self.out[k].contains(m) && !self.pair[k].contains(&Some(*m)));
+            (self.pair[k][place], self.carry[k][place]) = (next, None);
+            self.lead[k] = if next.is_some() { place } else { 1 - place };
+        }
+        self.log.push((before, beaten));
+    }
+
+    /// A side has nobody left: the winner (None: a draw), else None.
+    fn over(&self) -> Option<Option<usize>> {
+        match self.pair.map(|p| p == [None; 2]) {
+            [false, false] => None,
+            [true, true] => Some(None),
+            [gone, _] => Some(Some(usize::from(gone))),
+        }
+    }
+}
+
 /// A tag battle's mode (SURVIVAL too: its records keep two members, 0x3C1620 refills both; PRACTICE: two a side, as
 /// seen in PCSX2).
 fn tag(mode: u32) -> bool {
-    matches!(mode, ARCADE | VS | TIME_ATTACK | SURVIVAL | PRACTICE | DEMO)
+    matches!(mode, ARCADE | VS | TEAM | TIME_ATTACK | SURVIVAL | PRACTICE | DEMO)
 }
 fn ladder_mode(mode: u32) -> bool {
     matches!(mode, ARCADE | TIME_ATTACK | ONE_ARCADE)
@@ -675,8 +744,8 @@ impl Run {
             humans,
             ladder: vec![],
             fight: 0,
-            member: [0; 2],
             health: [None; 2],
+            battle: Box::default(),
             wins: [0; 2],
             frames: 0,
             stage: pick(&d.pool(progress), seed).unwrap_or(0),
@@ -698,6 +767,9 @@ impl Run {
             run.teams[1] = cpu_team(d, roster, progress.stage, &run.teams[0], n, false, seed);
         }
         run.apart(roster);
+        if mode == TEAM {
+            run.battle = Box::new(Battle::new(&run.teams));
+        }
         run
     }
 
@@ -745,7 +817,8 @@ impl Run {
         let cpu = self.ladder.get(self.fight).filter(|_| self.humans.contains(&false));
         let side = |k: usize| match cpu {
             Some((t, _)) if !self.humans[k] => t.first().copied().unwrap_or((0, 0)),
-            _ => self.teams[k].get(self.member[k]).or(self.teams[k].first()).copied().unwrap_or((0, 0)),
+            _ if self.mode == TEAM => self.battler(k, 0).unwrap_or((0, 0)),
+            _ => self.teams[k].first().copied().unwrap_or((0, 0)),
         };
         // the CPU's profile (0x380120): the DIFFICULTY option and the fight's number (0..7); TIME ATTACK at NORMAL;
         // SURVIVAL by the streak
@@ -797,8 +870,38 @@ impl Run {
         self.mode == TIME_ATTACK
     }
 
+    /// TEAM BATTLE: side `k`'s lead (`m` 0) or partner (1), if it has one.
+    fn battler(&self, k: usize, m: usize) -> Option<(usize, usize)> {
+        self.teams[k].get(self.battle.pair[k][self.battle.lead[k] ^ m]?).copied()
+    }
+
+    /// TEAM BATTLE: each team's size and how many of it are beaten.
+    pub fn team(&self) -> Option<[(usize, usize); 2]> {
+        (self.mode == TEAM).then(|| [0, 1].map(|k| (self.teams[k].len(), self.battle.out[k].len())))
+    }
+
+    /// TEAM BATTLE: each side's members for the VS screen's faces (0x3C3DC0): who (None: RANDOM's, not fought yet), beaten.
+    pub fn faces(&self) -> [Vec<VsFace>; 2] {
+        let b = &self.battle;
+        [0, 1].map(|k| {
+            let member = |(m, &who): (usize, &(usize, usize))| {
+                let out = b.out[k].contains(&m);
+                ((m < b.known[k] || out || b.pair[k].contains(&Some(m))).then_some(who), out)
+            };
+            if self.mode == TEAM {
+                self.teams[k].iter().enumerate().map(member).collect()
+            } else {
+                vec![]
+            }
+        })
+    }
+
     /// The tag partners of this fight (None: one on one); a solo side's ([`Run::solo`]) its own fighter.
     pub fn bench(&self) -> Option<[(usize, usize); 2]> {
+        if self.mode == TEAM {
+            let partner = |k| self.battler(k, 1).or(self.battler(k, 0));
+            return Some([partner(0)?, partner(1)?]);
+        }
         let team = |k: usize| self.ladder.get(self.fight).filter(|_| !self.humans[k]).map_or(&self.teams[k], |c| &c.0);
         let partner = |k: usize| team(k).get(1).or(team(k).first().filter(|_| self.solo()[k]));
         tag(self.mode).then_some([*partner(0)?, *partner(1)?])
@@ -810,8 +913,12 @@ impl Run {
         self.bench().map(|bench| bench.map(|(c, k)| roster.characters.get(c).and_then(|ch| ch.costumes.get(k).or(ch.costumes.first())).copied().unwrap_or(0)))
     }
 
-    /// The tag arcade's final (0x3AE210, settings +0x1A 1, fight 8): the CPU's Unknown fights the tag battle alone.
+    /// The tag arcade's final (0x3AE210, settings +0x1A 1, fight 8): the CPU's Unknown fights the tag battle alone; TEAM
+    /// BATTLE's last of a team too.
     pub fn solo(&self) -> [bool; 2] {
+        if self.mode == TEAM {
+            return [0, 1].map(|k| self.battler(k, 1).is_none());
+        }
         let last = matches!(self.mode, ARCADE | TIME_ATTACK) && self.fight + 1 == self.ladder.len();
         std::array::from_fn(|k| last && !self.humans[k])
     }
@@ -837,13 +944,27 @@ impl Run {
     /// final fight one round (settings +0x1E = 0); Team Battle and Survival one round a match.
     pub fn rules(&self, round_frames: &[u32]) -> (u32, Option<u32>) {
         let last = ladder_mode(self.mode) && self.fight + 1 == self.ladder.len();
-        let rounds = if last || matches!(self.mode, SURVIVAL) { 1 } else { self.options[1] as u32 + 1 };
+        // (a replay of TEAM BATTLE from before its pairs keeps its rounds)
+        let rounds = if last || self.mode == SURVIVAL || self.battle.pair != [[None; 2]; 2] { 1 } else { self.options[1] as u32 + 1 };
         (rounds.clamp(1, 5), round_frames.get(self.options[2]).copied())
     }
 
-    /// The match is over (`winner`: side; `health`, `max`: the fighters' at the end, 16.16): what comes next.
+    /// The match is over (`winner`: side; `health`, `max`: the fighters' at the end, 16.16; `active`: which of a tag
+    /// battle's members each was): what comes next.
     #[allow(clippy::too_many_arguments)]
-    pub fn after(mut self, d: &Data, roster: &Roster, progress: &mut Progress, winner: Option<usize>, health: [i32; 2], max: [i32; 2], tag: Option<Members>, frames: u32, seed: &mut u32) -> Next {
+    pub fn after(
+        mut self,
+        d: &Data,
+        roster: &Roster,
+        progress: &mut Progress,
+        winner: Option<usize>,
+        health: [i32; 2],
+        max: [i32; 2],
+        tag: Option<Members>,
+        active: [usize; 2],
+        frames: u32,
+        seed: &mut u32,
+    ) -> Next {
         self.frames = frames;
         let h = self.human().unwrap_or(0);
         let won = winner == Some(h);
@@ -920,25 +1041,21 @@ impl Run {
                 Next::Screen(Page::SurvivalResults { record, place, out: None, then: Box::new(then) })
             }
             TEAM => {
-                // the loser's next member comes in; the winner stays, 15 % of its full health back (0x3C1620)
-                let Some(w) = winner else { return Next::Fight(Box::new(self)) };
                 let refill = d.raw["team_battle"]["refill_percent"].as_i64().unwrap_or(15) as i32;
-                self.health[w] = Some((health[w] + max[w] * refill / 100).min(max[w]));
-                self.health[1 - w] = None;
-                self.member[1 - w] += 1;
-                if self.member[1 - w] < self.teams[1 - w].len() {
-                    return Next::Fight(Box::new(self));
+                self.battle.after(self.teams.each_ref().map(Vec::len), winner, active, tag.as_ref(), refill);
+                if let Some(winner) = self.battle.over() {
+                    progress.played(d, None);
+                    return Next::Screen(Page::TeamResults { run: Box::new(self), winner, scroll: [0; 2], out: None });
                 }
-                progress.played(d, None);
-                let text = if self.humans[1] {
-                    format!("{}P WINS", w + 1)
-                } else if w == 0 {
-                    "YOU WIN".into()
-                } else {
-                    "YOU LOSE".into()
-                };
-                // (BGM 2 "RESULT": state 0x14 at 0x35B340)
-                Next::Screen(Page::Message { lines: vec!["TEAM BATTLE".into(), text], frame: 0, then: Box::new(Page::Menu { cursor: 0, scroll: 0, idle: 0 }), music: Some(2) })
+                for k in 0..2 {
+                    let at = |m: usize| self.battle.carry[k][self.battle.lead[k] ^ m];
+                    self.health[k] = at(0).map(|c| c.0);
+                    // (a member coming in: full, `Game::start_tag` keeps it within its own)
+                    self.carry[k] = Some([0, 1].map(|m| at(m).unwrap_or((i32::MAX, i32::MAX))));
+                }
+                self.fight += 1;
+                self.stage = pick(&d.pool(progress), seed).unwrap_or(self.stage);
+                Next::Fight(Box::new(self))
             }
             // VS BATTLE, 1 ON 1 VS: the tally, both pick again
             _ => {
@@ -1168,6 +1285,14 @@ pub enum Page {
         out: Option<u32>,
         then: Box<Page>,
     },
+    /// TEAM BATTLE RESULT (0x3B6C68) over the last fight's arena: the winner (None: a draw), its rows'
+    /// scroll and where it goes, the frame its fade out started.
+    TeamResults {
+        run: Box<Run>,
+        winner: Option<usize>,
+        scroll: [i32; 2],
+        out: Option<u32>,
+    },
     /// THEATER (screen 0xC): its rows and cells, the cursor's [row, cell].
     Theater {
         cursor: [usize; 2],
@@ -1239,8 +1364,12 @@ pub struct Side {
     pub player: Option<usize>,
     pub cursor: usize,
     pub picks: Team,
-    /// How many it picks (Team Battle: up to 8, START ends).
+    /// How many it picks (TEAM BATTLE: 1 to 8, chosen first).
     pub need: usize,
+    /// TEAM BATTLE: it chooses its team's size (0x3CA470's state 4).
+    pub sizing: bool,
+    /// TEAM BATTLE: START was pressed with this many picked, RANDOM takes the rest (+0x5E, +0x5C).
+    pub rest: Option<usize>,
     pub done: bool,
     /// The select's frame of its last pick.
     pub since: u32,
@@ -1269,7 +1398,7 @@ impl Select {
     pub fn new(mode: u32, d: &Data, tally: Option<[u32; 2]>) -> Self {
         // (Tekken Bowl: a team too, its second the strike's partner and in the records, 0x3E99C0, 0x3F1408)
         let need = match mode {
-            TEAM => 8,
+            TEAM => 4,
             // (Tekken Ball: a pair, its second the partner in 2 ON 2)
             m if tag(m) || m == BOWL || m == BALL => 2,
             _ => 1,
@@ -1279,7 +1408,7 @@ impl Select {
         let memory = progress().cursors;
         let first = |k: usize| memory[k][0].unwrap_or(int(&d.raw["select"]["start_slots"][k])).min(d.slots.len().saturating_sub(1));
         let p2 = matches!(mode, VS | ONE_VS);
-        let side = |player: Option<usize>, k: usize| Side { player, cursor: first(k), picks: vec![], need, done: false, since: 0 };
+        let side = |player: Option<usize>, k: usize| Side { player, cursor: first(k), picks: vec![], need, sizing: mode == TEAM && player.is_some(), rest: None, done: false, since: 0 };
         let mut sides = [side(Some(0), 0), side(p2.then_some(1), 1)];
         // practice: P1 picks the dummy's team too
         if mode == PRACTICE {
@@ -1355,6 +1484,7 @@ impl Select {
         if matches!(self.mode, TEAM | BOWL | BALL | FORCE) && player == 1 && key == Key::Start && self.sides[1].player.is_none() {
             sfx::play(sound(d, "start"));
             self.sides[1].player = Some(1);
+            self.sides[1].sizing = self.mode == TEAM;
             return None;
         }
         let Some(s) = self.side_of(player) else {
@@ -1363,11 +1493,37 @@ impl Select {
                 && let Some(s) = (0..2).rev().find(|&s| self.sides[s].player == Some(player) && self.sides[s].done)
             {
                 self.sides[s].done = false;
-                self.sides[s].picks.pop();
+                if self.sides[s].rest.take().is_none() {
+                    self.sides[s].picks.pop();
+                }
                 self.done = 0;
             }
             return None;
         };
+        // the team's size first (0x3CB148): left and right, a button on to the picks; the CPU's team is as big
+        if self.sides[s].sizing {
+            let side = &mut self.sides[s];
+            match key {
+                Key::Left | Key::Right => {
+                    side.need = if key == Key::Left { side.need - 1 } else { side.need + 1 }.clamp(1, 8);
+                    sfx::play(sound(d, "cursor"));
+                }
+                Key::Start | Key::Button(_) => {
+                    side.sizing = false;
+                    sfx::play(sound(d, "decide"));
+                }
+                Key::Back => {
+                    sfx::play(sound(d, "cancel"));
+                    return (s == 0).then_some(Page::Menu { cursor: 0, scroll: 0, idle: 0 });
+                }
+                Key::Up | Key::Down => {}
+            }
+            let need = self.sides[s].need;
+            if let Some(cpu) = self.sides.iter_mut().find(|o| o.player.is_none()) {
+                cpu.need = need;
+            }
+            return None;
+        }
         let side = &mut self.sides[s];
         let visible = |slot: usize| d.slots.get(slot).is_some_and(|sl| !hidden(d, roster, progress, slot) && sl.character.is_none_or(|c| roster.by_id(c).is_some()));
         match key {
@@ -1390,9 +1546,9 @@ impl Select {
                     side.cursor = at;
                 }
             }
-            Key::Start if self.mode == TEAM && !side.picks.is_empty() => {
+            Key::Start if self.mode == TEAM => {
                 sfx::play(sound(d, "last_pick"));
-                side.done = true;
+                (side.rest, side.done) = (Some(side.picks.len()), true);
             }
             Key::Button(_) | Key::Start => {
                 // (the pad's raw bits as 0x3C9ED8 reads them: square, triangle, cross, circle, a shoulder, START)
@@ -1403,6 +1559,11 @@ impl Select {
                 self.take(s, button, d, roster, progress)?;
             }
             Key::Back => {
+                if self.mode == TEAM {
+                    sfx::play(sound(d, "cancel"));
+                    side.sizing = side.picks.pop().is_none();
+                    return None;
+                }
                 if side.picks.pop().is_none() && s == 0 {
                     sfx::play(sound(d, "cancel"));
                     return Some(Page::Menu { cursor: 0, scroll: 0, idle: 0 });
@@ -1484,7 +1645,6 @@ impl Select {
                         break;
                     }
                 }
-                self.sides[k].done |= self.mode == TEAM;
             }
         }
     }
@@ -1495,7 +1655,8 @@ impl Select {
         // character (shortcut: what the original does then is not decoded), in a costume of a button drawn at random
         // (0x3CA070: rand() % 5 of square, triangle, a tag button, cross, circle); all its picks on that frame, as the
         // PS2 does
-        if self.online.is_none() && d.raw["select"]["timer"]["frames"].as_u64().is_some_and(|t| u64::from(self.frame) >= t) {
+        // (none in TEAM BATTLE, its select has no clock)
+        if self.online.is_none() && self.mode != TEAM && d.raw["select"]["timer"]["frames"].as_u64().is_some_and(|t| u64::from(self.frame) >= t) {
             self.finish(d, roster, progress, seed);
         }
         let ready = self.sides.iter().all(|s| s.player.is_none() || s.done);
@@ -1515,8 +1676,16 @@ impl Select {
             run.apart(roster);
             return Some(*run);
         }
+        // (START's: the rest of a team at random)
+        let known = self.sides.each_ref().map(|x| x.rest.unwrap_or(x.picks.len()));
+        for side in self.sides.iter_mut().filter(|x| x.rest.is_some()) {
+            side.picks.extend(cpu_team(d, roster, progress.stage, &side.picks, side.need - side.picks.len(), false, seed));
+        }
         let teams = [self.sides[0].picks.clone(), if self.sides[1].player.is_some() { self.sides[1].picks.clone() } else { vec![] }];
         let mut run = Run::new(d, roster, progress, self.mode, teams, seed);
+        if self.mode == TEAM {
+            run.battle.known = known;
+        }
         if let Some(t) = self.tally {
             run.wins = t;
         }
@@ -1858,6 +2027,19 @@ impl Front {
                 _ => None,
             },
             Page::GameOver { .. } => None,
+            Page::TeamResults { run, scroll, out, .. } => {
+                let n = run.battle.log.len();
+                match key {
+                    Key::Start | Key::Button(_) if out.is_none() => *out = Some(self.frame),
+                    // (its rows up and down once all stand, 0x3B6E28)
+                    Key::Up | Key::Down if self.frame >= team_rows(n).1 && scroll[0] == scroll[1] => {
+                        let to = scroll[1] + if key == Key::Up { TEAM_ROW } else { -TEAM_ROW };
+                        scroll[1] = to.clamp(0, TEAM_ROW * n.saturating_sub(3) as i32);
+                    }
+                    _ => {}
+                }
+                None
+            }
             Page::SurvivalResults { out, .. } => {
                 if out.is_none() && matches!(key, Key::Start | Key::Button(_)) {
                     *out = Some(self.frame);
@@ -2067,6 +2249,17 @@ impl Front {
                     self.page = Page::GameOver { frame: 0 };
                 }
             }
+            Page::TeamResults { run, scroll, out, .. } => {
+                let (n, f) = (run.battle.log.len(), self.frame - 1);
+                if let Some(k) = (0..n).find(|&k| f == team_rows(k + 1).0) {
+                    sfx::play(if k + 1 == n { 5 } else { 4 });
+                }
+                scroll[0] += (scroll[1] - scroll[0]).clamp(-8, 8);
+                if out.is_some_and(|o| f >= o + int(&d.raw["survival_results"]["fade"]) as u32) {
+                    self.page = Page::Menu { cursor: 0, scroll: 0, idle: 0 };
+                    self.frame = 0;
+                }
+            }
             Page::SurvivalResults { record, out, then, .. } => {
                 let r = &d.raw["survival_results"];
                 let f = self.frame - 1;
@@ -2218,8 +2411,12 @@ impl Front {
                 chrome(painter, v, art, d, &text, num(&c["x"]), num(&c["y"]), None, 10.0);
             }
             Page::GameOver { .. } => banner_at(painter, v, art, d, &d.raw["arcade"]["continue"]["game_over"], 0),
-            Page::SurvivalResults { record, place, out, .. } => {
-                draw_survival_results(painter, v, art, d, record.score, *place, self.frame);
+            Page::SurvivalResults { out, .. } | Page::TeamResults { out, .. } => {
+                match &self.page {
+                    Page::SurvivalResults { record, place, .. } => draw_survival_results(painter, v, art, d, record.score, *place, self.frame),
+                    Page::TeamResults { run, winner, scroll, .. } => draw_team_results(painter, v, art, d, roster, run, *winner, scroll[0], self.frame),
+                    _ => {}
+                }
                 // (out to black, 0x3C4AF8)
                 if let Some(from) = *out {
                     let k = (self.frame.saturating_sub(from) * 255 / int(&d.raw["survival_results"]["fade"]).max(1) as u32).min(255);
@@ -2323,7 +2520,7 @@ impl Front {
             // CONTINUE? (0x35AF14), SURVIVAL RESULTS (0x3C4AE0), a new record's name entry (0x3C8CD8); GAME OVER
             // stops the music (0x35B170)
             Page::Continue { .. } => Some(8),
-            Page::SurvivalResults { .. } => Some(2),
+            Page::SurvivalResults { .. } | Page::TeamResults { .. } => Some(2),
             Page::NameEntry { .. } => Some(5),
             Page::Message { music, .. } => *music,
             _ => None,
@@ -3184,9 +3381,9 @@ fn small_in(painter: &egui::Painter, v: &View, art: &Art, d: &Data, colour: Opti
 /// side that took them, RANDOM's showing its roll); each side's name plates (0x3CC3E0) and "1ST"; the timer
 /// (0x3CC190, blinking in its last seconds); the cursors, pulsing (0x3CC9E0), with their tags; the screen darkening
 /// to the fight. Each side's 3D characters ([`Posers`]) stand between the lightning and the rest.
-/// QUICK SELECT on (and its layout in the data): the select without its lightning, frame, 3D characters or timer.
-fn quick_select(d: &Data, p: &Progress) -> bool {
-    p.setting(d, QUICK_ROW) == 1 && d.raw["select"]["quick"].is_object()
+/// QUICK SELECT on, or TEAM BATTLE, always so (and its layout in the data): the select without its lightning, frame, 3D characters or timer.
+fn quick_select(d: &Data, p: &Progress, mode: u32) -> bool {
+    (p.setting(d, QUICK_ROW) == 1 || mode == TEAM) && d.raw["select"]["quick"].is_object()
 }
 
 /// QUICK SELECT's own layer (`select.quick`): the mode's title centred by its width (0x3BBC40), the white lines fading
@@ -3209,6 +3406,62 @@ fn draw_quick_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, mod
     }
 }
 
+/// TEAM BATTLE's line over side `k`'s row of faces, in the middle of its half (0x3BE7D0).
+fn centred_in(painter: &egui::Painter, v: &View, art: &Art, d: &Data, text: &str, k: usize, colour: Option<usize>) {
+    let w = chrome(&painter.with_clip_rect(Rect::NOTHING), v, art, d, text, 0.0, 0.0, None, 4.0);
+    chrome(painter, v, art, d, text, ((W / 2.0 - w) / 2.0).floor() + W / 2.0 * k as f32, 298.0, colour, 4.0);
+}
+
+/// TEAM BATTLE's select (0x3BE118, 0x3BE3F0; positions as PCSX2 shows them): each side's team a row of faces, "?" for
+/// those to pick, RANDOM's for the CPU's and START's; first its size, 1 to 8.
+fn draw_team_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &Roster, p: &Progress, s: &Select) {
+    let fr = &d.raw["select"]["quick"]["faces"]["frame"];
+    let pulse = ((std::f32::consts::TAU * s.frame as f32 / num(&fr["period"]).max(1.0)).sin().abs() * 256.0).min(255.0) as u8;
+    let half = Color32::from_black_alpha(128);
+    for (k, side) in s.sides.iter().enumerate() {
+        let x0 = W / 2.0 * k as f32;
+        Art::shade(painter, v, sv([x0 + 38.0, 300.0, 244.0, 124.0]), [half, half, Color32::TRANSPARENT, Color32::TRANSPARENT]);
+        for m in 0..side.need {
+            let (x, y) = (x0 + 44.0 + 60.0 * (m % 4) as f32, 306.0 + 60.0 * (m / 4) as f32);
+            let file = match side.picks.get(m) {
+                Some(&q) => d.picture(&["select", "faces", &body_of(d, roster, q).to_string()]),
+                None if side.player.is_none() || side.rest.is_some() => d.picture(&["select", "random_face"]),
+                None => d.picture(&["select", "locked_face"]),
+            };
+            if !side.sizing {
+                lit(painter, v, art, &file, [x, y, 51.0, 52.0], 128.0);
+            }
+            let current = !side.sizing && !side.done && side.player.is_some() && m == side.picks.len();
+            for b in fr["bars"].as_array().into_iter().flatten() {
+                let [rx, ry, rw, rh] = sv([x + num(&b[0]), y + num(&b[1]), num(&b[2]), num(&b[3])]);
+                painter.rect_filled(v.rect(rx, ry, rw, rh), 0.0, Color32::from_gray(if current { pulse } else { 128 }));
+            }
+        }
+        if side.player.is_none() {
+            continue;
+        }
+        if side.sizing {
+            let bar = x0 + 75.0 + 21.0 * (side.need - 1) as f32;
+            let [rx, ry, rw, rh] = sv([bar, 341.0, 21.0, 5.0]);
+            painter.rect_filled(v.rect(rx, ry, rw, rh), 0.0, Color32::from_rgb(222, 220, 0));
+            let mut x = x0 + 75.0;
+            for n in 1..=8 {
+                x = chrome(painter, v, art, d, &n.to_string(), x, 340.0, Some(if n == side.need { blinking(s.frame) } else { 10 }), 5.0);
+            }
+            chrome(painter, v, art, d, &side.need.to_string(), x0 + 68.0, 386.0, Some(7), 5.0);
+            chrome(painter, v, art, d, if side.need > 1 { "PLAYERS" } else { "PLAYER" }, x0 + 108.0, 386.0, Some(7), 5.0);
+            chrome(painter, v, art, d, "ON TEAM", x0 + 85.0, 416.0, Some(7), 5.0);
+        } else if side.done {
+            centred_in(painter, v, art, d, "PLEASE WAIT", k, Some(19));
+        } else if let Some(c) = quick_hover(d, roster, p, s, k).and_then(|c| c.or_else(|| s.roll(d, roster, p, k))) {
+            let mine = side.picks.iter().any(|q| roster.characters.get(q.0).is_some_and(|x| x.id == c));
+            let name = d.raw["select"]["quick"]["names"]["texts"][c * 8].as_str().unwrap_or_default();
+            centred_in(painter, v, art, d, if mine { "SELECTED" } else { name }, k, Some(if mine { 10 } else { blinking(s.frame) }));
+        }
+    }
+    chrome(painter, v, art, d, "VS", 288.0, 370.0, Some(2), 7.0);
+}
+
 /// QUICK SELECT: the body under side `k`'s cursor (None on RANDOM), if it has a cursor (0x3BECC0, 0x3CBE88).
 fn quick_hover(d: &Data, roster: &Roster, p: &Progress, s: &Select, k: usize) -> Option<Option<usize>> {
     let side = s.sides.get(k).filter(|side| !side.done)?;
@@ -3218,11 +3471,20 @@ fn quick_hover(d: &Data, roster: &Roster, p: &Progress, s: &Select, k: usize) ->
 
 fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &Roster, p: &Progress, s: &Select) {
     let sel = &d.raw["select"];
-    let quick = quick_select(d, p);
+    let quick = quick_select(d, p, s.mode);
     if quick {
         // (no arena behind it, 0x3D9410: the options' backdrop, as PCSX2 shows it)
-        options_backdrop(painter, v, art, d, num(&d.raw["menu"]["dim"]));
+        if s.mode == TEAM {
+            image(painter, v, art, &d.picture(&["title", "picture"]), [0.0, 0.0, W, H], ps2(num(&d.raw["menu"]["dim"])).0);
+            team_backdrop(painter, v, d, 1000);
+        } else {
+            options_backdrop(painter, v, art, d, num(&d.raw["menu"]["dim"]));
+        }
         draw_quick_select(painter, v, art, d, s.mode);
+    }
+    let team = quick && s.mode == TEAM;
+    if team {
+        draw_team_select(painter, v, art, d, roster, p, s);
     }
     let l = &sel["lightning"];
     let pics: Vec<&str> = l["pictures"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
@@ -3247,7 +3509,7 @@ fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &
     // QUICK SELECT's members' faces (0x3BECC0, `quick.faces`): each side's picks in grey frames, then the face under its
     // cursor (darker on the first pick's character) in a frame pulsing by the frame, then the random face unframed (1
     // ON 1: the first member alone)
-    if quick {
+    if quick && !team {
         let f = &sel["quick"]["faces"];
         let fr = &f["frame"];
         let members = if matches!(s.mode, ONE_ARCADE | ONE_VS) { 1 } else { 2 };
@@ -3306,7 +3568,7 @@ fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &
         let list = shown(k);
         // QUICK SELECT: no plates but the members' names at the lines' points (0x3BEAB0), side 0's ending there, side
         // 1's from there; the member being picked blinking, the cursor on the first pick's character SELECTED
-        if quick {
+        if quick && !team {
             let (q, nm) = (&sel["quick"], &sel["quick"]["names"]);
             let side = &s.sides[k];
             let one = matches!(s.mode, ONE_ARCADE | ONE_VS);
@@ -3373,7 +3635,7 @@ fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &
     let level = cursor_level(d, s.frame);
     let r = &sel["cursor_rect"];
     for (k, side) in s.sides.iter().enumerate().rev() {
-        let (Some(player), false, Some(slot)) = (side.player, side.done, d.slots.get(side.cursor)) else { continue };
+        let (Some(player), false, Some(slot)) = (side.player, side.done || side.sizing, d.slots.get(side.cursor)) else { continue };
         let (x, y) = (slot.x, slot.y + dy);
         lit(painter, v, art, sel["cursors"][k].as_str().unwrap_or_default(), [x + num(&r[0]), y + num(&r[1]), num(&r[2]), num(&r[3])], level);
         let tag = if player == k { d.picture(&["select", "tags", &k.to_string()]) } else { d.picture(&["select", "tags", "6"]) };
@@ -3387,11 +3649,16 @@ fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &
         if side.player.is_none() && f & int(&ins["show_mask"]) as u32 != 0 {
             let text = ins["texts"][usize::from(f & int(&ins["second_mask"]) as u32 != 0)].as_str().unwrap_or_default();
             let x = num(&ins["x"][k]) - num(&ins["measure"]) * text.chars().count() as f32 / 2.0;
+            if team {
+                centred_in(painter, v, art, d, text, k, Some(17));
+                continue;
+            }
             let top = num(&ins["y"]) - num(&d.raw["fonts"]["small"]["glyph"][1]) - 2.0;
             small_in(painter, v, art, d, Some(int(&ins["colour"])), text, x, top, Color32::WHITE);
         }
-        if side.player.is_some() && s.mode == TEAM {
-            small(painter, v, art, d, &format!("{}P  {} / 8", k + 1, side.picks.len()), if k == 0 { 120.0 } else { 520.0 }, 286.0, Color32::WHITE);
+        if side.player.is_some() && s.mode == TEAM && !team {
+            // (an older pack)
+            small(painter, v, art, d, &format!("{}P  {} / {}", k + 1, side.picks.len(), side.need), if k == 0 { 120.0 } else { 520.0 }, 286.0, Color32::WHITE);
         }
     }
     if let Some(t) = s.tally {
@@ -3468,7 +3735,7 @@ impl Posers {
     /// on.
     pub fn step(&mut self, assets: &ok_pak_assets::Assets, d: &Data, roster: &Roster, s: &Select) {
         let progress = &if s.online.is_some() { Progress::online() } else { progress() };
-        let wanted = if d.raw["select"]["models"].is_object() && !quick_select(d, progress) { s.posers(d, roster, progress) } else { vec![] };
+        let wanted = if d.raw["select"]["models"].is_object() && !quick_select(d, progress, s.mode) { s.posers(d, roster, progress) } else { vec![] };
         let before = self.shown.len();
         self.shown.retain(|m| wanted.iter().any(|w| w.0 == m.slot && w.1 == m.record));
         let mut moved = self.shown.len() != before;
@@ -3722,8 +3989,6 @@ pub fn ranking_view(d: &Data, frame: u32) -> Option<tekken_sim::camera::View> {
 /// partner low in front, sliding `steps` frames in from the sides with their edges faded (2P's mirrored), "VS" at the
 /// foot; Force's: the player and the stage card (its number and name). An older pack's: the menus' flame, OpenKumite's
 /// places.
-// shortcut: the arcade's STAGE n / FINAL texts and the special portraits (0x3C3948's bodies 0x32 and 0x7B, over the
-// blue flame) are not drawn: "VS" for every mode, as before; TEAM BATTLE's `team_dy` is not applied
 pub fn draw_vs(painter: &egui::Painter, v: &View, art: &Art, roster: &Roster, setup: &FightSetup, extra: &crate::menu::VsExtra, frame: u32) {
     let Some(d) = roster.ttt.as_deref() else { return };
     let vs = &d.raw["vs"];
@@ -3738,13 +4003,26 @@ pub fn draw_vs(painter: &egui::Painter, v: &View, art: &Art, roster: &Roster, se
     }
     let [pw, ph] = [num(&vs["portrait"][0]), num(&vs["portrait"][1])];
     for k in 0..if extra.force.is_some() { 1 } else { 2 } {
-        let team: Vec<(usize, usize)> = [Some(setup.players[k]), extra.bench.map(|b| b[k])].into_iter().flatten().collect();
+        let team: Vec<(usize, usize)> = [Some(setup.players[k]), extra.bench.map(|b| b[k]).filter(|_| !extra.solo[k])].into_iter().flatten().collect();
+        let (alone, battle) = (team.len() == 1, !extra.faces[k].is_empty());
         for (j, m) in team.iter().enumerate() {
             let id = roster.characters.get(m.0).map_or(0, |c| c.costumes.get(m.1).map_or(c.id, |&r| d.body(r, c.id)));
             let file = d.picture(&["select", "portraits", &id.to_string()]);
             let at = &vs["places"][k][j];
             if at.is_array() {
-                let (x, y) = (num(&at[0]) + num(&at[1]) * step, num(&at[2]) + num(&at[3]) * step);
+                let (mut x, mut y) = (num(&at[0]) + num(&at[1]) * step, num(&at[2]) + num(&at[3]) * step);
+                if !alone {
+                    y += if battle { num(&vs["team_dy"][j]) } else { 0.0 };
+                } else if id == int(&d.raw["arcade"]["boss"]) && !battle {
+                    // Unknown behind her wolf and its blue flame, added (0x3C3948), where a partner stands
+                    let r = [[-361.0 + 38.0 * step, 708.0 - 38.0 * step][k], 20.0 + 3.0 * step, 292.0, 391.0];
+                    feathered(painter, v, art, "182_000.png", r, num(&vs["feather"]), k == 1);
+                    image(painter, v, art, "182_001.png", if k == 1 { [r[0] + r[2], r[1], -r[2], r[3]] } else { r }, additive(Color32::WHITE));
+                    let at = &vs["places"][k][1];
+                    (x, y) = (num(&at[0]) + num(&at[1]) * step, num(&at[2]) + num(&at[3]) * step);
+                } else {
+                    (x, y) = ([-350.0 + 38.0 * step, 800.0 - 38.0 * step][k], 156.0 - 3.0 * step);
+                }
                 feathered(painter, v, art, &file, [x, y, pw, ph], num(&vs["feather"]), k == 1);
                 continue;
             }
@@ -3753,6 +4031,15 @@ pub fn draw_vs(painter: &egui::Painter, v: &View, art: &Art, roster: &Roster, se
             let (off, y) = if j == 0 { (120.0 - slide, 40.0) } else { (10.0 - slide, 190.0) };
             let x = if k == 0 { off } else { W - off };
             image(painter, v, art, &file, [x, y, if k == 0 { 188.0 } else { -188.0 }, 256.0], Color32::WHITE);
+        }
+    }
+    // TEAM BATTLE: both teams' faces once the portraits stand (0x3C3DC0), from the middle outwards, from the fifth on a
+    // second row; the beaten dark
+    for (k, faces) in extra.faces.iter().enumerate().filter(|_| step >= num(&vs["steps"])) {
+        for (m, &(who, beaten)) in faces.iter().enumerate() {
+            let file = who.map_or_else(|| d.picture(&["select", "random_face"]), |q| d.picture(&["select", "faces", &body_of(d, roster, q).to_string()]));
+            let at = 40.0 * (m % 4) as f32;
+            framed_face(painter, v, art, d, &file, [if k == 0 { 150.0 - at } else { 450.0 + at }, 350.0 + 40.0 * (m / 4) as f32], true, beaten);
         }
     }
     // not two players: the mode's texts (0x3C410C, `vs.texts`): STAGE and the fight's number, FINAL over STAGE, FIGHT
@@ -4606,6 +4893,116 @@ fn draw_survival_results(painter: &egui::Painter, v: &View, art: &Art, d: &Data,
     }
 }
 
+/// The result screens' backdrop in TEAM BATTLE's gold (0x440748's third), under its select too.
+fn team_backdrop(painter: &egui::Painter, v: &View, d: &Data, frames: usize) {
+    let b = &d.raw["survival_results"]["backdrop"];
+    result_backdrop(painter, v, &serde_json::json!({ "fade": b["fade"], "middle": b["middle"], "colour": [255, 192, 0, b["colour"][3]] }), frames);
+}
+
+/// TEAM BATTLE RESULT's rows are this far apart.
+const TEAM_ROW: i32 = 80;
+
+/// TEAM BATTLE RESULT (0x3B6C68): the frame the `n`th fight's row stands (40 frames after the one before, 23 to slide in),
+/// and the one all stand of `n` (three rows' places at least).
+fn team_rows(n: usize) -> (u32, u32) {
+    let stands = |n: usize| 40 * n as u32 + 23;
+    (stands(n), stands(n.max(3)))
+}
+
+/// The body of a team's member (roster index, costume).
+fn body_of(d: &Data, roster: &Roster, m: (usize, usize)) -> usize {
+    roster.characters.get(m.0).map_or(0, |c| c.costumes.get(m.1).map_or(c.id, |&r| d.body(r, c.id)))
+}
+
+/// A face at [x, y] in its grey frame (0x3CC078), 51 x 52 or 36 x 37 (`small`), `beaten` dark.
+#[allow(clippy::too_many_arguments)]
+fn framed_face(painter: &egui::Painter, v: &View, art: &Art, d: &Data, file: &str, [x, y]: [f32; 2], small: bool, beaten: bool) {
+    let [w, h] = if small { [36.0, 37.0] } else { [51.0, 52.0] };
+    let frame = d.raw["ranking"]["face_frame"].as_str().or(d.raw["select"]["cursor"].as_str()).unwrap_or_default();
+    image(painter, v, art, frame, [x - 2.0, y - 2.0, w + 4.0, h + 4.0], Color32::WHITE);
+    lit(painter, v, art, file, [x, y, w, h], if beaten { 48.0 } else { 128.0 });
+}
+
+/// TEAM BATTLE RESULT (0x3B6C68) `frame` into it over the arena: a row a fight, sliding in from both sides and moving up,
+/// `scroll`ed once all stand; the score, the draws and both teams' faces as far as the rows stand; then who won.
+#[allow(clippy::too_many_arguments)]
+fn draw_team_results(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &Roster, run: &Run, winner: Option<usize>, scroll: i32, frame: u32) {
+    team_backdrop(painter, v, d, frame as usize);
+    chrome(painter, v, art, d, "TEAM BATTLE RESULT", 135.0, 40.0, Some(15), 5.0);
+    let face = |m: (usize, usize)| d.picture(&["select", "faces", &body_of(d, roster, m).to_string()]);
+    let log = &run.battle.log;
+    let all = team_rows(log.len()).1;
+    let rows = painter.with_clip_rect(painter.clip_rect().intersect(v.rect(0.0, 64.0, W, 232.0)));
+    let (mut fell, mut score, mut draws) = ([vec![], vec![]], [0; 2], 0);
+    for (n, (pair, beaten)) in log.iter().enumerate() {
+        let stands = team_rows(n + 1).0;
+        let Some(f) = (frame + 23).checked_sub(stands) else { break };
+        let done = frame >= stands;
+        let (slide, y) = ((12 * f as i32 - 120).min(150), 224 - 2 * (frame.min(all) as i32 - stands as i32).max(0) + scroll);
+        let y = y as f32;
+        for k in 0..2 {
+            let x = if k == 0 { slide - 120 } else { 520 - slide } as f32;
+            // the panel: the side's colour fading out from the middle, grey once the row stands and it lost one
+            let ([r, g, b], a) = if done && beaten[k].is_some() { ([32; 3], 255) } else { ([[0, 0, 192], [192, 0, 0]][k], 223) };
+            let (on, off) = (Color32::from_rgba_unmultiplied(r, g, b, a), Color32::TRANSPARENT);
+            Art::shade(&rows, v, sv([x, y + 10.0, 240.0, 64.0]), if k == 0 { [off, on, off, on] } else { [on, off, on, off] });
+            // (0x43B798: the lead next to the middle, its name first)
+            let members: Vec<usize> = pair[k].iter().flatten().copied().collect();
+            for (j, &m) in members.iter().enumerate() {
+                let Some(&who) = run.teams[k].get(m) else { continue };
+                let dark = done && beaten[k] == Some(m);
+                framed_face(&rows, v, art, d, &face(who), [x + [[183.0, 126.0], [6.0, 63.0]][k][j], y + 16.0], false, dark);
+                let (nx, ny) = if members.len() == 1 { ([-2.0, 120.0][k], 33.0) } else { ([-8.0, 120.0][k], [23.0, 43.0][j]) };
+                let plate = d.raw["hud"]["plates"][body_of(d, roster, who)]["picture"].as_str().unwrap_or_default();
+                sprite(&rows, v, art, plate, x + nx, y + ny, if dark { ps2(48.0).0 } else { Color32::WHITE });
+            }
+        }
+        let dy = ((150 - slide) / 4) as f32;
+        small_in(&rows, v, art, d, Some(0), "FIGHT", 280.0, y + 40.0 + dy - num(&d.raw["fonts"]["small"]["glyph"][1]) - 2.0, Color32::WHITE);
+        chrome(&rows, v, art, d, &(n + 1).to_string(), if n > 8 { 298.0 } else { 310.0 }, y + 60.0 + dy, Some(2), 5.0);
+        if done {
+            match beaten {
+                [Some(_), Some(_)] => draws += 1,
+                [Some(_), None] => score[1] += 1,
+                _ => score[0] += 1,
+            }
+            for k in 0..2 {
+                fell[k].extend(beaten[k]);
+            }
+        }
+    }
+    for k in 0..2 {
+        for (m, &who) in run.teams[k].iter().enumerate() {
+            let x = [250.0 - 34.0 * m as f32, 360.0 + 34.0 * m as f32][k];
+            lit(painter, v, art, &face(who), [x, 340.0, 32.0, 34.0], if fell[k].contains(&m) { 48.0 } else { 128.0 });
+        }
+    }
+    for (text, x, colour) in [(score[0].to_string(), 274.0, 2), ("-".into(), 311.0, 9), (score[1].to_string(), 338.0, 2)] {
+        chrome(painter, v, art, d, &text, x, 332.0, Some(colour), 6.0);
+    }
+    chrome(painter, v, art, d, "DRAW", 284.0, 360.0, Some(14), 4.0);
+    chrome(painter, v, art, d, &draws.to_string(), 308.0, 380.0, Some(2), 4.0);
+    if frame < all {
+        return;
+    }
+    let (text, x) = match winner {
+        None => ("DRAW".to_string(), 232.0),
+        Some(w) if run.humans == [true; 2] => (format!("WINNER P{}", w + 1), 134.0),
+        Some(w) if run.humans[w] => ("YOU WIN".into(), 179.0),
+        Some(_) => ("YOU LOSE".into(), 153.0),
+    };
+    chrome(painter, v, art, d, &text, x, 400.0, Some(if winner.is_none() { 2 } else { blinking(frame) }), 10.0);
+}
+
+/// The text colour of what is chosen: gold and silver by turns, 4 frames each (gp-0x74D8 & 4).
+fn blinking(frame: u32) -> usize {
+    if frame & 4 == 0 {
+        19
+    } else {
+        2
+    }
+}
+
 /// A training entry's line (0x37B8D8, 0x3DD188) under those it names before it (`practice.chain.lines`), the first
 /// `lit` key icons lit (COMBO TRAINING's demo).
 #[allow(clippy::too_many_arguments)]
@@ -5273,11 +5670,36 @@ pub fn hud(painter: &egui::Painter, v: &View, art: &Art, d: &Data, bout: &Bout, 
                 }
             }
         }
+        // TEAM BATTLE: an icon a member (0x3C1F08), the beaten red from the outside in, one beaten now blinking
+        let t = &h["team_icon"];
+        for (i, &(size, out)) in info.team.iter().flatten().enumerate() {
+            let now = out + bout.wins[1 - i] as usize;
+            for k in 0..size {
+                let on = k < now && !(k >= out && bout.phase_frame < 180 && bout.phase_frame / 11 % 2 == 1 && matches!(bout.phase, Phase::RoundOver { .. } | Phase::Result { .. }));
+                let (dx, w) = (num(&t["dx"]) * (size - k) as f32, 20.0);
+                // (side 1's mirrored, from its right edge)
+                let r = if i == 0 { [num(&t["x"][0]) - dx, num(&t["y"]), w, 25.0] } else { [num(&t["x"][1]) + dx + 18.0, num(&t["y"]), -w, 25.0] };
+                image(painter, v, art, t["picture"].as_str().unwrap_or_default(), r, if on { Color32::from_rgb(199, 60, 60) } else { Color32::WHITE });
+            }
+        }
         // the timer (0x3C6738): seconds (t * 6 / 7 - 1) / 60; INFINITY untimed
         timer(painter, v, art, h, (bout.game.round_frames <= 100 * 70).then(|| (fight.clock * 6 / 7).saturating_sub(1) / 60));
         // the ladder modes (0x3BC048): the player's STAGE (FINAL from the last fight, every 32 frames) and the run's
         // time; the other side INSERT COIN / CREDIT, or Time Attack's label
         let top = &h["top"];
+        // TEAM BATTLE (0x3BC304): the mode over the player's bar, INSERT COIN / CREDIT over the CPU's, GAME OVER once it is out
+        if let (Some(team), Some(me)) = (info.team, (0..2).find(|&i| info.humans[i] && !info.humans[1 - i])) {
+            let ins = &d.raw["select"]["insert"];
+            let y = num(&top["y"]) - num(&d.raw["fonts"]["small"]["glyph"][1]) - 2.0;
+            small_in(painter, v, art, d, Some(31), "TEAM BATTLE", num(&top["label_x"][me]), y, Color32::WHITE);
+            let other = 1 - me;
+            if team[other].1 + bout.wins[me] as usize >= team[other].0 {
+                small_in(painter, v, art, d, Some(28), "GAME OVER", [72.0, 424.0][other], y, Color32::WHITE);
+            } else if frame & int(&ins["show_mask"]) as u32 != 0 && !info.quiet {
+                let text = ins["texts"][usize::from(frame & int(&ins["second_mask"]) as u32 != 0)].as_str().unwrap_or_default();
+                small_in(painter, v, art, d, Some(int(&top["insert_colour"])), text, num(&top["insert_x"][other]) - num(&ins["measure"]) * text.chars().count() as f32 / 2.0, y, Color32::WHITE);
+            }
+        }
         if let (Some(stage), Some(me)) = (info.stage, (0..2).find(|&i| info.humans[i] && !info.humans[1 - i])) {
             let (y, small_h) = (num(&top["y"]), num(&d.raw["fonts"]["small"]["glyph"][1]));
             let text_at = |text: &str, x: f32, colour: &str| small_in(painter, v, art, d, Some(int(&top[colour])), text, x, y - small_h - 2.0, Color32::WHITE);
@@ -6352,25 +6774,69 @@ mod tests {
         assert_eq!((last.bench().map(|b| b[1]), last.solo(), run.solo()), (Some(last.ladder[7].0[0]), [false, true], [false; 2]));
         // a lost fight: CONTINUE?; a won one: the next fight; the eighth won: the clear, the unlock
         let mut p = Progress::default();
-        assert!(matches!(run.clone().after(&d, &r, &mut p, Some(1), [0; 2], [1; 2], None, 0, &mut seed), Next::Screen(Page::Continue { .. })));
-        assert!(matches!(run.clone().after(&d, &r, &mut p, Some(0), [0; 2], [1; 2], None, 0, &mut seed), Next::Fight(f) if f.fight == 1));
-        assert!(matches!(last.after(&d, &r, &mut p, Some(0), [0; 2], [1; 2], None, 0, &mut seed), Next::Ending(0, 0, Page::Message { then, .. }) if matches!(*then, Page::Title)));
+        assert!(matches!(run.clone().after(&d, &r, &mut p, Some(1), [0; 2], [1; 2], None, [0; 2], 0, &mut seed), Next::Screen(Page::Continue { .. })));
+        assert!(matches!(run.clone().after(&d, &r, &mut p, Some(0), [0; 2], [1; 2], None, [0; 2], 0, &mut seed), Next::Fight(f) if f.fight == 1));
+        assert!(matches!(last.after(&d, &r, &mut p, Some(0), [0; 2], [1; 2], None, [0; 2], 0, &mut seed), Next::Ending(0, 0, Page::Message { then, .. }) if matches!(*then, Page::Title)));
         assert_eq!((p.stage, p.seen), (1, 1));
     }
 
+    /// TEAM BATTLE is a tag battle of one round a fight (0x3AE440, 0x3C1620; played in PCSX2): who falls is out, the next
+    /// of the team comes in and leads, the partner stays as it is; the winners get 15 % back; the last fights alone.
     #[test]
-    fn team_battle_refills_the_winner() {
+    fn team_battle_is_a_tag_battle_of_teams() {
         let (d, r) = (data(), roster());
-        let mut seed = 1;
-        // against the CPU: as many as the player picked (here the pool has one); 1P against 2P: their teams
-        assert_eq!(Run::new(&d, &r, &Progress::default(), TEAM, [vec![(0, 0)], vec![]], &mut seed).teams[1].len(), 1);
-        let run = Run::new(&d, &r, &Progress::default(), TEAM, [vec![(0, 0), (1, 0)], vec![(2, 0), (3, 0)]], &mut seed);
+        let (mut seed, mut p) = (1, Progress::default());
+        assert!(tag(TEAM));
+        // against the CPU: as many as the player picked (here the pool has one)
+        assert_eq!(Run::new(&d, &r, &p, TEAM, [vec![(0, 0)], vec![]], &mut seed).teams[1].len(), 1);
+        let run = Run::new(&d, &r, &p, TEAM, [vec![(0, 0), (1, 0), (2, 0)], vec![(2, 0), (3, 0)]], &mut seed);
         assert!(!run.cpu(1));
-        assert_eq!(run.teams[1].len(), 2);
+        assert_eq!((run.rules(&[]).0, run.solo(), run.bench().unwrap()[0]), (1, [false; 2], run.teams[0][1]));
         let max = 140 * tekken_sim::ONE;
-        let Next::Fight(next) = run.after(&d, &r, &mut Progress::default(), Some(0), [max / 2, 0], [max; 2], None, 0, &mut seed) else { panic!() };
-        assert_eq!((next.health[0], next.member), (Some(max / 2 + max * 15 / 100), [0, 1]));
-        assert!(matches!(next.after(&d, &r, &mut Progress::default(), Some(0), [max, 0], [max; 2], None, 0, &mut seed), Next::Screen(Page::Message { music: Some(2), .. })), "the result's BGM 2");
+        let (q, add) = (max / 4, max * 15 / 100);
+        let mut fight = |run: Run, winner, active, tag| run.after(&d, &r, &mut p, winner, [0; 2], [max; 2], Some(tag), active, 0, &mut seed);
+        // 2P's lead falls to 1P's partner: nobody is left to come in, its partner fights on alone, not refilled
+        let full = (max, max, max);
+        let Next::Fight(next) = fight(run, Some(0), [1, 0], [[(q, 2 * q, max), full], [(0, 0, max), (q, q, max)]]) else { panic!() };
+        assert_eq!((next.team().unwrap(), next.solo(), next.battle.lead), ([(3, 0), (2, 1)], [false, true], [0, 1]));
+        assert_eq!(next.setup(&d).players, [next.teams[0][0], next.teams[1][1]]);
+        assert_eq!((next.health, next.carry[0]), ([Some(q + add), Some(q)], Some([(q + add, 2 * q + add), (max, max)])));
+        // then 1P's partner: its third comes in, leads at full health, the first is its partner as it was
+        let Next::Fight(next) = fight(*next, Some(1), [1, 0], [[(q, q, max), (0, 0, max)], [(q, q, max); 2]]) else { panic!() };
+        assert_eq!((next.battle.pair[0], next.battle.lead[0], next.health[0]), ([Some(0), Some(2)], 1, None));
+        assert_eq!(next.carry[0].unwrap()[1], (q, q));
+        let shown: Vec<_> = next.faces()[0].iter().map(|f| f.1).collect();
+        assert_eq!(shown, [false, true, false]);
+        // the last of 2P: the result, its fights logged with who fell
+        let Next::Screen(Page::TeamResults { run, winner: Some(0), .. }) = fight(*next, Some(0), [0, 0], [[full; 2], [(0, 0, max); 2]]) else { panic!() };
+        assert_eq!(run.battle.log.iter().map(|f| f.1).collect::<Vec<_>>(), [[None, Some(0)], [Some(1), None], [None, Some(1)]]);
+        // a draw takes both; one a side: a draw
+        let one = Run::new(&d, &r, &Progress::default(), TEAM, [vec![(0, 0)], vec![(2, 0)]], &mut 1);
+        assert_eq!(one.solo(), [true; 2]);
+        let old = Run { battle: Box::default(), options: [1, 1, 0], ..one.clone() };
+        assert_eq!((old.rules(&[]).0, old.bench()), (2, None), "a replay from before");
+        assert!(matches!(one.after(&d, &r, &mut Progress::default(), None, [0; 2], [max; 2], None, [0; 2], 0, &mut 1), Next::Screen(Page::TeamResults { winner: None, .. })));
+    }
+
+    /// TEAM BATTLE's select: the size first (1 to 8, the CPU's the same), then the picks; START leaves the rest to RANDOM.
+    #[test]
+    fn team_battle_picks_the_size_first() {
+        let (d, r, p) = (data(), roster(), Progress::default());
+        let mut s = Select::new(TEAM, &d, None);
+        assert!(s.sides[0].sizing && s.sides[0].need == 4);
+        for _ in 0..5 {
+            s.key(0, Key::Left, &d, &r, &p);
+        }
+        assert_eq!((s.sides[0].need, s.sides[1].need), (1, 1));
+        s.key(0, Key::Right, &d, &r, &p);
+        s.key(0, Key::Start, &d, &r, &p);
+        assert!(!s.sides[0].sizing && s.sides[1].need == 2);
+        // (back to the size and on again)
+        s.key(0, Key::Back, &d, &r, &p);
+        assert!(s.sides[0].sizing);
+        s.key(0, Key::Start, &d, &r, &p);
+        s.key(0, Key::Start, &d, &r, &p);
+        assert_eq!((s.sides[0].rest, s.sides[0].done), (Some(0), true));
     }
 
     /// SURVIVAL is a tag battle: a won match gives each of the player's members 15 % of its full health back, to its
@@ -6384,7 +6850,7 @@ mod tests {
         let max = 140 * tekken_sim::ONE;
         let (q, add) = (max / 4, max * 15 / 100);
         let members = [[(q, 2 * q, max), (max, max, max)], [(0, 0, max); 2]];
-        let Next::Fight(next) = run.after(&d, &r, &mut Progress::default(), Some(0), [q, 0], [max; 2], Some(members), 0, &mut seed) else { panic!() };
+        let Next::Fight(next) = run.after(&d, &r, &mut Progress::default(), Some(0), [q, 0], [max; 2], Some(members), [0; 2], 0, &mut seed) else { panic!() };
         assert_eq!((next.wins[0], next.health[0], next.carry[0]), (1, Some(q + add), Some([(q + add, 2 * q + add), (max, max)])));
     }
 
