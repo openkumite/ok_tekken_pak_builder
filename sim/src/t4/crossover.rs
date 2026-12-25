@@ -19,6 +19,12 @@ fn falls(l: &MoveList, r: u16) -> bool {
     l.word(m, 1).unwrap_or(0) & 4 != 0 || l.word(m, 7).unwrap_or(0) >> 8 & 0xff != 0
 }
 
+/// Does reaction `r`'s motion end with the hips on the floor (mm): a crumple, a trip without a jump?
+fn lies(l: &MoveList, r: u16) -> bool {
+    let m = l.dest(u32::from(r));
+    l.len(m) > 0 && l.sample_at(m, (l.len(m) - 1) as f32).0[4] < 400.0
+}
+
 /// Reaction `r`'s rise (Attack::rise): its motion's hips' height over the floor (track 4), the highest over the first.
 fn rise(l: &MoveList, r: u16) -> Option<f32> {
     let m = l.dest(u32::from(r));
@@ -175,6 +181,9 @@ impl Fight {
             if self.cpu_control {
                 bits = pad;
             }
+        }
+        if k == 1 {
+            self.dummy_pad(l[1], &mut bits);
         }
         self.p[k].step(l[k], bits);
     }
@@ -404,7 +413,11 @@ impl Fighter {
                 // A lethal jab is still a jab. The native reaction's health-zero
                 // cancel takes its KO collapse; choosing a falling attack here
                 // instead can replace that knee collapse with an upward tumble.
-                let score = ((d & 0x3fff) as i32 - damage).abs() + if !hit.blocked && down != hit.attack.knockdown { 1000 } else { 0 };
+                // A blow is answered as Tekken 4's own of its height are: a low's
+                // buckle or trip never answers a mid.
+                let other = level(l.word(i as u32, 2).unwrap_or(0) as u16) != hit.attack.level;
+                let falls = !hit.blocked && (down != hit.attack.knockdown || !down && lies(l, r));
+                let score = ((d & 0x3fff) as i32 - damage).abs() + if falls { 1000 } else { 0 } + if other { 10_000 } else { 0 };
                 Some((score, r, class, cr, rec))
             })
             .min_by_key(|x| x.0);

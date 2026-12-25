@@ -1012,13 +1012,16 @@ impl T4Fight {
     /// Side `k`'s node pose and placement this frame (its feet on the floor as the rules put them, 0x187808), its
     /// attachments swung.
     pub fn pose(&self, k: usize) -> (Vec<Mat4>, Mat4) {
-        if let Some(p) = self.paired_pose(k) {
-            return (p, Mat4::IDENTITY);
+        let paired = self.paired_pose(k);
+        if self.is_extra(k) {
+            if let Some(p) = paired {
+                return (p, Mat4::IDENTITY);
+            }
+            if let Some(p) = self.extra_pose(k) {
+                return p;
+            }
         }
-        if let Some(p) = self.extra_pose(k) {
-            return p;
-        }
-        let (mut pose, place) = self.rigid_pose(k);
+        let (mut pose, place) = paired.map_or_else(|| self.rigid_pose(k), |p| (p, Mat4::IDENTITY));
         if let Some(s) = self.swing.get(k) {
             s.apply(&self.bones[k], &mut pose, Mat4::from_scale(Vec3::splat(tekken::UNITS)) * place);
         }
@@ -1645,7 +1648,8 @@ impl T4Fight {
 
     /// Advance one costume on the final body pose. Force partners sample the lead fight's arena wind.
     fn step_attachments(&mut self, k: usize, wind: Vec3, reset: bool) {
-        let (pose, place) = self.rigid_pose(k);
+        // (thrown by a TTT fighter: as it is drawn, not its stand-in's)
+        let (pose, place) = self.paired_pose(k).map_or_else(|| self.rigid_pose(k), |p| (p, Mat4::IDENTITY));
         // shortcut: the floor under the hips stands in for the PS2's under the fighter (0x186C68 +0x4C)
         let floor = self.floor_y(k);
         let s = &mut self.swing[k];

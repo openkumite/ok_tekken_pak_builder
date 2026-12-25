@@ -93,6 +93,8 @@ impl Audio {
         kumite_sdk::levels(self.music_volume, self.sfx_volume, self.mono, self.pause_level);
         if on && !self.ducked {
             self.note(format_args!("fade to {} over {}", self.pause_level.0, self.pause_level.1));
+        } else if !on && self.ducked {
+            self.note(format_args!("fade back"));
         }
         self.ducked = on;
         kumite_sdk::duck(on);

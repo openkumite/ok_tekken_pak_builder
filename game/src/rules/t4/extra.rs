@@ -354,7 +354,17 @@ impl T4Fight {
     /// One frame of a fight with a TTT fighter: each side's pad (screen directions), taken while `control`; the blows
     /// dealt by each side as [`Fight::step_lent`]'s (damage, guarded).
     pub(super) fn step_extra(&mut self, pads: [Pad; 2], control: bool) -> [Option<(u32, bool)>; 2] {
-        let pads = if control { pads } else { [Pad::default(); 2] };
+        let mut pads = if control { pads } else { [Pad::default(); 2] };
+        // (PRACTICE's dummy a TTT fighter: up gets it up, as Tekken Tag's own dummy; TRAINING DUMMY's CROUCH)
+        // shortcut: its recovery rolls (settings 6..=9) only get up; upgrade with `ttt::practice_pad`'s
+        if let Some(x) = self.extra[1].as_ref().filter(|_| self.fight.dummy) {
+            let f = &x.game.fight;
+            if f.fighters[0].current_move(&f.data).posture.raw & 0x204 != 0 {
+                pads[1] = Pad { up: true, ..Pad::default() };
+            } else if self.fight.dummy_does == 2 {
+                pads[1] = Pad { down: true, ..Pad::default() };
+            }
+        }
         let (eye, at) = self.fight.camera();
         let axis = (Vec3::from(at) - Vec3::from(eye)).with_y(0.0).cross(Vec3::Y).normalize_or(Vec3::X);
         if self.paired.pair.is_some() {
@@ -915,6 +925,53 @@ mod tests {
         assert!((0.6..1.6).contains(&r), "Jun took {jun}, Xiaoyu {t4}");
     }
 
+    /// `OK_T4_PACK` and `OK_TTT_ASSETS`: TTT Jun's blows get the reactions T4 has for their height: d+3 (low) the legs'
+    /// (never the body's 0x8262), 4 stands, d/f+2 launches (0x8392, never the lows' trip 0x8379).
+    #[test]
+    fn a_ttt_blow_gets_its_heights_reaction() {
+        let motion = |down: bool, forward: bool, buttons: u8| {
+            let mut f = duel(0, Some(672), 14, false)?;
+            f.fight = Fight::new([&*f.lists[0], &*f.lists[1]], [0.0; 2], 0x4000, 700.0, false);
+            f.seat_extras();
+            let (right, full) = (f.on_left(0), f.fight.p[1].health);
+            for n in 0..74 {
+                let on = (4..7).contains(&n);
+                let pad = Pad { down: on && down, right: on && forward && right, left: on && forward && !right, buttons: if on { buttons } else { 0 }, ..Pad::default() };
+                f.step([pad, Pad::default()]);
+                if f.fight.p[1].health < full {
+                    (0..2).for_each(|_| f.step([Pad::default(); 2]));
+                    return Some(f.lists[1].motion_of(f.fight.p[1].mv));
+                }
+            }
+            Some(0)
+        };
+        let Some(low) = motion(true, false, 4) else { return };
+        assert!([0x8361, 0x836f, 0x8375, 0x83ba, 0x83c0].contains(&low), "d+3: {low:x}");
+        assert_eq!(motion(false, false, 8), Some(0x8245), "4");
+        assert_eq!(motion(true, true, 2), Some(0x8392), "d/f+2");
+    }
+
+    /// `OK_T4_PACK` and `OK_TTT_ASSETS`: PRACTICE's dummy gets up by itself, a T4 one before TTT Jun and TTT Jun before
+    /// a T4 fighter.
+    #[test]
+    fn a_practice_dummy_gets_up_in_a_fight_with_an_extra() {
+        let Some(mut f) = duel(0, Some(672), 14, false) else { return };
+        f.fight.dummy = true;
+        f.fight.p[1].crossover_down(&f.lists[1]);
+        assert!(f.view(1).down);
+        (0..240).for_each(|_| f.step([Pad::default(); 2]));
+        assert!(!f.view(1).down, "the T4 dummy still lies");
+        let Some(mut f) = duel(0, Some(672), 14, false) else { return };
+        f.fight.dummy = true;
+        f.extra.swap(0, 1);
+        f.seat_extras();
+        let at = f.view(1).position;
+        f.extra[1].as_mut().unwrap().game.fight.crossover_release(at, Vec3::X, 10000, true);
+        assert!(f.view(1).down);
+        (0..240).for_each(|_| f.step([Pad::default(); 2]));
+        assert!(!f.view(1).down, "the TTT dummy still lies");
+    }
+
     /// `OK_T4_PACK` and `OK_TTT_ASSETS`: standing TTT Jun guards high and mid, but T4 Paul's d+4 (a low) hits her.
     #[test]
     fn a_t4_low_hits_a_standing_extra() {
@@ -946,6 +1003,40 @@ mod tests {
             thrown |= f.paired.pair.as_ref().is_some_and(|p| p.thrower == 1);
         }
         assert!(thrown);
+    }
+
+    /// `OK_T4_PACK` and `OK_TTT_ASSETS`: a T4 fighter's clothes stay on it as drawn while TTT Jun throws it: each cloth
+    /// particle about as near the bone carrying the cloth as in the stance.
+    #[test]
+    fn a_thrown_t4_fighters_clothes_stay_on_it() {
+        let mut worn = 0;
+        for opp in 0..20 {
+            let Some(mut f) = duel(0, Some(672), opp, false) else { continue };
+            if f.cloth[1].is_none() {
+                continue;
+            }
+            let far = |f: &T4Fight| {
+                let (pose, place) = f.pose(1);
+                let c = f.cloth[1].as_ref().unwrap();
+                let at = (place * pose[f.bones[1][c.bone()]]).w_axis.truncate();
+                f.characters[1].particles.iter().filter_map(|&(_, p)| c.particle(p)).map(|(q, _)| (q / tekken::UNITS).distance(at)).fold(0.0, f32::max)
+            };
+            (0..30).for_each(|_| f.step([Pad::default(); 2]));
+            let (still, mut held, mut most) = (far(&f), 0, 0.0f32);
+            for n in 0..240 {
+                f.step([Pad { buttons: if n < 3 { 5 } else { 0 }, ..Pad::default() }, Pad::default()]);
+                if f.paired.shown[1].is_some() {
+                    held += 1;
+                    most = most.max(far(&f));
+                }
+            }
+            if held > 30 {
+                worn += 1;
+                eprintln!("{opp}: {still:.2} m in the stance, {most:.2} m thrown ({held} frames)");
+                assert!(most < still * 1.5 + 0.1, "{opp}: {still:.2} m in the stance, {most:.2} m thrown");
+            }
+        }
+        assert!(worn > 0 || std::env::var_os("OK_T4_PACK").is_none() || std::env::var_os("OK_TTT_ASSETS").is_none());
     }
 
     /// `OK_T4_PACK` and `OK_TTT_ASSETS`: TTT Jun throwing T4 Nina toward a wall 1.2 m behind her (Jun's throw puts Nina
