@@ -2397,7 +2397,9 @@ impl SceneSource<'_> {
                 // on every arena alike, drawn again only as the shadows' darkening: the solid ones (6) first, their depth
                 // written (a layer over them darkened once), the blended ones (9) after, theirs not (what is drawn
                 // after under them still shows))
-                let (solid, blended) = st.ground.split_at(st.ground_solid.min(st.ground.len()));
+                // (where the arena has the PS2's own shadow sheets, on those alone: on each layer of Beach's wet sand the
+                // shadow fell again, twice as dark)
+                let (solid, blended) = if st.shadow_sheets.is_empty() { st.ground.split_at(st.ground_solid.min(st.ground.len())) } else { (&[][..], &st.shadow_sheets[..]) };
                 for (faces, blend) in [(solid, 6), (blended, 9)] {
                     let vertices: Vec<StaticVertex> =
                         (faces.iter().flatten()).map(|p| StaticVertex { pos: place(*p).to_array(), uv: [0.0; 2], color: [1.0; 4], cell: [0.0; 4], normal: [0.0; 4] }).collect();
