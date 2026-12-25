@@ -2629,6 +2629,9 @@ impl SceneSource<'_> {
             let ((key, toward), more) = (lit(0), Some([lit(1), lit(2)]));
             gpu::StageLight { ambient: v(&l["ambient"]) / 128.0, key, toward, material: glam::Vec3::ONE, fill: glam::Vec3::ZERO, pulse: None, more }
         });
+        // (Tekken Tag's: the arena's light as theirs alone. The hit light is written into the two sides' light blocks
+        // (0x353878), so it is the fighters' only)
+        let light = light.or_else(|| self.tag.then(|| self.scene_lights.0.get(&stage).copied().or_else(|| self.stage_lights.get(&stage).and_then(|l| l.0))).flatten());
         // each person's models: its own and its steps' (0x3D87A8)
         let wears = |q: &serde_json::Value| -> Vec<u64> {
             let base = q["model"].as_u64().unwrap_or(0);
