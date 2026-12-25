@@ -2260,6 +2260,9 @@ pub struct Front {
     team_pick: [Option<TeamPick>; 2],
     /// The run's player's side: P2's once a challenger has taken ARCADE over (0x2A9878 +0x29).
     pub side: usize,
+    /// P2's pad leads as the left player's: it chose a mode whose run only the left side plays.
+    /// shortcut: TEAM BATTLE, PRACTICE, TRAINING and TEKKEN FORCE; upgrade by playing them on P2's side as the original
+    pub second: bool,
     /// The sides a player chooses on, on a run's select ([`choosing`]).
     seats: [bool; 2],
     /// A pad in P2's port (the prompt's words).
@@ -2610,6 +2613,7 @@ impl Front {
             force: None,
             team_pick: [None, None],
             side: 0,
+            second: false,
             seats: [true, false],
             p2_pad: false,
             costume_notice: None,
@@ -2872,7 +2876,7 @@ impl Front {
 
     fn mode_select_at(&mut self, cursor: usize) {
         // (0x1E1390: a mode entered from here starts a new streak)
-        (self.streak, self.side) = ((0, 0), 0);
+        (self.streak, self.side, self.second) = ((0, 0), 0, false);
         self.row = cursor;
         self.screen = Screen::Mode { cursor, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(cursor, 2, 0)], diff: None };
         (self.music, self.music_new, self.bg) = (None, true, None);
@@ -2880,7 +2884,7 @@ impl Front {
 
     /// The title, its movie looping (none where the pack has no IPU movies: the pictures on black).
     fn title(&mut self) {
-        self.side = 0;
+        (self.side, self.second) = (0, false);
         self.screen = Screen::Title { frame: 0 };
         self.bg = crate::movie::Movie::load(&self.a.root.join("t4/front"), TITLE_MOVIE).map_err(|e| log::warn!("Tekken 4's title: {e:#}")).ok();
         if let Some(m) = self.bg.as_mut() {
@@ -2917,7 +2921,7 @@ impl Front {
         if mode == Mode::Demo {
             return self.title();
         }
-        if mode == Mode::Story && winner == Some(0) {
+        if mode == Mode::Story && winner == Some(self.side) {
             // (0x1E99F8: the last fight won, 0x1EC7E0 opens THEATER, the save's +0x75, and the first time +0x38 asks for
             // MODE SELECT's notice; PCSX2 t4eng34, the bytes set at that win, before the ending)
             if self.ladder.as_ref().is_some_and(|l| l.at + 1 >= l.fights.len()) && !self.progress.theater {
@@ -2928,7 +2932,7 @@ impl Front {
         }
         // SURVIVAL: won, the next fight; lost, RESULTS (0x1E9D78: the run into the records)
         if mode == Mode::Survival {
-            match self.ladder.as_ref().map(|l| l.player).filter(|_| winner == Some(0)) {
+            match self.ladder.as_ref().map(|l| l.player).filter(|_| winner == Some(self.side)) {
                 Some(_) => {
                     let fights = self.ladder.as_ref().map(|l| l.fights.clone()).unwrap_or_default();
                     let next = self.survival_fight(&fights);
@@ -3973,7 +3977,7 @@ impl Front {
     }
 
     /// A match's fought frames (each round's) to its run's total: ARCADE's and TIME ATTACK's lost ones once their stage is
-    /// won; the health carried over: SURVIVAL's P1's, TEAM BATTLE's winner's by [`team_carry`], the loser's
+    /// won; the health carried over: SURVIVAL's player's, TEAM BATTLE's winner's by [`team_carry`], the loser's
     /// next member full.
     pub fn add_time(&mut self, rounds: &[u32], winner: Option<usize>, health: [i32; 2]) {
         // (a challenger's match counts for no one's run)
@@ -3991,13 +3995,13 @@ impl Front {
                 l.time += frames + std::mem::take(&mut l.lost);
             }
             Mode::Arcade | Mode::TimeAttack => l.lost += frames,
-            _ if winner == Some(0) => l.time += frames,
+            _ if winner == Some(self.side) => l.time += frames,
             _ => {}
         }
         l.carry = match l.mode {
             Mode::Survival => {
                 let full = l.mode.full_exact();
-                [Some(survival_carry(exact(l.carry[0].unwrap_or(full), health[0]), full, frames)), None]
+                [0, 1].map(|k| (k == self.side).then(|| survival_carry(exact(l.carry[k].unwrap_or(full), health[k]), full, frames)))
             }
             Mode::Team => [0, 1].map(|k| (winner == Some(k)).then(|| team_next_health(l.carry[k], health[k]))),
             _ => [None; 2],
@@ -4159,7 +4163,7 @@ impl Front {
 
     /// Does a player hold P2's pad here (a run on P2's side, a challenger's match or its select)?
     pub fn p2_plays(&self) -> bool {
-        self.side == 1 || self.two_players() || matches!(&self.screen, Screen::Select { mode, .. } if mode.ladder() && choosing(*mode, self.seats, &self.team_pick)[1])
+        self.side == 1 || self.second || self.two_players() || matches!(&self.screen, Screen::Select { mode, .. } if mode.ladder() && choosing(*mode, self.seats, &self.team_pick)[1])
     }
 
     /// TEAM BATTLE's CPU for the battle now (0x1E9420, one human: +0x44 = the difficulty + 2 + rand(4), one more for the
@@ -4537,6 +4541,21 @@ impl Front {
         }
     }
 
+    /// The pages before a run, either player's: the title, MODE SELECT, TAG BRAWL's modes, THEATER, OPTIONS.
+    fn shared_page(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Title { .. }
+                | Screen::Mode { .. }
+                | Screen::BrawlModes { .. }
+                | Screen::Theater { .. }
+                | Screen::Options { .. }
+                | Screen::Rankings { .. }
+                | Screen::Display { .. }
+                | Screen::Card { .. }
+        )
+    }
+
     /// One frame with the two pads; `cpu`: no one at P2's (it takes P1's choice's steps with P1).
     pub fn step(&mut self, pads: [Pad; 2], cpu: bool) {
         self.cpu = cpu;
@@ -4545,9 +4564,17 @@ impl Front {
         // (a run on P2's side: P2's pad leads its screens, the select's sides keep their own)
         let raw = pads;
         let mut pads = pads;
-        if self.side == 1 && !matches!(self.screen, Screen::Select { .. }) {
+        if self.second || self.side == 1 && !matches!(self.screen, Screen::Select { .. }) {
             pads.swap(0, 1);
             self.prev.swap(0, 1);
+        }
+        // (0x1E0FEC..0x1E125C: the title, MODE SELECT and its pages take either pad; CONTROLLER SETUP a panel a player)
+        let chose = |p: &Pad| p.buttons & 1 != 0 || p.start;
+        let by_p2 = chose(&pads[1]) && !chose(&self.prev[1]) && (!chose(&pads[0]) || chose(&self.prev[0]));
+        let demo = matches!(self.screen, Screen::Vs { .. }) && self.picked.as_ref().is_some_and(|c| c.mode == Mode::Demo);
+        if demo || self.shared_page() {
+            pads[0] = crate::controls::merge(pads[0], pads[1]);
+            self.prev[0] = crate::controls::merge(self.prev[0], self.prev[1]);
         }
         self.costume_notice = self.costume_notice.and_then(|(p, n)| n.checked_sub(1).map(|n| (p, n)));
         let hit = |k: usize, f: fn(&Pad) -> bool| f(&pads[k]) && !f(&self.prev[k]);
@@ -4794,6 +4821,13 @@ impl Front {
                     if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "TEAM BATTLE" | "PRACTICE" | "TRAINING" | "SURVIVAL" | "TEKKEN FORCE") {
                         se.push(10);
                         *leave = Some(0);
+                        // (0x1E1248: the pad that chose is the run's player, P2's on the right)
+                        match ITEMS[*cursor].0 {
+                            _ if !by_p2 => {}
+                            "STORY BATTLE" | "ARCADE" | "TIME ATTACK" | "SURVIVAL" => self.side = 1,
+                            "VS BATTLE" => {}
+                            _ => self.second = true,
+                        }
                     } else {
                         se.push(8);
                     }
@@ -8195,6 +8229,55 @@ mod tests {
         assert_eq!((f.side, f.two_players(), f.ladder.as_ref().map(|l| (l.at, l.player))), (0, false, Some((1, over.0[0]))));
         f.mode_select();
         assert_eq!(f.side, 0);
+    }
+
+    #[test]
+    fn either_pad_starts_a_mode_and_plays_it() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        let (none, ok) = (Pad::default(), Pad { buttons: 1, ..Pad::default() });
+        for (k, item) in ITEMS.iter().enumerate().take(8) {
+            for p2 in [false, true] {
+                f.boot = BOOT;
+                f.progress.notice = false;
+                f.mode_select_at(k);
+                (0..30).for_each(|_| f.step([none; 2], false));
+                f.step(if p2 { [none, ok] } else { [ok, none] }, false);
+                (0..80).for_each(|_| f.step([none; 2], false));
+                assert!(matches!(f.screen, Screen::Select { .. }), "{} by {p2}", item.0);
+                let right = matches!(item.0, "STORY BATTLE" | "ARCADE" | "TIME ATTACK" | "SURVIVAL");
+                assert_eq!((f.side == 1, f.second), (p2 && right, p2 && !right && item.0 != "VS BATTLE"), "{}", item.0);
+                if item.0 != "VS BATTLE" {
+                    let picked = |f: &Front| matches!(&f.screen, Screen::Select { sides, .. } if sides[f.side].phase > 0) || f.team_pick[0].as_ref().is_some_and(|t| t.counted);
+                    f.step(if p2 { [ok, none] } else { [none, ok] }, false);
+                    assert!(!picked(&f), "{}: the other pad picks nothing", item.0);
+                    f.step([none; 2], false);
+                    f.step(if p2 { [none, ok] } else { [ok, none] }, false);
+                    assert!(picked(&f), "{} by {p2}", item.0);
+                }
+            }
+        }
+        f.mode_select();
+        assert_eq!((f.side, f.second), (0, false));
+    }
+
+    #[test]
+    fn survival_and_story_go_on_when_their_player_on_the_right_wins() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        f.side = 1;
+        f.ladder = Some(f.new_ladder(Mode::Survival, 3));
+        f.add_time(&[240], Some(1), [0, 60]);
+        assert!(f.carry()[0].is_none() && f.carry()[1].is_some_and(|h| h > 60));
+        f.after_match(Mode::Survival, Some(1), [0; 2]);
+        assert_eq!((f.survival(), f.picked.as_ref().map(|c| c.rosters[1])), (Some(1), Some(3)));
+        f.after_match(Mode::Survival, Some(0), [0; 2]);
+        assert!(matches!(f.screen, Screen::Results { player: 3, wins: 1, .. }));
+        f.ladder = Some(f.new_story(3));
+        f.after_match(Mode::Story, Some(1), [0; 2]);
+        assert!(!matches!(f.screen, Screen::Continue { .. }));
+        f.after_match(Mode::Story, Some(0), [0; 2]);
+        assert!(matches!(f.screen, Screen::Continue { .. }));
     }
 
     #[test]
