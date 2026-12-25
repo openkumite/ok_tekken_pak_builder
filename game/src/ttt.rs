@@ -597,26 +597,27 @@ impl Progress {
         }
     }
 
-    /// A match finished: a play point (shortcut: one a match; the per-match value 0x35AE14 is not decoded); 50 make
-    /// the next stage. An arcade clear with a new ending (`clear`) makes the next stage too.
-    /// True when the stage advanced.
-    pub fn played(&mut self, d: &Data, clear: Option<usize>) -> bool {
-        let per = d.raw["unlocks"]["points_per_stage"].as_u64().unwrap_or(50) as u32;
-        self.points += 1;
-        let mut up = false;
-        if self.points >= per {
-            self.points = 0;
-            up = true;
+    /// A match finished: a play point for each human in it (0x35AE14, settings +0x1A); 50 make the next stage.
+    fn played(&mut self, d: &Data, humans: usize) {
+        self.points += humans as u32;
+        if self.points >= d.raw["unlocks"]["points_per_stage"].as_u64().unwrap_or(50) as u32 {
+            self.advance();
         }
-        if let Some(c) = clear.filter(|&c| c < 64 && self.seen >> c & 1 == 0) {
-            self.seen |= 1 << c;
-            up = true;
-        }
-        if up && self.stage < LAST_STAGE {
-            self.stage += 1;
-            return true;
-        }
-        false
+    }
+
+    /// The arcade cleared with ending `e`: a new one makes the next stage (0x3BFD68). True when the stage advanced.
+    fn cleared(&mut self, e: Option<usize>) -> bool {
+        let new = e.filter(|&e| e < 64 && self.seen >> e & 1 == 0);
+        self.seen |= new.map_or(0, |e| 1 << e);
+        new.is_some() && self.advance()
+    }
+
+    /// The next stage, the points from 0 again (0x3BFCC0).
+    fn advance(&mut self) -> bool {
+        self.points = 0;
+        let up = self.stage < LAST_STAGE;
+        self.stage += u32::from(up);
+        up
     }
 }
 
@@ -978,6 +979,7 @@ impl Run {
         seed: &mut u32,
     ) -> Next {
         self.frames = frames;
+        progress.played(d, self.humans.iter().filter(|&&h| h).count());
         let h = self.human().unwrap_or(0);
         let won = winner == Some(h);
         match self.mode {
@@ -995,7 +997,7 @@ impl Run {
                 let members: Vec<(usize, usize)> =
                     (self.teams[h].iter()).filter_map(|p| roster.characters.get(p.0).map(|c| (c.id, c.costumes.get(p.1).and_then(|r| roster.costume_of.get(r)).copied().unwrap_or(0)))).collect();
                 let ending = d.endings.as_ref().and_then(|e| e.pick(&members, progress.seen));
-                let up = progress.played(d, ending.map(|e| e.0));
+                let up = progress.cleared(ending.map(|e| e.0));
                 let mut lines = vec!["CONGRATULATIONS!".to_string()];
                 if self.mode == TIME_ATTACK {
                     lines.push(clock(self.frames));
@@ -1016,14 +1018,10 @@ impl Run {
                 }
             }
             ARCADE | TIME_ATTACK | ONE_ARCADE if won => {
-                progress.played(d, None);
                 self.fight += 1;
                 Next::Fight(Box::new(self))
             }
-            _ if self.continues() => {
-                progress.played(d, None);
-                Next::Screen(Page::Continue { run: Box::new(self), countdown: CONTINUE })
-            }
+            _ if self.continues() => Next::Screen(Page::Continue { run: Box::new(self), countdown: CONTINUE }),
             SURVIVAL if won => {
                 // each of the player's members 15 % of its full health back, to its health and its recoverable cap
                 // (0x3C1620, mode 4); the first member leads again
@@ -1042,7 +1040,6 @@ impl Run {
                 Next::Fight(Box::new(self))
             }
             SURVIVAL => {
-                progress.played(d, None);
                 let menu = Page::Menu { cursor: 0, scroll: 0, idle: 0 };
                 let record = Record { score: self.wins[0], members: self.members(roster), name: String::new() };
                 let place = progress.survival_place(d, &record);
@@ -1056,7 +1053,6 @@ impl Run {
                 let refill = d.raw["team_battle"]["refill_percent"].as_i64().unwrap_or(15) as i32;
                 self.battle.after(self.teams.each_ref().map(Vec::len), winner, active, tag.as_ref(), refill);
                 if let Some(winner) = self.battle.over() {
-                    progress.played(d, None);
                     return Next::Screen(Page::TeamResults { run: Box::new(self), winner, scroll: [0; 2], out: None });
                 }
                 for k in 0..2 {
@@ -1071,7 +1067,6 @@ impl Run {
             }
             // VS BATTLE, 1 ON 1 VS: the tally, both pick again
             _ => {
-                progress.played(d, None);
                 if let Some(w) = winner {
                     self.wins[w] += 1;
                 }
@@ -6784,14 +6779,16 @@ mod tests {
         let mut p = Progress::default();
         assert!(d.selectable(0, 1) && !d.selectable(0, 2) && d.in_pool(0, 2) && !d.in_pool(0, 3));
         // a clear with a new ending: the next stage (character 2 selectable); the same ending again: no
-        assert!(p.played(&d, Some(0)));
+        assert!(p.cleared(Some(0)));
         assert!(p.stage == 1 && d.selectable(p.stage, 2) && d.in_pool(p.stage, 3));
-        assert!(!p.played(&d, Some(0)));
-        // 50 matches make a stage
-        for _ in 0..47 {
-            assert!(!p.played(&d, None));
+        assert!(!p.cleared(Some(0)));
+        // 50 points make a stage: a match gives one for each human in it, none without
+        for humans in [2; 24].into_iter().chain([0, 1]) {
+            p.played(&d, humans);
         }
-        assert!(p.played(&d, None) && p.stage == 2 && p.points == 0);
+        assert_eq!((p.stage, p.points), (1, 49));
+        p.played(&d, 2);
+        assert_eq!((p.stage, p.points), (2, 0));
         // the save keeps it
         let back: Progress = serde_json::from_str(&serde_json::to_string(&Progress { options: Some([2, 3, 5]), ..p.clone() }).unwrap()).unwrap();
         assert_eq!((back.stage, back.options), (2, Some([2, 3, 5])));
@@ -6915,8 +6912,11 @@ mod tests {
         let max = 140 * tekken_sim::ONE;
         let (q, add) = (max / 4, max * 15 / 100);
         let members = [[(q, 2 * q, max), (max, max, max)], [(0, 0, max); 2]];
-        let Next::Fight(next) = run.after(&d, &r, &mut Progress::default(), Some(0), [q, 0], [max; 2], Some(members), [0; 2], 0, &mut seed) else { panic!() };
+        let mut p = Progress::default();
+        let Next::Fight(next) = run.after(&d, &r, &mut p, Some(0), [q, 0], [max; 2], Some(members), [0; 2], 0, &mut seed) else { panic!() };
         assert_eq!((next.wins[0], next.health[0], next.carry[0]), (1, Some(q + add), Some([(q + add, 2 * q + add), (max, max)])));
+        // (each fight is a match: a play point for its one human)
+        assert_eq!(p.points, 1);
     }
 
     #[test]
