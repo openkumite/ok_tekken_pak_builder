@@ -228,7 +228,9 @@ pub fn glyphs(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, 
     let g = &hud["banners"]["glyphs"];
     let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
     let (cw, ch, cols) = (num(&g["cell"][0]).max(1.0), num(&g["cell"][1]).max(1.0), g["columns"].as_u64().unwrap_or(6).max(1) as u32);
-    let Some((tex, [sw, sh])) = g["palettes"][palette].as_str().and_then(|f| art.pic(&root.join(f).to_string_lossy())) else { return };
+    // (an additive line's edges are the GS's filtered ones)
+    let load = |f: &str| if tint.a() == 0 { art.pic_linear(&root.join(f).to_string_lossy()) } else { art.pic(&root.join(f).to_string_lossy()) };
+    let Some((tex, [sw, sh])) = g["palettes"][palette].as_str().and_then(load) else { return };
     let (adv, gw, gh) = (27.0 * scale, 30.0 * scale, 30.0 * scale);
     let x0 = x.unwrap_or(320.0) - text.chars().count() as f32 * adv / 2.0;
     for (i, c) in text.chars().enumerate() {
@@ -273,6 +275,32 @@ pub fn text_colour(id: u8) -> Color32 {
 #[allow(clippy::too_many_arguments)]
 pub fn force_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, (x, y): (f32, f32), colour: u8) {
     glyphs(painter, v, art, root, hud, text, 23, (Some(x + force_text_w(text) / 2.0), y + 8.0), 0.515, text_colour(colour));
+}
+
+/// A label over the fight's bars (0x22C478's font 1 at y 4, 14 a letter, added to the scene: PCSX2 t4eng30 c10, t4eng27
+/// r10) in text colour `colour`, from `x` on.
+#[allow(clippy::too_many_arguments)]
+pub fn label(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, x: f32, colour: u8) {
+    glyphs(painter, v, art, root, hud, text, 23, (Some(x + label_w(text) / 2.0), 12.6), 14.0 / 27.0, art::additive(text_colour(colour)));
+}
+
+/// [`label`]'s width of `text`.
+fn label_w(text: &str) -> f32 {
+    text.chars().count() as f32 * 14.0
+}
+
+/// A [`label`] in white, its middle at `x` (0x1EB230).
+pub fn label_mid(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, x: f32) {
+    label(painter, v, art, root, hud, text, x - label_w(text) / 2.0, 7);
+}
+
+/// SURVIVAL's count over the bars (0x1EB3F8: one win a space right).
+pub fn wins_label(n: usize) -> String {
+    if n == 1 {
+        " WIN:1".to_string()
+    } else {
+        format!("WINS:{}", n.min(999))
+    }
 }
 
 /// [`force_text`]'s width of `text`.
@@ -3329,7 +3357,7 @@ impl Front {
             fr(id, Look { color: (id == 3).then_some(Mode::Training.scheme()[1]), wide: self.wide, ..Look::default() });
         }
         fr(6, Look::default());
-        glyphs(painter, v, art, &a.root, &self.hud, "TRAINING", 23, (Some(480.0), 12.5), 0.52, Color32::WHITE);
+        label_mid(painter, v, art, &a.root, &self.hud, "TRAINING", 480.0);
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
         let pic = |id: i32| l.nodes.get(&id).map(|n| n.image);
         s(2005, Look::default());
@@ -3562,7 +3590,7 @@ impl Front {
             return self.draw_command_list(painter, v, art, p, cursor);
         }
         if let Some(setup) = &p.setup {
-            return self.draw_setup(painter, v, art, setup, p.frame, false);
+            return self.draw_setup(painter, v, art, setup, p.frame, Some(p.mode));
         }
         if p.mode != Mode::Practice {
             return self.draw_fight_pause(painter, v, art, p, grown);
@@ -3711,11 +3739,12 @@ impl Front {
     /// CONTROLLER SETUP (the fight pause's page 448 below, file 1400; PCSX2 t4eng30 shots c2-c13, d0-d4): its title, a
     /// panel a player (1P nodes 1xxx, 2P 2xxx): the eight buttons and each one's command, the rows SETTINGS,
     /// VIBRATION (OFF green, ON orange), DEFAULT (green; its YES / NO asked), EXIT with its square, the cursor's arrow
-    /// and pulsing orange bar, the box split in two with each player's help line.
-    /// OPTIONS' (`options`) is file 1406's page: the same nodes on the screen, its pictures 12 before the pause's, P1's rows
+    /// and pulsing bar in the mode's colour, the box split in two with each player's help line.
+    /// OPTIONS' (`paused` None) is file 1406's page: the same nodes on the screen, its pictures 12 before the pause's, P1's rows
     /// 1200-1203 and EXIT's help OPTIONS' (PCSX2 t4eng33 m_p).
-    fn draw_setup(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, setup: &[(usize, Option<bool>); 2], frame: u32, options: bool) {
+    fn draw_setup(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, setup: &[(usize, Option<bool>); 2], frame: u32, paused: Option<Mode>) {
         let a = &self.a;
+        let options = paused.is_none();
         let (l, page, shift) = if options { (&a.options[3], 0.0, 12) } else { (&a.pause, 448.0, 0) };
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - page, image: look.image.map(|k| k - shift), ..look });
         for id in [1005, 1007, 1008] {
@@ -3742,7 +3771,8 @@ impl Front {
             for i in 0..4 {
                 s(n + 100 + i, Look::default());
             }
-            s(n + 110, Look { dy, color: Some(SEL), alpha: Some(pulse), ..Look::default() });
+            let bar = paused.map(|m| m.scheme()[2]).map(|[r, g, b, _]| [r, g, b, 0.3]);
+            s(n + 110, Look { dy, color: bar, alpha: Some(pulse), ..Look::default() });
             s(n + 300, Look { dy, ..Look::default() });
             // (P1's rows are nodes 1200, 1201, 1203, 1204; P2's 2200-2203)
             let rows = if k == 0 && !options { [200, 201, 203, 204] } else { [200, 201, 202, 203] };
@@ -3761,7 +3791,7 @@ impl Front {
                 s(n + 510, Look { color: Some(if yes { SEL } else { NORM }), ..Look::default() });
                 s(n + 511, Look { color: Some(if yes { NORM } else { SEL }), ..Look::default() });
             }
-            s(n + 409, Look { alpha: Some(if row == 3 { 1.0 } else { 0.6 }), ..Look::default() });
+            s(n + 409, Look { color: options.then_some([0.0, 0.0, 0.784, 0.5]), alpha: Some(if row == 3 { 1.0 } else { 0.6 }), ..Look::default() });
             let help = match (row, ask) {
                 (2, Some(yes)) => SETUP_HELP[4 + usize::from(yes)],
                 (1, _) => SETUP_HELP[1 + usize::from(pad.vibration)],
@@ -3770,7 +3800,7 @@ impl Front {
                 (3, _) => SETUP_HELP[6],
                 _ => SETUP_HELP[0],
             };
-            self.text(painter, v, art, a.options_messages.get(help).map_or("", String::as_str), 36.0 + 304.0 * k as f32, 361.0);
+            self.text(painter, v, art, a.options_messages.get(help).map_or("", String::as_str), 36.0 + 288.0 * k as f32, 361.0);
         }
     }
 
@@ -5572,7 +5602,7 @@ impl Front {
             Screen::Options { page, cursor, open, frame, ask } => self.draw_options(painter, v, art, *page, *cursor, (*open, *frame), *ask),
             Screen::Controller { setup, frame } => {
                 self.draw_menu_frame(painter, v, art, &self.a.options[3], 0, [OPTIONS_SMOKE, OPTIONS_BAR]);
-                self.draw_setup(painter, v, art, setup, *frame, true);
+                self.draw_setup(painter, v, art, setup, *frame, None);
             }
             Screen::Rankings { heading, cursor, top, by } => self.draw_rankings(painter, v, art, *heading, (*cursor, *top), *by),
             Screen::Display { help } => self.draw_display(painter, v, art, *help),
@@ -7145,7 +7175,7 @@ impl Front {
         let on = choosing(mode, self.seats, &self.team_pick);
         let Some(k) = (0..2).find(|&k| matches!(mode, Mode::Arcade | Mode::Team) && !on[k] && frame > 36) else { return };
         if let Some(text) = join_prompt(frame, k == 0 || self.p2_pad, k) {
-            glyphs(painter, v, art, &self.a.root, &self.hud, text, 23, (Some(JOIN_X[k]), 11.0), 0.52, Color32::WHITE);
+            label_mid(painter, v, art, &self.a.root, &self.hud, text, JOIN_X[k]);
         }
     }
 
@@ -8881,6 +8911,12 @@ mod tests {
         assert_eq!([0, 16, 64, 80].map(|t| join_prompt(t, true, 1)), [None, Some("PRESS P2 START"), None, Some("FREE PLAY")]);
         assert_eq!(join_prompt(16, true, 0), Some("PRESS P1 START"));
         assert_eq!([16, 80].map(|t| join_prompt(t, false, 1)), [Some("INSERT COIN"), Some("CREDIT 0")]);
+    }
+
+    #[test]
+    fn survivals_labels_read_as_the_originals() {
+        assert_eq!([0, 1, 2, 1000].map(wins_label), ["WINS:0", " WIN:1", "WINS:2", "WINS:999"]);
+        assert_eq!([0, 1, 2, 3, 19].map(rank_label), [" 1ST", " 2ND", " 3RD", " 4TH", "20TH"]);
     }
 
     #[test]

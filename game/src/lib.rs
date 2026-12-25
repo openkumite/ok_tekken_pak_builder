@@ -9381,19 +9381,19 @@ impl App {
                         };
                         // shortcut: the labels' turns (40 frames each, 20 between) and GAME OVER's look are by eye on a
                         // PCSX2 recording; upgrade from the attract scene's draw
-                        // (PCSX2: "STAGE  n" in cyan, the total as mm:ss:cc, TIME ATTACK in white, the glyph font at about half
-                        // its type 2 over the bars)
+                        // (PCSX2: "STAGE  n" and the total as mm:ss:cc in cyan, TIME ATTACK in white over the other side)
                         // (the stage and total go with the bars, 0x1EB2A0 under 0x35A458 / 0x35A48C; the mode's name stays: PCSX2
                         // t4eng31's ARCADE replay and YOU WIN)
                         if let Some((st, t, label)) = t4_ta.filter(|_| *labels) {
                             let v = art::Screen::fit(ctx.content_rect());
-                            let adv = 27.0 * 0.52;
-                            let clock = format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60);
-                            let stage = [(format!("STAGE  {st}"), 22.0, [58, 255, 255]), (clock, 22.0 + 10.0 * adv, [110, 255, 210])].into_iter().filter(|_| *shown);
-                            for (text, x, rgb) in stage.chain(label.map(|l| (l.to_string(), 405.0, [255, 255, 255]))) {
-                                // (0x1EB2A0: over the player's side, 340 a side)
-                                let mid = x + 340.0 * (1 - t4_other) as f32 + text.chars().count() as f32 * adv / 2.0;
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, &text, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                            // (0x1EB2A0: over the player's side, 340 a side)
+                            let x = 340.0 * (1 - t4_other) as f32;
+                            if *shown {
+                                let line = format!("STAGE {st:2}  {:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60);
+                                t4front::label(&painter, &v, art, t4_root, doc, &line, 21.0 + x, 4);
+                            }
+                            if let Some(l) = label {
+                                t4front::label_mid(&painter, &v, art, t4_root, doc, l, [140.0, 480.0][t4_other]);
                             }
                         }
                         // (PCSX2: SURVIVAL's WINS:n (WIN:1) in green and SURVIVAL over the bars, through the result and the
@@ -9401,16 +9401,12 @@ impl App {
                         // replay)
                         if let Some((n, _, _, rank)) = t4_survival.filter(|s| *labels || s.1) {
                             let v = art::Screen::fit(ctx.content_rect());
-                            let wins = if n == 1 { "WIN:1".to_string() } else { format!("WINS:{n}") };
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, &wins, 23, (Some(166.0), 11.0), 0.52, egui::Color32::from_rgb(55, 230, 150));
-                            // (0x1EB4C0: the run's place in the records, +0x4C, " 1ST" .. "20TH" in colour 6, 0x40 left of WINS;
-                            // PCSX2 t4eng27: 1ST's 1 62 px left of WIN:1's W, yellow)
+                            t4front::label(&painter, &v, art, t4_root, doc, &t4front::wins_label(n), 124.0, 2);
+                            // (0x1EB4C0: the run's place in the records, +0x4C, " 1ST" .. "20TH", 0x40 left of WINS)
                             if let Some(r) = rank {
-                                let (adv, label) = (27.0 * 0.52, t4front::rank_label(r));
-                                let mid = 166.0 - wins.chars().count() as f32 * adv / 2.0 - 62.0 - adv + label.chars().count() as f32 * adv / 2.0;
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, &label, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(255, 255, 112));
+                                t4front::label(&painter, &v, art, t4_root, doc, &t4front::rank_label(r), 60.0, 6);
                             }
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, "SURVIVAL", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
+                            t4front::label_mid(&painter, &v, art, t4_root, doc, "SURVIVAL", 480.0);
                         }
                         // (P1's at the left, P2's so far from the right as its digits need)
                         if let Some((side, n)) = t4_streak.filter(|_| t4pause.is_none()) {
@@ -9428,7 +9424,7 @@ impl App {
                         }
                         if let Some(todo) = &t4_drill {
                             let v = art::Screen::fit(ctx.content_rect());
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, "TRAINING", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
+                            t4front::label_mid(&painter, &v, art, t4_root, doc, "TRAINING", 480.0);
                             // (its pause hides all but TRAINING: PCSX2 t4eng27 r10)
                             if let (Some((k, n, clock, name, cmd)), None) = (todo, t4pause) {
                                 let grey = egui::Color32::from_rgba_unmultiplied(200, 200, 200, 200);
@@ -9446,7 +9442,7 @@ impl App {
                         if let Some((t, lost, team)) = t4_team.filter(|_| (*labels || t4_challenging) && t4_wait.is_none()) {
                             let v = art::Screen::fit(ctx.content_rect());
                             if team {
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
+                                t4front::label_mid(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 140.0);
                             }
                             let line = if t4_two || t4pause.is_some() {
                                 None
@@ -9456,13 +9452,13 @@ impl App {
                                 t4front::join_prompt(t, t4_other == 0 || t4_p2_pad, t4_other)
                             };
                             if let Some(text) = line {
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(t4front::JOIN_X[t4_other]), 11.0), 0.52, egui::Color32::WHITE);
+                                t4front::label_mid(&painter, &v, art, t4_root, doc, text, t4front::JOIN_X[t4_other]);
                             }
                         }
                         // (PCSX2: CONTINUE? and GAME OVER with PLEASE WAIT, or STORY BATTLE, on P2's side)
                         if let Some(text) = t4_wait {
                             let v = art::Screen::fit(ctx.content_rect());
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some([142.0, 482.0][t4_other]), 11.0), 0.5, egui::Color32::WHITE);
+                            t4front::label_mid(&painter, &v, art, t4_root, doc, text, [140.0, 480.0][t4_other]);
                         }
                         if let Some(t) = t4_demo {
                             let v = art::Screen::fit(ctx.content_rect());
@@ -9474,7 +9470,7 @@ impl App {
                                 _ => None,
                             };
                             for (text, x) in labels.into_iter().flat_map(|(a, b)| [(a, 140.0), (b, 482.0)]) {
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(x), 11.0), 0.5, egui::Color32::WHITE);
+                                t4front::label_mid(&painter, &v, art, t4_root, doc, text, x);
                             }
                         }
                     }
