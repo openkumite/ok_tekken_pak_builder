@@ -9306,6 +9306,7 @@ impl App {
                         let v = art::Screen::fit(ctx.content_rect());
                         f.draw(&painter, &v, art);
                         hud::t4_banners(&painter, &v, art, t4_root, &f.hud, &f.banners());
+                        f.draw_fade(&painter, &v);
                     }
                     if let Some(f) = t4pause {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("t4_pause")));

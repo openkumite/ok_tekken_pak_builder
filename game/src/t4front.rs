@@ -7395,7 +7395,7 @@ impl Front {
     }
 
     fn draw_vs(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
-        let Screen::Vs { rosters, frame, leave } = &self.screen else { return };
+        let Screen::Vs { rosters, frame, .. } = &self.screen else { return };
         let f = *frame as f32;
         let d = &self.a.vs;
         let ease = |a: f32, n: f32| {
@@ -7517,7 +7517,7 @@ impl Front {
                 }
             }
         }
-        // the white flash, then black
+        // the white flash (then black: [`Self::draw_fade`])
         let white = if f < 81.0 {
             0.0
         } else if f < 86.0 {
@@ -7526,8 +7526,12 @@ impl Front {
             1.0 - lin(86.0, 20.0)
         };
         fill(painter, v, [255, 255, 255], white);
-        if let Some(n) = leave {
-            fill(painter, v, [0, 0, 0], *n as f32 / 16.0);
+    }
+
+    /// The VS screen's black as it is left, over 16 frames: over its title too (0x251898, after the texts).
+    pub fn draw_fade(&self, painter: &egui::Painter, v: &art::Screen) {
+        if let Screen::Vs { leave: Some(n), .. } = self.screen {
+            fill(painter, v, [0, 0, 0], n as f32 / 16.0);
         }
     }
 
@@ -7544,6 +7548,8 @@ impl Front {
                 (Some(Mode::Survival), Some(l)) => vec![line(format!("FIGHT {}", l.at + 1), 6, 2, 44.0)],
                 // (PCSX2 t4eng28: TRAINING)
                 (Some(Mode::Training), _) => vec![line("TRAINING".into(), 6, 2, 44.0)],
+                // (0x1DF844)
+                (Some(Mode::Practice), _) => vec![line("PRACTICE".into(), 6, 2, 44.0)],
                 (Some(Mode::Team), Some(l)) => {
                     let n = l.team.as_ref().map_or(0, |t| t.battles.len()) + 1;
                     vec![line("BATTLE".into(), 6, 2, 44.0), line(n.to_string(), 6, 3, 70.0)]
@@ -8438,6 +8444,8 @@ mod tests {
         assert!(f.music.is_some());
         f.screen = Screen::Vs { rosters: [0, 1], frame: 0, leave: None };
         assert_eq!(f.music_out(), Some(120));
+        f.picked = Some(Choice { mode: Mode::Practice, rosters: [0, 1], fighters: [0, 1], buttons: [1; 2], stage: 200, area: None });
+        assert_eq!(f.banners().iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["PRACTICE"]);
         (0..400).for_each(|_| f.step([Pad::default(); 2], true));
         assert_eq!(f.music_out(), None, "the arena's song would fade out");
     }
