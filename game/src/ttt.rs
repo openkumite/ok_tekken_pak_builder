@@ -258,6 +258,11 @@ impl Data {
     fn in_pool(&self, stage: u32, c: usize) -> bool {
         self.has(0, stage, c)
     }
+    /// The character unlocked last (0x3BFAA8): None before the first and once all are.
+    fn newest(&self, p: &Progress) -> Option<usize> {
+        let stage = self.unlock_stage(p);
+        self.schedule.iter().rfind(|&&(s, kind, _)| kind == 1 && s <= stage && stage < LAST_STAGE).map(|e| e.2)
+    }
     /// The unlock stage and the endings seen the menus go by: the save's with `--ttt-unlocks original`, else the last
     /// stage and every ending (the save keeps only what was earned).
     fn unlock_stage(&self, p: &Progress) -> u32 {
@@ -774,18 +779,20 @@ impl Run {
     }
 
     /// The title loop's demo fight (0x3BA118, 0x3C0CD0): four fighters the player can pick, none twice, the CPU on both
-    /// sides, on an arena of the pool.
-    // shortcut: 0x3BFAA8's character of the date (in half the demos) is not picked for its day
+    /// sides, on an arena of the pool. In half the demos the character unlocked last (0x3BFAA8; none once all are) is one
+    /// of the first team.
     pub fn demo(d: &Data, roster: &Roster, progress: &Progress, seed: &mut u32) -> Option<Self> {
         let mut pool: Vec<usize> = (0..roster.characters.len()).filter(|&i| d.selectable(progress.stage, roster.characters[i].id)).collect();
-        let mut team = || -> Option<Team> {
-            let mut one = || {
-                let i = (!pool.is_empty()).then(|| pool.remove(lcg(seed, pool.len())))?;
-                Some((i, lcg(seed, roster.characters[i].costumes.len().clamp(1, 5))))
+        let newest = d.newest(progress).filter(|_| lcg(seed, 2) == 1).and_then(|c| pool.iter().position(|&i| roster.characters[i].id == c));
+        let mut shown = newest.map(|k| (lcg(seed, 2), pool.remove(k)));
+        let mut one = |place: usize| -> Option<(usize, usize)> {
+            let i = match shown.take_if(|s| s.0 == place) {
+                Some((_, i)) => i,
+                None => (!pool.is_empty()).then(|| pool.remove(lcg(seed, pool.len())))?,
             };
-            Some(vec![one()?, one()?])
+            Some((i, lcg(seed, roster.characters[i].costumes.len().clamp(1, 5))))
         };
-        let teams = [team()?, team()?];
+        let teams = [vec![one(0)?, one(1)?], vec![one(2)?, one(3)?]];
         Some(Self { humans: [false; 2], ..Self::new(d, roster, progress, DEMO, teams, seed) })
     }
 
@@ -825,7 +832,7 @@ impl Run {
         let (difficulty, level) = match self.mode {
             TIME_ATTACK => (1, self.fight.min(7)),
             SURVIVAL => d.survival_profile(self.wins[0]).unwrap_or((self.options[0], 0)),
-            // shortcut: the demo's own profile (0x432D90) is not converted, this is the one nearest to it
+            // (its own profile is made from this one: `Ai::attract`)
             DEMO => (2, 2),
             _ => (self.options[0], self.fight.min(7)),
         };
@@ -1342,6 +1349,11 @@ impl DemoFight {
     /// `file`: the arena's `stages/demo_NN.bin` (an older pack has none: no flight).
     pub fn new(file: Option<Vec<u8>>) -> Self {
         Self { flight: file.map_or_else(Vec::new, |f| crate::rules::ending::camera_path(&f, 0)), ..Default::default() }
+    }
+
+    /// The flight's frames.
+    pub fn flight(&self) -> usize {
+        self.flight.len()
     }
 
     /// The flight's camera now: eye, target (metres), field of view.
@@ -6639,6 +6651,14 @@ mod tests {
         who.sort_unstable();
         assert_eq!((who, run.bench().is_some(), run.cpu(0) && run.cpu(1)), (vec![0, 1, 2, 3], true, true));
         assert!(matches!(run.setup(&d).mode, Mode::Watch));
+        // the character unlocked last is one of the first team in half the demos (by chance in half of the others)
+        let mut first = std::sync::Arc::try_unwrap(data()).unwrap_or_else(|_| unreachable!());
+        first.original_unlocks = true;
+        first.schedule = vec![(1, 1, 3), (1, 1, 2)];
+        let at = |stage| Progress { stage, ..progress() };
+        assert_eq!([0, 1, LAST_STAGE].map(|s| first.newest(&at(s))), [None, Some(2), None]);
+        let mut shows = |stage| (0..2000).filter(|_| Run::demo(&first, &tag, &at(stage), &mut seed).is_some_and(|r| r.teams[0].iter().any(|p| p.0 == 2))).count();
+        assert!((1350..1650).contains(&shows(1)) && (850..1150).contains(&shows(LAST_STAGE)));
         let ranking = |page| Front { page: Page::Records { page, scroll: 0, attract: true }, frame: 0 };
         let mut f = ranking(0);
         assert!((0..5000).any(|_| matches!(f.tick(&tag, &mut seed), Outcome::TttAttract)) && matches!(f.page, Page::Title));

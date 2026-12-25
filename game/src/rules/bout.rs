@@ -6,7 +6,7 @@ use super::{CameraMode, Game};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tekken_sim::ai::{Ai, AiData, AiRng, ForceSight, Sight};
-use tekken_sim::camera::{EndCam, Shot};
+use tekken_sim::camera::{Attract, EndCam, Shot};
 use tekken_sim::input::Pad;
 use tekken_sim::RoundState;
 
@@ -258,6 +258,9 @@ pub struct Bout {
     pub phase_frame: u32,
     /// CPU controller per player (None = pad input).
     pub cpu: [Option<Ai>; 2],
+    /// Tekken Tag's title loop: the frames left of its arena's flight, the CPUs still (0x380AB4), then the camera's
+    /// programs in this arena.
+    pub flight: Option<(usize, usize)>,
     ai_data: Arc<AiData>,
     /// The game's random streams the CPUs draw from (shared by both, kept for the whole match).
     pub ai_rng: AiRng,
@@ -330,6 +333,7 @@ impl Bout {
             phase: Phase::Intro,
             phase_frame: 0,
             cpu: [None, None],
+            flight: None,
             // (the game seeds libc rand once at boot; a fixed seed keeps equal inputs giving equal fights)
             ai_rng,
             ai_data,
@@ -548,6 +552,9 @@ impl Bout {
     /// A fight step: the camera and Unknown's draw take the CPU's random streams, as the PS2's director does (Tekken Tag).
     /// `think`: Tekken Tag's CPUs input the next frame's pads after this one's sounds (0x36C4C0), on the fight's rand().
     fn fight_step(&mut self, pads: [Pad; 2], think: bool) {
+        if let Some((0, arena)) = self.flight.filter(|_| self.game.camera.attract.is_none()) {
+            self.game.camera.attract = Some(Attract::new(arena, self.ai_rng.randint(10) as usize));
+        }
         std::mem::swap(&mut self.ai_rng, &mut self.game.camera.rng);
         if think {
             self.game.step_fight(pads);
@@ -578,6 +585,7 @@ impl Bout {
     /// One 60 Hz step. `pads` are used for the human players; CPU players think for themselves.
     pub fn step(&mut self, pads: [Pad; 2]) {
         let pads = self.taped(pads);
+        self.flight = self.flight.map(|(left, arena)| (left.saturating_sub(1), arena));
         self.events.clear();
         self.start_ended = false;
         self.ai_rng.low = self.game.rounds.is_some() && self.shared();
@@ -1135,6 +1143,11 @@ impl Bout {
 
     fn think(&mut self, pads: [Pad; 2], think: bool) -> [Pad; 2] {
         let mut out = pads;
+        if think && self.flight.is_some_and(|(left, _)| left > 0) {
+            return [Pad::default(); 2];
+        }
+        let tags = self.game.camera.attract.as_ref().is_some_and(|a| a.tags);
+        self.cpu.iter_mut().flatten().for_each(|ai| ai.tags = tags);
         if think && self.cpu.iter().all(Option::is_none) && self.partner_cpu.is_none() && self.extra_cpu.is_none() && self.more_cpu.iter().all(Option::is_none) {
             return out;
         }

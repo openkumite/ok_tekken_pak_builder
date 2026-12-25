@@ -853,8 +853,62 @@ impl Cam {
     }
 }
 
+/// Tekken Tag's title loop (0x38BF98, 0x38C048): after the arena's flight one of ten programs of shots, round and round.
+#[derive(Clone, Debug)]
+pub struct Attract {
+    arena: usize,
+    program: usize,
+    at: usize,
+    /// The shot's frames left (gp-0x64DC).
+    left: i64,
+    /// The shot starts this frame.
+    cut: bool,
+    /// An orbit's pitch, yaw and yaw a frame (<< 6).
+    pitch: i64,
+    yaw: i64,
+    turn: i64,
+    /// The CPUs may tag (gp-0x6FAC): in the fight's own framing, until its last 240 frames.
+    pub tags: bool,
+}
+
+impl Attract {
+    /// 0x433010: a program's ten shots: 6 a near orbit, 8 P1 from the side, 12 an orbit, 13 the fight's camera.
+    const PROGRAMS: [[u8; 10]; 10] = [
+        [12, 8, 6, 13, 8, 8, 13, 8, 6, 13],
+        [6, 8, 12, 13, 8, 8, 13, 8, 6, 13],
+        [12, 8, 6, 13, 6, 8, 13, 8, 6, 13],
+        [6, 8, 12, 13, 6, 8, 13, 8, 6, 13],
+        [8, 6, 12, 13, 12, 8, 13, 8, 6, 13],
+        [8, 6, 12, 13, 12, 8, 13, 8, 6, 13],
+        [8, 6, 12, 13, 6, 8, 13, 8, 6, 13],
+        [8, 6, 12, 13, 6, 8, 13, 8, 6, 13],
+        [12, 6, 8, 13, 12, 8, 13, 8, 6, 13],
+        [12, 6, 8, 13, 6, 8, 13, 8, 6, 13],
+    ];
+
+    /// A shot's frames: 300, the first of the fight's camera 600.
+    fn frames(at: usize) -> i64 {
+        if at == 3 {
+            600
+        } else {
+            300
+        }
+    }
+
+    /// Program `program` (0..10) in arena `arena`.
+    pub fn new(arena: usize, program: usize) -> Self {
+        Self { arena, program: program % 10, at: 0, left: Self::frames(0), cut: true, pitch: 0, yaw: 0, turn: 0, tags: false }
+    }
+
+    fn shot(&self) -> u8 {
+        Self::PROGRAMS[self.program][self.at]
+    }
+}
+
 #[derive(Clone)]
 pub struct FightCamera {
+    /// Tekken Tag's title loop: its shots in place of the fight's camera.
+    pub attract: Option<Attract>,
     data: Arc<CameraData>,
     h: i64,
     hmin: i64,
@@ -919,6 +973,7 @@ impl FightCamera {
         let n = data.intro_offsets.len();
         let intro_len = data.intro_frames[if first_round { 0 } else { 1 }];
         Self {
+            attract: None,
             data,
             h,
             hmin,
@@ -996,6 +1051,7 @@ impl FightCamera {
     /// `move_cam`: camera-control values of the two current moves (`move_caps`: Tekken 3 0x27..0x2A, Tekken Tag 0x13..0x16 cap the yaw speed).
     pub fn step(&mut self, p: [Sample; 2], frames_since_start: i64, move_cam: [i64; 2]) -> View {
         self.sample(p);
+        self.intro &= self.attract.is_none();
         if self.intro && self.intro_t.is_none() {
             self.slot0_update(true, frames_since_start, move_cam);
             self.intro_base = self.keys[0];
@@ -1014,7 +1070,10 @@ impl FightCamera {
                 self.intro = false;
             }
         } else if let Some(dir) = self.data.director.clone() {
-            self.direct(&dir, frames_since_start, move_cam);
+            match self.attract.take() {
+                Some(a) => self.attract = Some(self.attract_step(a, &dir, frames_since_start, move_cam)),
+                None => self.direct(&dir, frames_since_start, move_cam),
+            }
         } else {
             self.w = [0x1000, 0, 0, 0, 0];
             self.slot0_update(self.wprev[0] < 1, frames_since_start, move_cam);
@@ -1022,6 +1081,66 @@ impl FightCamera {
         }
         self.frame += 1;
         self.view
+    }
+
+    /// One frame of the title loop's shot (0x38D518's modes 4..12), then the next one (0x38C048).
+    /// shortcut: the next shot waits for a throw's end only, not for a per-fighter camera's (0x38DEA0).
+    fn attract_step(&mut self, mut a: Attract, dir: &Director, fss: i64, mc: [i64; 2]) -> Attract {
+        let cut = std::mem::take(&mut a.cut);
+        let shot = a.shot();
+        a.tags &= shot == 13;
+        match shot {
+            13 => {
+                if cut {
+                    (self.cam, self.wprev, a.tags) = (Cam::new(), [0; 5], true);
+                }
+                self.direct(dir, fss, mc);
+            }
+            8 => {
+                // 0x395EE0 (on odd frames, a move of camera id 0xAE on, it stands)
+                if cut || self.tag_samp.odd.is_none() || self.frame % 2 == 0 {
+                    let k = self.side_key();
+                    self.apply(k);
+                }
+            }
+            _ => {
+                // 0x395D20 near, 0x396620: round the two at the distance of the fight's camera
+                let near = shot == 6;
+                if cut {
+                    let (r, variant) = (self.rand(), self.data.variant);
+                    let r = (r & if variant { 3 } else { 7 }) as usize;
+                    let pitch = if near { -90 } else { [15, -15, 30, -30, 60, -60, 90, -90][r] };
+                    a.pitch = if a.arena == 10 { -60 } else { pitch << if variant { 5 } else { 6 } };
+                    a.yaw = (self.rand() & 0xFFF) << 6;
+                    a.turn = (if near { 3 } else { 2 } * (1 - 2 * (self.rand() & 1))) << 6;
+                }
+                a.yaw = (a.yaw + a.turn) & 0x3FFFF;
+                let d = self.data.distance;
+                self.frame_key(0, a.pitch, a.yaw, true, if near { d * 8 / 10 } else { d });
+                self.apply(self.keys[0]);
+            }
+        }
+        a.left -= 1;
+        if a.left < 0 && self.actors.iter().all(|f| f.throw == 0) {
+            a.at = (a.at + 1) % 10;
+            (a.left, a.cut) = (Attract::frames(a.at), true);
+        } else if a.left < 240 {
+            a.tags = false;
+        }
+        a
+    }
+
+    /// 0x395EE0: P1 from the side, the two's middle ahead. The game turns the eye by P1's facing / 64: hardly.
+    fn side_key(&self) -> Key {
+        let d = &self.data;
+        let [p, q] = self.actors.map(|f| f.root);
+        let dist = (d.distance * 13 / 10 * 96) >> 7;
+        let facing = ((self.actors[0].facing + 0x800) & 0xFFF) - 0x800;
+        let t = sra_tz(0x400 - facing, 6);
+        let eye = [p[0] - sra_tz(dist * d.cos(t), 12), if d.variant { -1328 } else { -2200 }, p[2] - sra_tz(dist * d.sin(t), 12)];
+        let yaw = d.ratan2(half(p[0] + q[0]) - eye[0], half(p[2] + q[2]) - eye[2]) - 0x400;
+        let ahead = sra_tz(d.cos(-yaw) * (p[2] - eye[2]) + d.sin(-yaw) * (p[0] - eye[0]), 12);
+        Key { x: eye[0], y: eye[1], z: eye[2], p: (d.ratan2(ahead, -eye[1]) - 0x90) << 6, w: yaw << 6, h: d.h }
     }
 
     /// libc rand (0x40FBD0) on the CPU's stream (its bits as the AI draws them, `AiRng`).
@@ -2569,6 +2688,29 @@ mod tests {
         for (k, r) in PS1.iter().enumerate() {
             c.step([0, 4].map(|i| Sample { x: r[i], y: r[i + 1], z: r[i + 2], side: r[i + 3] }), 1000, [0, 0]);
             assert_eq!(c.keys[0].w, r[8], "PS1 step {}", 1381 + k);
+        }
+    }
+
+    /// Tekken Tag's title loop: every program's shots run round, the CPUs may tag in the fight's camera only and not in
+    /// its last 240 frames, and an orbit goes round the two.
+    #[test]
+    fn the_title_loop_cuts_from_shot_to_shot() {
+        let mut d = CameraData::provisional().unwrap();
+        d.director = Some(Arc::new(Director { situations: vec![], lists: vec![], motions: vec![], fighter_ids: vec![], fighter_lists: vec![], fighter_rows: vec![] }));
+        let p = [Sample { x: -1000, y: -1700, z: 0, side: -100 }, Sample { x: 1000, y: -1700, z: 0, side: 100 }];
+        for program in 0..10 {
+            let mut c = FightCamera::new(Arc::new(d.clone()), true, 0, true);
+            c.actors = [-1000, 1000].map(|x| Actor { at: [x, 0, 0], root: [x, 0, 0], ..Default::default() });
+            c.attract = Some(Attract::new(3, program));
+            let (mut tags, mut cuts, mut far) = (0, 0, 0);
+            for _ in 0..10 * 301 + 300 {
+                let v = c.step(p, 2000, [0; 2]);
+                let a = c.attract.as_ref().unwrap();
+                (tags, cuts) = (tags + i32::from(a.tags), cuts + i32::from(a.cut));
+                far = far.max(v.eye[0].abs().max(v.eye[2].abs()));
+            }
+            assert_eq!((tags, cuts, c.attract.as_ref().unwrap().at), (360 + 2 * 60, 10, 0), "program {program}");
+            assert!((3000..9000).contains(&far), "program {program}: {far}");
         }
     }
 }
