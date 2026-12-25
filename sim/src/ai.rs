@@ -116,6 +116,32 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Tekken Tag's title loop's own profile (0x432D90): `self`, difficulty 2 and level 2's, with what differs. It attacks,
+    /// throws and answers far more than any level.
+    fn attract(self) -> Self {
+        Self {
+            attack_cooldown_0: 10,
+            attack_cooldown_1: 30,
+            attack_cooldown_2: 60,
+            attack_cooldown_3: 100,
+            max_string_length: 5,
+            throw_attempt_prob: 2048,
+            throw_escape_prob: 40,
+            string_continue_prob: 409,
+            throw_select_prob: 2048,
+            guard_aware_attack_prob: 0,
+            fast_poke_prob: 0,
+            guard_prob: 61,
+            guard_prob_cap: 61,
+            sidestep_prob: 819,
+            followup_count_a: 10,
+            followup_prob_a: 3276,
+            pressure_on_stun_prob: 1228,
+            parry_prob: 163,
+            ..self
+        }
+    }
+
     /// P[06 + 2k].
     fn cooldown(&self, k: u32) -> i32 {
         [self.attack_cooldown_0, self.attack_cooldown_1, self.attack_cooldown_2, self.attack_cooldown_3][k as usize & 3]
@@ -1039,6 +1065,12 @@ pub struct Ai {
     /// +0x00: the actor slot.
     slot: i32,
     p: Profile,
+    /// Tekken Tag's title loop (gp-0x7434): its own profile ([`Profile::attract`]), it decides on every other frame.
+    pub attract: bool,
+    /// ... and it may tag now ([`crate::camera::Attract::tags`]).
+    pub tags: bool,
+    /// ... this frame is the other side's.
+    waits: bool,
     /// +0x02: frames my frame number changed (bit 0 is a coin).
     ticks: i32,
     /// +0x04 / +0x06: the output word (persists: a frame that writes nothing repeats it) and the last one.
@@ -1267,6 +1299,9 @@ impl Ai {
             ticks: 0,
             out: 0,
             prev_out: 0,
+            attract: false,
+            tags: false,
+            waits: slot == 1,
             seq: VecDeque::new(),
             myzone: 0,
             hiszone: 0,
@@ -1440,6 +1475,14 @@ impl Ai {
         self.load_profile(data, s.me, s.op, -1, -1);
         self.h_vs = data.handlers_of(s.op.moveset.moveset_id).0;
         self.h_self = data.handlers_of(s.me.moveset.moveset_id).1;
+        if self.attract && data.ttt {
+            // 0x380840: the title loop's cooldowns halved, its guard a quarter
+            let p = &mut self.p;
+            for x in [&mut p.attack_cooldown_0, &mut p.attack_cooldown_1, &mut p.attack_cooldown_2, &mut p.attack_cooldown_3] {
+                *x /= 2;
+            }
+            p.guard_prob /= 4;
+        }
         if data.ttt {
             // 0x380568: 60 + P0A x a random 0..255 / 256 (the top 8 of randint's 15 bits); movement 50 + randint(48)
             self.cd = 60 + self.p.attack_cooldown_0 * rng.randint(128) / 256;
@@ -1468,6 +1511,9 @@ impl Ai {
         let l = if level < 1 { self.level as i32 } else { level };
         let top = data.top();
         self.p = data.profile(d.clamp(0, top.0.max(0)) as usize, l.clamp(0, top.1.max(0)) as usize).clone();
+        if self.attract && data.ttt {
+            self.p = std::mem::take(&mut self.p).attract();
+        }
         self.thr_me = data.thresholds(me.character);
         self.thr_op = data.thresholds(op.character);
         self.natk_max = self.p.consecutive_attack_limit_a.max(self.p.consecutive_attack_limit_b);
@@ -1614,6 +1660,10 @@ impl Ai {
             partner: s.partner,
         };
         self.run(&mut cx);
+        // (0x3811A4: outside the fight's own framing the title loop's CPUs do not tag)
+        if self.attract && !self.tags && self.out & 4 != 0 {
+            self.out = 0;
+        }
         self.post(&mut cx);
         let mut pad = to_pad(self.out, s.facing_right);
         if std::mem::take(&mut self.morph) {
@@ -1633,6 +1683,7 @@ impl Ai {
     /// 0x80059890 up to the output block (every `return` = `LAB_80060E6C`).
     fn run(&mut self, cx: &mut Cx) {
         let (m, h) = (cx.m, cx.h);
+        self.waits = !self.waits;
         // ---- 4.A bookkeeping [0x800598C4..0x80059B04]
         self.last_rec = None;
         if cx.mf != self.fprev {
@@ -1983,6 +2034,11 @@ impl Ai {
         // ---- 4.I whiff punish / hold when already guarded (Tekken Tag: its steps 0x17 and 8)
         if cx.data.ttt {
             if self.ttt_guards(cx) {
+                return;
+            }
+            // 0x388DA8: the title loop's CPUs attack on every other frame, in turns
+            if self.attract && self.waits {
+                self.out = self.prev_out & 0xF000;
                 return;
             }
         } else if cx.op.whiffed && (self.playing == Style::Defensive || ((cx.lcg() & 0xFFF) as i32) < self.p.counter_attack_prob + self.hseq * self.difficulty as i32 * 30) {
@@ -3738,8 +3794,11 @@ impl Ai {
         let (mine, max) = (i64::from(cx.me.health), i64::from(cx.me.max_health));
         let (his, his_max) = (i64::from(his), i64::from(his_max));
         self.behind = mine < his;
-        self.tag_wanted =
-            self.run3a == 0 && ((mine * 2 < max && mine < his && his * 16 >= his_max * 11) || (mine * 3 < max && his * 2 >= his_max && mine < his) || (mine * 8 < max && his * 6 > his_max));
+        self.tag_wanted = (!self.attract || self.tags)
+            && self.run3a == 0
+            && ((mine * 16 < max * if self.attract { 10 } else { 8 } && mine < his && his * 16 >= his_max * 11)
+                || (mine * 3 < max && his * 2 >= his_max && mine < his)
+                || (mine * 8 < max && his * 6 > his_max));
     }
 
     /// Tekken Tag's stun recovery (0x388DE0, section 21.4): P68 the 0x1E moves and attack now, P70 a tag out, P66

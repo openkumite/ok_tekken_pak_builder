@@ -1817,6 +1817,8 @@ impl App {
                 let Some(s) = setup.as_ref() else { anyhow::bail!("the mode's setup is missing") };
                 bout.set_cpu(0, Some((s.difficulty, s.level)));
                 bout.set_cpu(1, Some((s.difficulty, s.level)));
+                // (Tekken Tag's title loop; the only Watch of a run)
+                bout.cpu.iter_mut().flatten().for_each(|ai| ai.attract = ttt.is_some());
             }
             Some(Mode::Practice) => {
                 // (Tekken Tag's practice starts as a fight does, team intro, TAG BATTLE and READY!, as PCSX2 shows it;
@@ -1964,9 +1966,11 @@ impl App {
             log::info!("a wooden copying character");
         }
         bout.game.sound = self.sound.clone().map(|d| Box::new(tekken::sound::FightSound::new(d, banks, voices, state)));
+        let demo = (watch && self.roster.ttt.is_some()).then(|| ttt::DemoFight::new(kumite_fs::read(&self.assets.root.join(format!("stages/demo_{stage:02}.bin"))).ok()));
+        bout.flight = demo.as_ref().map(|d| (d.flight(), stage));
         self.fight = Some(Fight {
             bout,
-            demo: (watch && self.roster.ttt.is_some()).then(|| ttt::DemoFight::new(kumite_fs::read(&self.assets.root.join(format!("stages/demo_{stage:02}.bin"))).ok())),
+            demo,
             setup,
             ladder,
             names,
@@ -4122,7 +4126,7 @@ impl App {
             return;
         }
         // the attract demo ends 90 frames after round 1's K.O. or time-up: no replay, no win pose (0x80050924);
-        // the records screens are not done, so the attract loop goes on
+        // then the records screen
         let demo_over = fight.setup.as_ref().is_some_and(|s| s.mode == Mode::Watch) && matches!(fight.bout.phase, Phase::Replay { .. } | Phase::Result { .. } | Phase::MatchOver { .. });
         if demo_over {
             if let Some(a) = self.audio.as_mut() {
