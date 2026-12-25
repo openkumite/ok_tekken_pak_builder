@@ -253,7 +253,7 @@ pub fn begin(app: &mut App, args: &[String]) -> Result<Steps> {
             } else {
                 app.start_t4_front()?;
             }
-            // (t4front --variant: a run just won as PCSX2's recordings, 1 TIME ATTACK, 2 ARCADE, 3 TEAM BATTLE lost)
+            // (t4front --variant: a run just won as PCSX2's recordings, 1 TIME ATTACK, 2 ARCADE, 3 TEAM BATTLE lost, 4 TRAINING and 5 SURVIVAL done)
             if let (Some(f), Some(v)) = (app.t4front.as_mut(), arg("--variant").and_then(|v| v.parse().ok())) {
                 f.show_ending(v);
             }
