@@ -226,6 +226,7 @@ pub mod defence;
 pub mod demo;
 mod extra;
 mod guests;
+pub mod roar;
 pub use extra::{Extra, TTT, TTT_SCALE};
 pub mod force;
 
@@ -327,6 +328,8 @@ pub struct T4Fight {
     /// TEKKEN FORCE's limit on the soldiers' takeoffs, falls and swings (0x225E40, table 0x2CDBB0: 13, 0, 3): the frames
     /// left in which none sounds again. None outside it.
     crowd: Option<[u8; 3]>,
+    /// The arena crowd's cheers.
+    pub roar: roar::Roar,
     pub said: Said,
     /// The moves' names on outside PRACTICE ([`T4Fight::toggle_names`]).
     names: bool,
@@ -690,6 +693,7 @@ impl T4Fight {
             ui: Arc::default(),
             se: Arc::default(),
             data: Default::default(),
+            roar: Default::default(),
             sounds: Vec::new(),
             banners: Vec::new(),
             heard: [(0, 0); 2],
@@ -1409,6 +1413,7 @@ impl T4Fight {
             Phase::Result(Some(w), n) => self.wins[w] >= self.rounds_to_win && n > 0 && n >= self.result_frames,
             _ => false,
         };
+        let mut struck = [None; 2];
         if !matches!(self.phase, Phase::Replay(..)) && !held {
             let control = matches!(self.phase, Phase::Fight);
             // (as from each side of the start: the fight reads them by its camera's screen side)
@@ -1477,6 +1482,7 @@ impl T4Fight {
                 }
             }
             self.hit_sounds(hits);
+            struck = hits;
             self.track_pair();
             if matches!(self.phase, Phase::Fight | Phase::Over(..)) {
                 self.record_frame();
@@ -1497,6 +1503,8 @@ impl T4Fight {
         } else {
             self.step_round();
         }
+        let dealt = struck.map(|h| h.map_or(0, |h| h.0));
+        self.roar.step(self.phase, dealt, [0, 1].map(|k| (self.fight.p[k].mv, self.fight.taken[k][0] - dealt[1 - k] as i32)));
         self.keep_extras(false);
         self.step_camera();
         self.step_shot();

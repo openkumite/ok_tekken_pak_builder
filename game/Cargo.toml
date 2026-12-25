@@ -17,6 +17,7 @@ game = []
 
 [dependencies]
 anyhow.workspace = true
+claxon = "0.4.3"
 egui = { version = "0.38.1", default-features = false }
 ggrs = "=0.13.0"
 glam.workspace = true

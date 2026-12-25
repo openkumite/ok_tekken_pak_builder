@@ -13,6 +13,7 @@ fn test_assets() -> std::path::PathBuf {
     std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), Into::into)
 }
 
+mod ambience;
 pub mod art;
 pub mod audio;
 mod ballview;
@@ -932,6 +933,8 @@ struct App {
     /// the arena it plays on: the last fight's (0x35A45C as it stands, PCSX2 t4eng31: Shinjuku's after a fight there).
     t4_flyby: Option<Vec<[f32; 8]>>,
     t4_last_stage: usize,
+    /// Its own sounds, while a Tekken 4 fight is on it.
+    ambience: Option<ambience::Ambience>,
     /// Tekken Tag's ending playing.
     ttt_ending: Option<EndingRun>,
     /// Tekken Bowl, while it plays.
@@ -1326,6 +1329,21 @@ impl Scene {
     /// The stage's moving meshes as they are now.
     /// shortcut: by the game's steps since the stage was loaded (held through a pause), not the fight's frames: they
     /// do not follow a replay's seeking; upgrade: the fight's frame counter.
+    /// Where a Tekken 4 arena's flying objects (Building's helicopters) are now, by their nodes `.._objN_slot1` (m).
+    fn t4_objects(&self) -> Vec<glam::Vec3> {
+        let mut seen: Vec<&str> = vec![];
+        let mut out = vec![];
+        for m in &self.moving {
+            let MovingKind::Track { chain, place, .. } = &m.kind else { continue };
+            let Some(k) = chain.iter().position(|j| j.name.contains("_obj") && j.name.ends_with("_slot1")) else { continue };
+            if !seen.contains(&chain[k].name.as_str()) {
+                seen.push(&chain[k].name);
+                out.push(ok_pak_assets::Joint::chain_with(&chain[..=k], self.frame, *place, self.eye, &|_| None).w_axis.truncate());
+            }
+        }
+        out
+    }
+
     pub fn animate(&mut self, r: &Renderer) {
         self.animate_for_view(r, false);
     }
@@ -2916,6 +2934,29 @@ impl App {
         thunder
     }
 
+    /// The arena's own sounds under a Tekken 4 fight (a pause does not stop them: 0x19A580 steps both).
+    fn step_ambience(&mut self) {
+        let (Some(run), Some(audio)) = (self.t4.as_ref(), self.audio.as_ref()) else {
+            self.ambience = None;
+            return;
+        };
+        let stage = self.t4_last_stage;
+        let a = match &mut self.ambience {
+            Some(a) if a.stage == stage => a,
+            a => a.insert(ambience::Ambience::load(&self.assets.root, stage)),
+        };
+        let (eye, at, _) = run.fight.camera();
+        let ears = ambience::Ears {
+            eye,
+            own_eye: self.scene.as_ref().map_or(eye, |s| s.t4_place.inverse().transform_point3(eye)),
+            forward: (at - eye).normalize_or_zero(),
+            objects: &self.scene.as_ref().map_or(vec![], Scene::t4_objects),
+            replay: matches!(run.fight.phase, tekken::t4::Phase::Replay(..)),
+            cheers: [run.fight.roar.hits, run.fight.roar.kos],
+        };
+        a.step(&ears, [audio.sfx_volume, audio.sfx_volume / 0.9], audio.mono);
+    }
+
     /// One fixed 60 Hz logic step.
     fn step(&mut self) {
         let thunder = self.step_arena(self.game_paused() || self.ending_hold > 0);
@@ -2970,6 +3011,7 @@ impl App {
             // (Tekken 4: to 0x20 of 0x80 over 60, 0x1A9508)
             audio.pause_level = if self.t4.is_some() { (0.25, 60) } else { (0.5, 120) };
         }
+        self.step_ambience();
         // a fight's pause or practice menu: the music quieter (one call a step: the fade goes on after it)
         let ducked = self.game_paused() && self.bowl.is_none();
         // (Tekken 4's fight too: its announcer's and fighters' voices were keyed off a step after they started)
