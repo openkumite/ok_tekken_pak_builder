@@ -1914,28 +1914,38 @@ pub fn extras_of(roster: &crate::menu::Roster) -> Vec<ExtraFighter> {
         .collect()
 }
 /// OPTIONS > RECORDS' headings in right's order (PCSX2 t4eng34): CHARACTER USAGE, GREATEST SURVIVORS, TIME ATTACK,
-/// TRAINING; each its title (file 1409's picture), its rows ([`Front::record_rows`]' page), its names' tint (TIME
-/// ATTACK's measured on PCSX2 r4, the others by eye) and plates' tint, its help lines all and by character (OPTIONS'
-/// file 9; None: no by character).
-/// Then TEKKEN FORCE (OPTIONS' 47, no by character; its tints by eye).
-const RANKINGS: [(i32, usize, [f32; 3], [f32; 4], usize, Option<usize>); 5] = [
-    (0, 2, [94.0; 3], [0.55, 0.12, 0.12, 0.5], 44, None),
-    (131, 1, [20.0, 80.0, 30.0], [0.12, 0.45, 0.12, 0.5], 46, Some(122)),
-    (132, 0, [17.0, 49.0, 100.0], [0.12, 0.2, 0.6, 0.5], 45, Some(121)),
-    (133, 3, [60.0, 30.0, 100.0], [0.35, 0.12, 0.6, 0.5], 48, Some(123)),
-    (134, FORCE_ROWS, [94.0; 3], [0.35, 0.12, 0.6, 0.5], 47, None),
+/// TRAINING, TEKKEN FORCE; each its title (file 1409's picture), its rows ([`Front::record_rows`]' page), its values'
+/// last glyph's middle, its names' and plates' colour (the names' of its nodes 2050, 4250, 6250, 40050, 50050; GREATEST
+/// SURVIVORS' plates darker, PCSX2 t4eng33 h1), its help lines all and by character (OPTIONS' file 9; None: none).
+const RANKINGS: [(i32, usize, f32, [f32; 3], usize, Option<usize>); 5] = [
+    (0, 2, 420.0, [0.549, 0.1176, 0.1176], 44, None),
+    (131, 1, 493.0, [0.0, 0.784, 0.0], 46, Some(122)),
+    (132, 0, 484.0, [0.0784, 0.2353, 0.4706], 45, Some(121)),
+    (133, 3, 484.0, [0.196, 0.1176, 0.4706], 48, Some(123)),
+    (134, FORCE_ROWS, 484.0, [0.157, 0.0784, 0.549], 47, None),
 ];
-/// File 1409's 24 x 24 font (its pictures 51-105, PCSX2 t4eng34 r4: the values grey 187, the names tinted) and each
-/// glyph's width there (a colon or point 9.5, the rest 22: PCSX2 r4's 99:00:00).
+/// The help line's field of a character's name, the name in its middle (PCSX2 t4eng34 r3 Paul, r4 Law).
+const HELP_NAME: f32 = 100.0;
+/// File 1409's 24 x 24 font (its pictures 51-105) and each glyph's width in a value, as its nodes stand: 99:00:00 (6240..),
+/// 100.0% (2050..), 7 WINS (4240.., 92 right of them in Europe: PCSX2 t4eng33 h1).
 fn records_char(c: char) -> Option<(i32, f32)> {
     const LETTERS: [i32; 26] = [86, 87, 88, 61, 89, 90, 91, 65, 73, 92, 93, 94, 95, 60, 96, 97, 98, 63, 51, 52, 99, 100, 72, 101, 102, 103];
     match c {
         '0' => Some((56, 22.0)),
         '1'..='9' => Some((76 + (c as i32 - '0' as i32), 22.0)),
-        'A'..='Z' => Some((LETTERS[(c as u8 - b'A') as usize], 22.0)),
-        ':' => Some((74, 9.5)),
-        '.' => Some((57, 9.5)),
-        '%' => Some((58, 22.0)),
+        'A'..='Z' => Some((
+            LETTERS[(c as u8 - b'A') as usize],
+            if c == 'I' {
+                12.0
+            } else if c == 'N' {
+                20.0
+            } else {
+                22.0
+            },
+        )),
+        ':' => Some((74, 10.0)),
+        '.' => Some((57, 10.0)),
+        '%' => Some((58, 26.0)),
         _ => None,
     }
 }
@@ -6346,12 +6356,27 @@ impl Front {
     /// OPTIONS > RECORDS' rows under `heading` ([`RANKINGS`]): all characters' bests, or block `by`'s own records.
     fn ranking_rows(&self, heading: usize, by: Option<u32>) -> Vec<(Option<usize>, String, String)> {
         let page = RANKINGS.get(heading).map_or(2, |h| h.1);
-        let Some(b) = by else { return self.record_rows(page, 0, None) };
+        let Some(b) = by else {
+            let mut rows = self.record_rows(page, 0, None);
+            for (face, value, name) in &mut rows {
+                match page {
+                    1 => *value = value.replace("WINS", " WINS"),
+                    // (the matches beside the share)
+                    2 => {
+                        let used = face.and_then(|f| BLOCK_FACE.iter().position(|&x| x == f)).and_then(|b| self.progress.usage.get(b)).unwrap_or(&0);
+                        *name = std::mem::replace(value, used.to_string());
+                    }
+                    FORCE_ROWS => *value = format!("{value:0>6}"),
+                    _ => {}
+                }
+            }
+            return rows;
+        };
         let (p, r) = (&self.progress, BLOCK.iter().position(|&x| x == b).unwrap_or(0));
         let face = BLOCK_FACE.get(b as usize).copied();
         match page {
             0 => p.times_of(b).into_iter().enumerate().map(|(k, t)| (face, clock_text(t), name_of(&p.time_names, b, k))).collect(),
-            1 => p.survival_of(b).into_iter().enumerate().map(|(k, w)| (face, format!("{w:>3}WINS"), p.survivor(r, k))).collect(),
+            1 => p.survival_of(b).into_iter().enumerate().map(|(k, w)| (face, format!("{w} WINS"), p.survivor(r, k))).collect(),
             _ => p.training_of(r).into_iter().map(|(f, name)| (face, frames_clock(f), name)).collect(),
         }
     }
@@ -6361,7 +6386,7 @@ impl Front {
     /// naming the cursor's character.
     fn draw_rankings(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, heading: usize, (cursor, top): (usize, usize), by: Option<u32>) {
         let a = &self.a;
-        let Some(&(title, _, tint, plate, all, by_help)) = RANKINGS.get(heading) else { return };
+        let Some(&(title, page, end, [r, g, b], all, by_help)) = RANKINGS.get(heading) else { return };
         // (the page's nodes sit 2560 left of the screen)
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.records, id, Look { dx: look.dx + 2560.0, ..look });
         self.draw_menu_frame(painter, v, art, &a.records, 0, [OPTIONS_SMOKE, OPTIONS_BAR]);
@@ -6372,53 +6397,49 @@ impl Front {
         let dy = -RANKING_GAP * top as f32;
         for (k, (face, value, name)) in rows.iter().enumerate().skip(top).take(RANKING_ROWS) {
             let n = 2000 + 100 * k as i32;
-            for id in [10, 11, 12, 13, 30] {
+            for id in [10, 11, 12, 13] {
                 s(n + id, Look { dy, ..Look::default() });
             }
+            // (its underline from x 50 on PCSX2, the node's own 40)
+            s(n + 30, Look { dy, cut: Some(-550.0 / 560.0), ..Look::default() });
             if let Some(f) = *face {
                 s(n + 20, Look { dy, ..Look::default() });
                 s(n + 21, Look { dy, image: Some(2 + f as i32), ..Look::default() });
-                s(n + 22, Look { dy, image: Some(face_plate(f)), color: Some(plate), ..Look::default() });
+                s(n + 22, Look { dy, image: Some(face_plate(f)), color: Some([r, if page == 1 { 0.44 } else { g }, b, 0.5]), ..Look::default() });
             }
             if k == cursor {
                 s(2023, Look { dy: RANKING_GAP * (k - top) as f32, ..Look::default() });
             }
-            // (the value ending at x 483 and the name from 532, 24 apart, their glyphs' middles 129 down a row: PCSX2 r4)
-            let y = 129.0 + RANKING_GAP * (k - top) as f32;
-            let glyph = |c: char, x: f32, rgb: [f32; 3]| {
+            // (the page's glyphs, each node 2040's quad: a value's grey as its node, a name's 24 apart from 532)
+            let glyph = |c: char, x: f32, color: Option<[f32; 4]>| {
                 let Some((pic, _)) = records_char(c) else { return };
-                let Some(p) = a.records.pictures.get(pic as usize) else { return };
-                quad(
-                    painter,
-                    v,
-                    art,
-                    &a.root,
-                    Some((&p.file, p.size)),
-                    [[x - 12.0, y - 12.0], [x + 12.0, y - 12.0], [x - 12.0, y + 12.0], [x + 12.0, y + 12.0]],
-                    [0.0, 0.0, p.size[0], p.size[1]],
-                    rgb,
-                    1.0,
-                    "alpha",
-                );
+                s(2040, Look { dx: x - 420.0, dy: RANKING_GAP * (k - top) as f32, image: Some(pic), color, ..Look::default() });
             };
-            let value = value.replace(['\'', '"'], ":");
-            let mut at: Option<(f32, f32)> = None;
-            for c in value.trim().chars().rev() {
-                let w = records_char(c).map_or(22.0, |g| g.1);
-                let x = at.map_or(483.0, |(x, pw)| x - (pw + w) / 2.0);
-                glyph(c, x, [94.0; 3]);
-                at = Some((x, w));
-            }
-            for (i, c) in name.chars().enumerate() {
-                glyph(c, 532.0 + 24.0 * i as f32, tint);
+            let written = |text: &str, end: f32, color: Option<[f32; 4]>| {
+                let mut at: Option<(f32, f32)> = None;
+                for c in text.trim().chars().rev() {
+                    let w = records_char(c).map_or(13.0, |g| g.1);
+                    let x = at.map_or(end, |(x, pw)| x - (pw + w) / 2.0);
+                    glyph(c, x, color);
+                    at = Some((x, w));
+                }
+            };
+            let tint = Some([r, g, b, 0.4]);
+            written(&value.replace(['\'', '"'], ":"), end, None);
+            if page == 2 {
+                written(name, 580.0, tint);
+            } else {
+                name.chars().enumerate().for_each(|(i, c)| glyph(c, 532.0 + 24.0 * i as f32, tint));
             }
         }
         (10000..10004).for_each(|id| s(id, Look::default()));
         // (the help names the cursor's character, OPTIONS' 101 + its block, inside the line's brackets)
         let help = a.options_messages.get(if by.is_some() { by_help.unwrap_or(all) } else { all }).map_or("", String::as_str);
         let block = by.or_else(|| rows.get(cursor).and_then(|r| r.0).and_then(|f| BLOCK_FACE.iter().position(|&x| x == f)).map(|b| b as u32));
-        let name = block.and_then(|b| a.options_messages.get(101 + b as usize)).and_then(|n| n.strip_prefix('(')).unwrap_or_default();
-        self.text(painter, v, art, &help.replacen("(\n", &format!("({name}\n"), 1), 36.0, 361.0);
+        let name = block.and_then(|b| a.options_messages.get(101 + b as usize)).and_then(|n| n.split('\u{3}').nth(1)).unwrap_or_default();
+        // (0x10: a pixel)
+        let pad = "\u{10}".repeat(((HELP_NAME - self.text_width(name)) / 2.0).max(0.0) as usize);
+        self.text(painter, v, art, &help.replacen("(\n", &format!("({pad}{name}{pad}).\n"), 1), 36.0, 361.0);
     }
 
     /// ADJUST DISPLAY (file 1407, PCSX2 t4eng34 d1): the frame lines and cross, the buttons' labels (DEFAULT, SOFT or
@@ -8517,6 +8538,9 @@ mod tests {
         f.boot = BOOT;
         f.count_usage(Mode::Arcade, Some(1), [8, 18]);
         assert_eq!(f.record_rows(2, 0, None).first().map(|r| (r.0, r.1.as_str())), Some((BLOCK_FACE.get(14).copied(), "100.0%")));
+        // (OPTIONS > RECORDS: the matches beside the share, the wins apart from WINS, TEKKEN FORCE in six digits)
+        assert_eq!(f.ranking_rows(0, None).first().map(|r| (r.1.clone(), r.2.clone())), Some(("1".into(), "100.0%".into())));
+        assert!(f.ranking_rows(1, None).iter().all(|r| r.1.ends_with(" WINS")) && f.ranking_rows(4, None).iter().all(|r| r.1.len() == 6));
         let start = Pad { start: true, ..Pad::default() };
         let rest = |f: &mut Front, n: u32| (0..n).for_each(|_| f.step([Pad::default(); 2], false));
         let results = || Screen::Results { player: 8, wins: 0, time: 0, place: None, frame: 0 };
@@ -8681,7 +8705,7 @@ mod tests {
         assert_eq!(records_char('0'), Some((56, 22.0)));
         assert_eq!(records_char('9'), Some((85, 22.0)));
         assert_eq!([records_char('A'), records_char('S'), records_char('Z')].map(|g| g.map(|g| g.0)), [Some(86), Some(51), Some(103)]);
-        assert_eq!(records_char(':'), Some((74, 9.5)));
+        assert_eq!(records_char(':'), Some((74, 10.0)));
         assert_eq!(records_char(' '), None);
     }
 
