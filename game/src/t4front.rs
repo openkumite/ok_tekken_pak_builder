@@ -171,8 +171,10 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
             let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
             let (gx, gy) = ((g % cols) as f32 * cell, (g / cols) as f32 * cell);
             let yo = num(&f["yoff"][c as usize]);
-            let q = [[x, y + yo], [x + cell, y + yo], [x, y + yo + cell], [x + cell, y + yo + cell]];
-            quad(painter, v, art, root, Some((image, [sw, sh])), q, [gx, gy, gx + cell, gy + cell], col, alpha, "alpha");
+            // (half a texel in from the cell's edge, or the filter shows the glyphs beside it)
+            let (a, b) = (0.5, cell - 0.5);
+            let q = [[x + a, y + yo + a], [x + b, y + yo + a], [x + a, y + yo + b], [x + b, y + yo + b]];
+            quad(painter, v, art, root, Some((image, [sw, sh])), q, [gx + a, gy + a, gx + b, gy + b], col, alpha, "alpha");
             x += num(&f["advance"][c as usize]);
         }
         y += num(&f["line_pitch"]).max(20.0);
@@ -1659,12 +1661,11 @@ enum Screen {
         help: usize,
     },
     /// OPTIONS' MEMORY CARD (PS2) (file 1408): the cursor's row (LOAD DATA, SAVE DATA, AUTO SAVE, EXIT), our save
-    /// standing for the card.
-    /// shortcut: no card checks nor their messages (PCSX2 t4eng34 m2: a card without the data says so); LOAD and SAVE
-    /// act at once
+    /// standing for the card; `ask`: LOAD's or SAVE's messages while they show.
     Card {
         cursor: usize,
         frame: u32,
+        ask: Option<CardAsk>,
     },
     /// SURVIVAL lost (0x26CD40, mode 6): RESULTS, the run's character, wins, total and its place in the records, till
     /// START.
@@ -1830,6 +1831,9 @@ impl Entry {
     }
 }
 
+/// The frames TRAINING's RESULTS come in over (0x24FA10).
+const RESULTS_IN: u32 = 12;
+
 /// Letter `c` of [`ENTRY_LETTERS`]: its two arrows only while they are the `current` one, else a space.
 fn entry_letter(c: u8, current: bool) -> char {
     match ENTRY_LETTERS.get(usize::from(c)) {
@@ -1856,8 +1860,8 @@ fn name_of(names: &[(u32, usize, String)], b: u32, place: usize) -> String {
     names.iter().find(|n| n.0 == b && n.1 == place).map_or_else(fresh, |n| n.2.clone())
 }
 
-/// The name entry's count (PCSX2 t4eng28: 31 shown as it opens; the records scene's 59).
-const ENTRY_FRAMES: u32 = 31 * 60;
+/// The name entry's count (0x24F400: 3600 frames; the records scene's shows 59 first).
+const ENTRY_FRAMES: u32 = 60 * 60;
 const RECORD_ENTRY_FRAMES: u32 = 60 * 60 - 1;
 /// Each character block's three letters (TIME ATTACK's and TRAINING's fresh records, PCSX2: PAU, LAW, KIN .. KAZ).
 const INITIALS: [&str; 19] = ["PAU", "LAW", "LEI", "KIN", "YOS", "NIN", "HWO", "XIA", "CHR", "JIN", "JUL", "KUM", "BRY", "HEI", "KAZ", "VIO", "STE", "MAR", "COM"];
@@ -2335,8 +2339,10 @@ pub struct Front {
     /// The save's progress, and a copy to keep once changed (taken by the app).
     progress: Progress,
     pub saved: Option<Progress>,
-    /// The progress as last written (MEMORY CARD's LOAD DATA takes it back) and SAVE DATA's write asked.
+    /// The progress as last written (MEMORY CARD's LOAD DATA takes it back; `on_disk`: there is one) and SAVE DATA's
+    /// write asked.
     disk: Progress,
+    on_disk: bool,
     save_now: bool,
     /// The ARCADE run under way.
     ladder: Option<Ladder>,
@@ -2605,6 +2611,126 @@ const MODE_HELP: [[&[usize]; 3]; 2] = [[&[], &[30, 31, 32], &[33, 53]], [&[42, 5
 /// The other rows' help lines in each mode: MODE SELECT, CANCEL, COMMAND LIST, CHARACTER SELECT, RETURN TO MODE SELECT.
 const ROW_HELP: [[usize; 5]; 3] = [[0, 1, 2, 20, 21], [22, 23, 24, 34, 35], [36, 37, 38, 34, 48]];
 /// CHARACTER SELECT's and RETURN's question: its help lines (NO first), its YES and NO nodes.
+/// MEMORY CARD's messages (0x22F780, file 15's 8, 9, 12, 13, 21-23, 30) in the order LOAD and SAVE go through them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CardMsg {
+    Load,
+    Loading,
+    Loaded,
+    NoData,
+    SaveNew,
+    Overwrite,
+    Saving,
+    Saved,
+    /// The box shrinking to its middle.
+    Close,
+}
+
+/// The sounds of a card's work done and failed (0x10A9, 0x10A8).
+const CARD_DONE: u16 = 169;
+const CARD_FAIL: u16 = 168;
+
+impl CardMsg {
+    /// Its text and the box's colour (the table 0x321DB0; alpha of 0x80).
+    /// shortcut: English in every pack; the disc's five languages with file 15 in the converter
+    fn look(self) -> (&'static str, [f32; 4]) {
+        const ASK: [f32; 4] = [32.0, 48.0, 160.0, 64.0];
+        const WORK: [f32; 4] = [152.0, 152.0, 0.0, 64.0];
+        match self {
+            CardMsg::Load => ("Load Tekken 4 System Data?", ASK),
+            CardMsg::Loading => ("Loading Tekken 4 System Data.\nDo not turn power off or remove Memory Card (PS2).", WORK),
+            CardMsg::Loaded => ("Load complete.", ASK),
+            CardMsg::NoData => ("Memory Card (PS2) found in MEMORY CARD slot 1\ndoes not contain Tekken 4 System Data.", [176.0, 64.0, 0.0, 64.0]),
+            CardMsg::SaveNew => ("Save new Tekken 4 System Data\nin Memory Card (PS2) in MEMORY CARD slot 1?", ASK),
+            CardMsg::Overwrite => ("Overwrite Tekken 4 System Data\nin Memory Card (PS2) in MEMORY CARD slot 1?", ASK),
+            CardMsg::Saving => ("Saving Tekken 4 System Data.\nDo not turn power off or remove Memory Card (PS2).", WORK),
+            CardMsg::Saved => ("Save complete.", ASK),
+            CardMsg::Close => ("", [0.0; 4]),
+        }
+    }
+
+    fn asks(self) -> bool {
+        matches!(self, CardMsg::Load | CardMsg::SaveNew | CardMsg::Overwrite)
+    }
+}
+
+/// MEMORY CARD's box: its message, the one it grows from over 8 frames (0x1ED108; `t` left), the frames it has stood
+/// and the answer (NO first).
+#[derive(Clone, Debug)]
+struct CardAsk {
+    msg: CardMsg,
+    from: CardMsg,
+    t: u32,
+    stood: u32,
+    yes: bool,
+}
+
+impl CardAsk {
+    fn new(msg: CardMsg) -> Self {
+        CardAsk { msg, from: CardMsg::Close, t: 8, stood: 0, yes: false }
+    }
+
+    /// A frame with P1's left, right and any button: whether the box is gone, and the message just reached.
+    fn step(&mut self, left: bool, right: bool, press: bool, se: &mut Vec<u16>) -> (bool, Option<CardMsg>) {
+        if self.t > 0 {
+            self.t -= 1;
+            return (self.t == 0 && self.msg == CardMsg::Close, None);
+        }
+        self.stood += 1;
+        let next = match self.msg {
+            m if m.asks() => {
+                if press {
+                    // (0x1ED8E8: 8 on YES, 30 on NO)
+                    se.push(if self.yes { 8 } else { 30 });
+                    match m {
+                        _ if !self.yes => CardMsg::Close,
+                        CardMsg::Load => CardMsg::Loading,
+                        _ => CardMsg::Saving,
+                    }
+                } else {
+                    if left != right && left != self.yes {
+                        self.yes = left;
+                        se.push(11);
+                    }
+                    return (false, None);
+                }
+            }
+            // shortcut: the PS2 holds these as long as its card works; ours is written at once
+            CardMsg::Loading | CardMsg::Saving if self.stood >= 60 => {
+                se.push(CARD_DONE);
+                if self.msg == CardMsg::Loading {
+                    CardMsg::Loaded
+                } else {
+                    CardMsg::Saved
+                }
+            }
+            // (0x22FB60: 60 frames)
+            CardMsg::Loaded | CardMsg::Saved if self.stood >= 60 => CardMsg::Close,
+            CardMsg::NoData if press => CardMsg::Close,
+            _ => return (false, None),
+        };
+        *self = CardAsk { from: self.msg, ..CardAsk::new(next) };
+        (false, Some(next))
+    }
+
+    /// The box (x, y, width, height) and its colour now (0x1ED3E8: from y 200, 24 wider than its widest line, 24 a line
+    /// and 16; a question a line more), between the last message's and this one's while it grows.
+    fn now(&self, width: impl Fn(&str) -> f32) -> ([f32; 4], [f32; 4]) {
+        let end = |m: CardMsg| {
+            let (text, colour) = m.look();
+            let w = text.lines().map(&width).fold(0.0, f32::max) + 24.0;
+            let h = 24.0 * (text.lines().count() + usize::from(m.asks())) as f32 + 16.0;
+            ([320.0 - (w / 2.0).floor(), 200.0, w, h], colour)
+        };
+        // (a closed box: nothing at the middle of the other; opening, at its top)
+        let shut = |m: CardMsg, y: f32| if m == CardMsg::Close { ([320.0, y, 0.0, 0.0], [0.0; 4]) } else { end(m) };
+        let (to, from) = (shut(self.msg, 200.0 + end(self.from).0[3] / 2.0), shut(self.from, 200.0));
+        let k = 1.0 - self.t as f32 / 8.0;
+        let mix = |a: [f32; 4], b: [f32; 4]| [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * k);
+        (mix(from.0, to.0), mix(from.1, to.1))
+    }
+}
+
 const PRACTICE_ASK: [([usize; 2], [i32; 2]); 2] = [([58, 59], [526, 527]), ([60, 61], [528, 529])];
 /// The values' colours (0x26E550's): the first one of each setting green, the others orange.
 const VALUE: [f32; 4] = [0.0, 0.784, 0.0, 0.4];
@@ -2698,6 +2824,7 @@ impl Front {
             progress: progress.cloned().unwrap_or_default().upgraded(),
             saved: None,
             disk: progress.cloned().unwrap_or_default(),
+            on_disk: progress.is_some(),
             save_now: false,
             ladder: None,
             last_stage: if kumite_fs::exists(&root.join(format!("t4/stage_{FINAL_STAGE:02}.glb"))) { FINAL_STAGE } else { HON_MARU },
@@ -2802,6 +2929,7 @@ impl Front {
             return None;
         }
         self.disk = self.progress.clone();
+        self.on_disk = true;
         Some(self.disk.clone())
     }
 
@@ -3444,19 +3572,26 @@ impl Front {
     /// 69 apart: the rank (2011-2013 by row), the portrait in its frame over its name (2020-2022), the time mm:ss:cc
     /// (2040-2047), the initials (2050); the letter being set underlined, the count beside it; the drill's time big at the
     /// bottom (2700-2708 in the box 7), START EXIT left of it once named.
-    /// shortcut: the screen's entrance is left out, the cursor's colour by eye; upgrade from 0x24F108's draw.
     #[allow(clippy::too_many_arguments)]
     fn draw_training_results(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (player, time_done): (usize, u32), place: Option<usize>, entry: Option<&Entry>, frame: u32) {
         let a = &self.a;
         let l = &a.training;
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
-        // (over the arena dimmed, TRAINING still top right)
-        fill(painter, v, [0, 0, 0], 0.6);
+        // (over the arena dimmed by 76 of 128, TRAINING still top right; in over 12 frames, the bars opening over 6 and
+        // then the logo: 0x24FA10, 0x24D680, 0x24D8D8)
+        let shown = (frame as f32 / RESULTS_IN as f32).min(1.0);
+        let open = (frame as f32 / 6.0).min(1.0);
+        fill(painter, v, [0, 0, 0], 76.0 / 128.0 * shown);
         for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(Mode::Training.scheme()[1]), wide: self.wide, ..Look::default() });
+            fr(id, Look { sy: Some(open), color: (id == 3).then_some(Mode::Training.scheme()[1]), wide: self.wide, ..Look::default() });
         }
-        fr(6, Look::default());
+        if open == 1.0 {
+            fr(6, Look::default());
+        }
         label_mid(painter, v, art, &a.root, &self.hud, "TRAINING", 480.0);
+        let mut faded = painter.clone();
+        faded.multiply_opacity(shown);
+        let painter = &faded;
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
         let pic = |id: i32| l.nodes.get(&id).map(|n| n.image);
         s(2005, Look::default());
@@ -3505,13 +3640,15 @@ impl Front {
             }
             if let (Some(e), Some(p)) = (entry, place)
                 && p == k
+                && frame >= RESULTS_IN
             {
-                // (the letter set now over an orange bar, its light going round as the records scene's; the count right)
-                let dx = 24.0 * (e.letters.len() - 1) as f32;
+                // (0x24F8AC: the count right of the letters, the records' `_` under the one being set, its light going
+                // round in 60 frames)
+                let [x0, y0, _, y1] = shifted(l, 2050, [0.0, dy - 448.0]);
+                self.text(painter, v, art, &format!("{:02}", e.left / 60), x0 + 74.0, y1 - 20.0);
                 let light = ((frame as f32 * std::f32::consts::PI / 30.0).sin() + 1.0) / 2.0;
-                let bar = egui::Rect::from_min_max(at(v, 520.0 + dx, 141.5 + dy), at(v, 543.0 + dx, 147.5 + dy));
-                painter.rect_filled(bar, 0.0, Color32::from_rgb(235, 150, 24).gamma_multiply(light));
-                self.text(painter, v, art, &(e.left / 60).to_string(), 594.0, 124.0 + dy);
+                let x = x0 - 4.0 + 24.0 * (e.letters.len() - 1) as f32;
+                big_text(painter, v, art, &a.root, &self.hud, "_", 2, (x, y0), 21, light);
             }
         }
         // the drill's time big at the bottom right
@@ -5254,7 +5391,7 @@ impl Front {
                         2 => Screen::Controller { setup: [(0, None); 2], frame: 0 },
                         3 => Screen::Rankings { heading: 0, cursor: 0, top: 0, by: None },
                         4 => Screen::Display { help: 49 },
-                        _ => Screen::Card { cursor: 0, frame: 0 },
+                        _ => Screen::Card { cursor: 0, frame: 0, ask: None },
                     };
                 }
             }
@@ -5313,9 +5450,19 @@ impl Front {
                     self.screen = Screen::Options { page: 0, cursor: 4, open: 6, frame: 0, ask: None };
                 }
             }
-            Screen::Card { cursor, frame } => {
+            Screen::Card { cursor, frame, ask } => {
                 *frame += 1;
-                if up[0] || down[0] {
+                if let Some(a) = ask {
+                    let (over, act) = a.step(left[0], right[0], ok[0] || back[0], &mut se);
+                    match act {
+                        Some(CardMsg::Loaded) => self.progress = self.disk.clone(),
+                        Some(CardMsg::Saved) => self.save_now = true,
+                        _ => {}
+                    }
+                    if over {
+                        *ask = None;
+                    }
+                } else if up[0] || down[0] {
                     *cursor = (*cursor + if up[0] { 3 } else { 1 }) % 4;
                     se.push(11);
                 } else if (left[0] || right[0]) && *cursor == 2 {
@@ -5323,11 +5470,15 @@ impl Front {
                     se.push(11);
                 } else if ok[0] && *cursor == 0 {
                     // LOAD DATA: the progress as last written
-                    self.progress = self.disk.clone();
+                    let msg = if self.on_disk { CardMsg::Load } else { CardMsg::NoData };
                     se.push(10);
+                    if msg == CardMsg::NoData {
+                        se.push(CARD_FAIL);
+                    }
+                    *ask = Some(CardAsk::new(msg));
                 } else if ok[0] && *cursor == 1 {
-                    self.save_now = true;
                     se.push(10);
+                    *ask = Some(CardAsk::new(if self.on_disk { CardMsg::Overwrite } else { CardMsg::SaveNew }));
                 } else if back[0] || ok[0] && *cursor == 3 {
                     se.push(8);
                     self.saved = Some(self.progress.clone());
@@ -5338,15 +5489,17 @@ impl Front {
             Screen::BrawlModes { .. } | Screen::Brawl(_) => {}
             Screen::TrainingResults { player, place, entry, frame, .. } => {
                 *frame += 1;
-                // (the name entry: left / right the letter, a button sets it, the third or the count's end the name)
+                // (the name entry, once the page is in: left / right the letter, a button sets it, the third or the count's
+                // end the name)
+                let ready = *frame > RESULTS_IN;
                 if let Some(e) = entry {
-                    if let Some(name) = e.step((left[0], right[0], ok[0] && !start), &mut se) {
+                    if ready && let Some(name) = e.step((left[0], right[0], ok[0] && !start), &mut se) {
                         let (r, p) = (*player, place.unwrap_or(0));
                         *entry = None;
                         self.progress.name_training(r, p, name);
                         self.saved = Some(self.progress.clone());
                     }
-                } else if start {
+                } else if start && ready {
                     se.push(10);
                     self.mode_select();
                 }
@@ -5751,7 +5904,7 @@ impl Front {
             }
             Screen::Rankings { heading, cursor, top, by } => self.draw_rankings(painter, v, art, *heading, (*cursor, *top), *by),
             Screen::Display { help } => self.draw_display(painter, v, art, *help),
-            Screen::Card { cursor, frame } => self.draw_card(painter, v, art, *cursor, *frame),
+            Screen::Card { cursor, frame, ask } => self.draw_card(painter, v, art, *cursor, *frame, ask.as_ref()),
             Screen::BrawlModes { cursor, .. } => self.draw_brawl_modes(painter, v, art, *cursor),
             Screen::Brawl(t) => self.draw_brawl(painter, v, art, t),
         }
@@ -6201,10 +6354,13 @@ impl Front {
         if open == 0 {
             s(&a.frame, 6, Look::default());
         }
-        s(l, 7, Look { sy: Some(f21), ..Look::default() });
         let title_x = l.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
-        // (OPTIONS and its pages end 4 right of their layout's place, 0x279E24)
-        let end = if a.options.iter().any(|o| std::ptr::eq(o, l)) { -68.0 } else { title_x };
+        // (OPTIONS and its pages: the title ends 4 right of their layout's place, the help box is 64 high at y -168 on all,
+        // 0x279E04-0x279E64: MEMORY CARD's layout has it higher)
+        let own = a.options.iter().any(|o| std::ptr::eq(o, l));
+        let (dy, high) = l.nodes.get(&7).filter(|_| own).map_or((0.0, 1.0), |n| (n.m[3][1] + 168.0, 8.0 / n.m[1][1]));
+        s(l, 7, Look { dy, sy: Some(f21 * high), ..Look::default() });
+        let end = if own { -68.0 } else { title_x };
         // (TIME ATTACK's select: its picture is node 9's, a node the code places, at ARCADE's)
         let image = matches!(self.screen, Screen::Select { mode: Mode::TimeAttack, .. }).then(|| l.nodes.get(&9).map(|n| n.image)).flatten();
         s(l, 5, Look { image, dx: end * f21 - 204.0 * f22 - title_x, ..Look::default() });
@@ -6682,7 +6838,7 @@ impl Front {
 
     /// MEMORY CARD (PS2) (file 1408, PCSX2 t4eng34 m0): the rows (the cursor's orange, its bar pulsing), the bullets of
     /// LOAD DATA, SAVE DATA and EXIT, AUTO SAVE's value and arrow, the row's help line.
-    fn draw_card(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, cursor: usize, frame: u32) {
+    fn draw_card(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, cursor: usize, frame: u32, ask: Option<&CardAsk>) {
         let a = &self.a;
         let l = &a.options[5];
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
@@ -6701,9 +6857,34 @@ impl Front {
             s(300, Look::default());
         }
         let on = self.progress.options.auto_save;
-        s(600, Look { image: on.then_some(9), ..Look::default() });
+        // (0x278634: ON orange, OFF green)
+        s(600, Look { image: Some(if on { 8 } else { 9 }), color: on.then_some(ALTERED), ..Look::default() });
         let help = [52, 53, if on { 54 } else { 55 }, 56].get(cursor).copied().unwrap_or(56);
         self.text(painter, v, art, a.options_messages.get(help).map_or("", String::as_str), 36.0, 361.0);
+        let Some(ask) = ask else { return };
+        let ([x, y, w, h], [r, g, b, alpha]) = ask.now(|line| self.text_width(line));
+        quad(painter, v, art, &a.root, None, [[x, y], [x + w, y], [x, y + h], [x + w, y + h]], [0.0; 4], [r / 2.0, g / 2.0, b / 2.0], alpha / 128.0, "alpha");
+        if ask.t > 0 {
+            return;
+        }
+        let (text, _) = ask.msg.look();
+        let mut y = y + 10.0;
+        for line in text.lines() {
+            self.text(painter, v, art, line, 320.0 - (self.text_width(line) / 2.0).floor(), y);
+            y += 24.0;
+        }
+        if ask.msg.asks() {
+            // (0x1ED5D4: YES, an arrow to the chosen one, NO; the chosen one's colour 6, the other's 11)
+            let part = |text: &str, x: f32, colour: usize| {
+                font_text(painter, v, art, &a.root, &a.font, text, (x, y), 1.0, colour, |code, x, y| self.icon(painter, v, art, code, x, y));
+            };
+            let arrow = a.font["icon_sizes"][1][0].as_f64().unwrap_or(0.0) as f32 + 8.0;
+            let (yes, no) = (self.text_width("YES"), self.text_width("NO"));
+            let x = 320.0 - ((yes + arrow + no + 24.0) / 2.0).floor();
+            part("YES", x, if ask.yes { 6 } else { 11 });
+            part(if ask.yes { "\u{F0}K " } else { " \u{F0}L" }, x + yes, 7);
+            part("NO", x + yes + arrow, if ask.yes { 11 } else { 6 });
+        }
     }
 
     /// The records scene's header (0x1FC508) at opacity `alpha`: file 528's band 0 additive, bar `bar` subtracted at 0.7
@@ -8877,6 +9058,16 @@ mod tests {
         f.a.music = ["results", "challenger", "demo_1", "demo_2", "statue_19", "statue_20"].into_iter().map(|n| (n.to_string(), song(n))).collect::<serde_json::Map<_, _>>().into();
         f.training_done(0, 100);
         assert_eq!(file(f.music.clone()).as_deref(), Some("results.flac"));
+        // (its name entry: 60 seconds once the page is in, no button before)
+        f.boot = BOOT;
+        let left = |f: &Front| if let Screen::TrainingResults { entry, .. } = &f.screen { entry.as_ref().map(|e| (e.left, e.letters.len())) } else { None };
+        f.step([Pad { buttons: 1, ..Pad::default() }, Pad::default()], false);
+        (1..RESULTS_IN).for_each(|_| f.step([Pad::default(); 2], false));
+        assert_eq!(left(&f), Some((3600, 1)));
+        (0..3599).for_each(|_| f.step([Pad::default(); 2], false));
+        assert_eq!(left(&f), Some((1, 1)));
+        f.step([Pad::default(); 2], false);
+        assert_eq!(left(&f), None);
         f.mode_select();
         f.step([Pad::default(); 2], false);
         assert_eq!(file(f.music.clone()), None);
@@ -9068,12 +9259,37 @@ mod tests {
         f.progress.options.quick = true;
         f.saved = Some(f.progress.clone());
         assert!(f.written().is_none(), "AUTO SAVE off");
+        let left = Pad { left: true, ..Pad::default() };
+        let ask = |f: &Front| if let Screen::Card { ask, .. } = &f.screen { ask.as_ref().map(|a| (a.msg, a.yes)) } else { None };
+        let wait = |f: &mut Front, n: usize| (0..n).for_each(|_| f.step([Pad::default(); 2], false));
         press(&mut f, ok);
-        assert!(!f.progress.options.quick && f.progress.options.auto_save, "LOAD DATA: the written progress");
+        assert_eq!(ask(&f), Some((CardMsg::Load, false)), "NO first");
+        press(&mut f, ok);
+        wait(&mut f, 20);
+        assert!(f.progress.options.quick && ask(&f).is_none(), "NO loads nothing");
+        press(&mut f, ok);
+        press(&mut f, left);
+        press(&mut f, ok);
+        wait(&mut f, 200);
+        assert!(ask(&f).is_none() && !f.progress.options.quick && f.progress.options.auto_save, "LOAD DATA: the written progress");
         f.progress.options.quick = true;
         press(&mut f, down);
         press(&mut f, ok);
+        assert_eq!(ask(&f), Some((CardMsg::Overwrite, false)));
+        assert!(f.written().is_none(), "not before YES");
+        press(&mut f, left);
+        press(&mut f, ok);
+        wait(&mut f, 200);
         assert!(f.written().is_some_and(|p| p.options.quick), "SAVE DATA");
+        // (nothing written yet: LOAD DATA says so till a button)
+        f.on_disk = false;
+        press(&mut f, up);
+        press(&mut f, ok);
+        wait(&mut f, 200);
+        assert_eq!(ask(&f), Some((CardMsg::NoData, false)));
+        press(&mut f, cross);
+        wait(&mut f, 20);
+        assert!(ask(&f).is_none());
         // (QUICK SELECT: ARCADE's select flat; HOLD opens it where the last pick was)
         assert!(f.flat_select(Mode::Arcade));
         f.progress.options.cursor_hold = true;
