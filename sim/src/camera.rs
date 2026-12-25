@@ -1168,8 +1168,8 @@ impl FightCamera {
 
     /// Tekken Tag's director after the fly-in (0x38C1E8, mode 0xD): a throw starts its move's camera from the move's
     /// camera list, a situation (slot 1 at an angle, blended or cut in, held while the throw lasts) or a camera
-    /// motion (slot 2); then slot 0 and the mixer. shortcut: not the per-fighter situation cameras (0x38DEA0, states
-    /// 7-15, camera ids 0x1C-0x66 on 18 moves); the screen side is the start side, as the yaw controller's.
+    /// motion (slot 2), a fighter's own move's (0x38DEA0, states 7-15); then slot 0 and the mixer. shortcut: the screen
+    /// side is the start side, as the yaw controller's.
     fn direct(&mut self, dir: &Director, fss: i64, mc: [i64; 2]) {
         let a = self.actors;
         if self.cam.latch >= 0 && a[self.cam.latch as usize & 1].throw == 0 {
