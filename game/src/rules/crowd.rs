@@ -25,6 +25,9 @@ struct Step {
 pub struct Walker {
     at: Vec3,
     heading: f32,
+    /// Where it stands by the fight's start area, of a Tekken 4 crowd's person who has such places, and that area.
+    spots: Vec<Option<Vec3>>,
+    area: Option<usize>,
     wait_range: [i32; 2],
     start_range: [i32; 2],
     /// The motion and repeat of one without a script.
@@ -79,6 +82,8 @@ impl Walker {
         let mut me = Self {
             at,
             heading: f(&p["heading"]),
+            spots: (p["spots"].as_array().into_iter().flatten()).map(|s| s.is_array().then(|| Vec3::new(f(&s[0]), f(&s[1]), f(&s[2])))).collect(),
+            area: None,
             wait_range: pair(&p["wait"]),
             start_range: pair(&p["start"]),
             motion0,
@@ -102,6 +107,19 @@ impl Walker {
         };
         me.restart();
         me
+    }
+
+    /// Tekken 4's fight in start area `area` about `middle` (0x1A84E0): it stands on its spot there (none: where it was),
+    /// facing the fight.
+    pub fn stand(&mut self, area: usize, middle: Vec3) {
+        if self.spots.is_empty() || self.area == Some(area) {
+            return;
+        }
+        self.area = Some(area);
+        self.at = self.spots.get(area).copied().flatten().unwrap_or(self.at);
+        let to = middle - self.at;
+        self.heading = to.x.atan2(to.z).to_degrees();
+        (self.pos, self.turn) = (self.at, 0.0);
     }
 
     /// The PS2's rand() (0x40FBD0).
@@ -309,6 +327,19 @@ mod tests {
         // after the first 10: 1 m along +z; after the second, turned 90 degrees: 1 m along +x
         assert_eq!((seen[1].1, seen[2].1, seen[2].2), (Vec3::new(5.0, 0.0, 1.0), Vec3::new(6.0, 0.0, 1.0), 180.0));
         assert_eq!(seen[6].1, Vec3::new(5.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn it_stands_by_the_fights_area() {
+        let p = json!({"at": [1.0, 0.0, 0.0], "heading": 0.0, "motions": [3], "wait": [0, 0], "start": [0, 0], "repeat": -1, "stop": false,
+            "script": [], "spots": [[1.0, 0.0, 0.0], [8.0, 0.0, 0.0], null]});
+        let mut w = Walker::new(&p, &json!({}), &json!([]), 1);
+        w.frames = [((0, 3), 100)].into();
+        w.stand(1, Vec3::ZERO);
+        assert_eq!(w.now().map(|n| (n.2, n.3)), Some((Vec3::new(8.0, 0.0, 0.0), -90.0)));
+        // (no spot in area 2: it stays, facing the fight there)
+        w.stand(2, Vec3::new(20.0, 0.0, 0.0));
+        assert_eq!(w.now().map(|n| (n.2, n.3)), Some((Vec3::new(8.0, 0.0, 0.0), 90.0)));
     }
 
     #[test]

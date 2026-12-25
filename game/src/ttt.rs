@@ -367,10 +367,9 @@ pub fn t4_entry(root: &std::path::Path, stage: usize) -> Option<Value> {
 }
 
 /// A Tekken 4 arena's own music: its manifest entry's `music`, a file of the game root (None: not one, or no track).
-/// A Tekken 4 arena's fight area `area` (manifest `areas`: P1's spot x, z, P2's, mm).
-pub fn t4_area(root: &std::path::Path, stage: usize, area: usize) -> Option<[f32; 4]> {
-    let a = t4_entry(root, stage)?["areas"].get(area)?.as_array()?.iter().map(|v| v.as_f64().map(|v| v as f32)).collect::<Option<Vec<_>>>()?;
-    a.try_into().ok()
+/// A Tekken 4 arena's fight areas (manifest `areas`: P1's spot x, z, P2's, mm).
+pub fn t4_areas(root: &std::path::Path, stage: usize) -> Vec<[f32; 4]> {
+    t4_entry(root, stage).and_then(|e| serde_json::from_value(e["areas"].clone()).ok()).unwrap_or_default()
 }
 
 pub fn t4_music(root: &std::path::Path, stage: usize) -> Option<String> {

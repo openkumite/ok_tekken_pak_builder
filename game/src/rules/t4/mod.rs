@@ -293,6 +293,8 @@ pub struct T4Fight {
     /// The round start's shot to come (gp-0x5E60, [`tekken_sim::t4::ResultCamera::ready`]).
     ko_shot: i32,
     pub area: usize,
+    /// The arena's fight areas (their spots, as [`T4Fight::set_area`]'s).
+    pub areas: Arc<[[f32; 4]]>,
     pub survival: bool,
     /// The outcomes' picks (deterministic).
     seed: u32,
@@ -697,6 +699,7 @@ impl T4Fight {
             result_cam: None,
             ko_shot: 0,
             area: 0,
+            areas: [].into(),
             survival: false,
             seed: 0,
             shot: None,
@@ -880,6 +883,26 @@ impl T4Fight {
         self.facing = (d[0].datan2(d[1]) * 10430.378).round() as i32 as u16;
         self.spots = Some(spots);
         self.fight = self.start_fight();
+    }
+
+    /// The fight area's middle (m).
+    pub fn middle(&self) -> Vec3 {
+        Vec3::new(self.centre[0], 0.0, self.centre[1]) / tekken::UNITS
+    }
+
+    /// A round over: the next one's area the nearest to `at` (0x1A74A8: the middle between the two's hips, each area's
+    /// between its spots; Beach's 3 its 0, Jungle's 2 its 1).
+    fn nearest_area(&mut self, at: [f32; 2]) {
+        let far = |s: &[f32; 4]| ((s[0] + s[2]) / 2.0 - at[0]).powi(2) + ((s[1] + s[3]) / 2.0 - at[1]).powi(2);
+        let Some((k, _)) = self.areas.iter().map(far).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+        self.area = match (self.stage, k) {
+            (5, 3) => 0,
+            (3, 2) => 1,
+            _ => k,
+        };
+        if let Some(&spots) = self.areas.get(self.area) {
+            self.set_area(spots);
+        }
     }
 
     /// Both in the stance, P1's root at `at` facing `facing`, P2's hips `dist` mm before.
@@ -2132,6 +2155,8 @@ impl T4Fight {
                     self.shot = None;
                     // (on the round's start spots again, where the next round starts: PCSX2 VS t4eng7 match3, both
                     // rounds' results put the roots back on the area's record, the loser's from where it lay)
+                    let [a, b] = [0, 1].map(|k| self.fight.p[k].hips);
+                    self.nearest_area([(a[0] + b[0]) / 2.0, (a[2] + b[2]) / 2.0]);
                     self.fight = self.start_fight();
                     self.seat_extras();
                     if let Some(w) = w {
@@ -3803,6 +3828,24 @@ mod tests {
         assert_eq!(end(true, 99, [0, 0]), is(None, "DOUBLE K.O."));
         assert_eq!(end(true, 1, [101, 100]), is(None, "TIME UP"));
         assert_eq!(end(true, 1, [102, 100]), is(Some(0), "TIME UP"));
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: the next round is fought in the area nearest to the last one's end (0x1A74A8).
+    #[test]
+    fn a_round_moves_to_the_nearest_area() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [0, 5], [1, 1], None, Arc::default()).unwrap();
+        f.areas = [0.0, 10_000.0, 20_000.0, 30_000.0].map(|x| [x - 1000.0, 0.0, x + 1000.0, 0.0]).into();
+        f.set_area([-1000.0, 0.0, 1000.0, 0.0]);
+        f.fight.p.iter_mut().for_each(|p| p.shift([9000.0, 500.0]));
+        f.phase = Phase::Result(Some(0), 0);
+        f.step_round();
+        assert_eq!((f.area, f.middle().x), (1, 10.0));
+        assert!((f.fight.p[0].root[0] - 9000.0).abs() < 1.0, "{:?}", f.fight.p[0].root);
+        // (Beach's area 3 is its 0)
+        f.stage = 5;
+        f.nearest_area([29_000.0, 0.0]);
+        assert_eq!((f.area, f.middle().x), (0, 0.0));
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: a drawn round counts for both (0x1BC0E8): the next is the final one, and the last
