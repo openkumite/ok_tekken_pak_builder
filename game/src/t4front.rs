@@ -2257,6 +2257,8 @@ pub struct Front {
     demo_turn: bool,
     /// The run over: MODE SELECT's item after its records, and the arena behind them (None: the last fight's).
     pub after_run: (usize, Option<usize>),
+    /// MODE SELECT's row, kept while the modes play.
+    row: usize,
     /// PRACTICE's pause menu while open, and its settings (they stay for the session).
     pub pause: Option<Pause>,
     /// The fight pause's row, kept for its next opening (0x35A7A0+0x38; RETURN TO MODE SELECT's goes back to the first).
@@ -2598,6 +2600,7 @@ impl Front {
             boot: 0,
             attract_demo: false,
             demo_turn: false,
+            row: 0,
             after_run: (4, None),
             pause: None,
             pause_at: 0,
@@ -2632,9 +2635,9 @@ impl Front {
         ROSTER.iter().map(|n| names.iter().find(|(_, m)| m == n).map(|(i, _)| *i)).collect()
     }
 
-    /// Back to MODE SELECT (STORY BATTLE under the cursor).
+    /// Back to MODE SELECT, the cursor where it was left (+0x36E988: cleared at power on only).
     pub fn mode_select(&mut self) {
-        self.mode_select_at(0);
+        self.mode_select_at(self.row);
     }
 
     /// MODE SELECT, the cursor on [`ITEMS`]' `cursor`.
@@ -2839,6 +2842,7 @@ impl Front {
     fn mode_select_at(&mut self, cursor: usize) {
         // (0x1E1390: a mode entered from here starts a new streak)
         (self.streak, self.side) = ((0, 0), 0);
+        self.row = cursor;
         self.screen = Screen::Mode { cursor, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(cursor, 2, 0)], diff: None };
         (self.music, self.music_new, self.bg) = (None, true, None);
     }
@@ -4729,6 +4733,7 @@ impl Front {
                     pics.iter_mut().for_each(|p| (p.1, p.2) = (0, 0));
                     pics.push((c, 1, 0));
                     (*cursor, *phase, *idle) = (c, 0.0, 0);
+                    self.row = c;
                     se.push(11);
                 } else if ok[0] && *frame > 15 {
                     // (the modes this front end plays; the others stay)
@@ -8660,6 +8665,14 @@ mod tests {
         f.progress.theater = true;
         press(&mut f, down);
         assert!(matches!(f.screen, Screen::Mode { cursor: THEATER_ITEM, .. }));
+        // (a mode left or the title: the row it was entered from)
+        f.mode_select_at(5);
+        press(&mut f, down);
+        f.quit_run();
+        assert!(matches!(f.screen, Screen::Mode { cursor: 6, .. }));
+        f.title();
+        f.mode_select();
+        assert!(matches!(f.screen, Screen::Mode { cursor: 6, .. }));
     }
 
     #[test]
