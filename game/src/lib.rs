@@ -9427,11 +9427,7 @@ impl App {
                         // (P1's at the left, P2's so far from the right as its digits need)
                         if let Some((side, n)) = t4_streak.filter(|_| t4pause.is_none()) {
                             let v = art::Screen::fit(ctx.content_rect());
-                            let big = if n == 1 { "WIN: 1".to_string() } else { format!("WINS:{n}") };
-                            let digits = n.to_string().len() as f32;
-                            let left = if side == 0 { 34.0 } else { 552.0 - 34.0 * (digits + 1.0) };
-                            let mid = left + big.chars().count() as f32 * 27.0 * 0.9 / 2.0;
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, &big, 23, (Some(mid), 398.0), 0.9, egui::Color32::from_rgba_unmultiplied(160, 200, 205, 200));
+                            t4front::big_wins(&painter, &v, art, t4_root, doc, side, n);
                         }
                         // (PCSX2 t4eng28: TRAINING where SURVIVAL is; the row's number big and its drill's rows top left, the clock
                         // top right, the row's box at the bottom; only TRAINING once the drill is done)
@@ -9443,11 +9439,10 @@ impl App {
                             t4front::label_mid(&painter, &v, art, t4_root, doc, "TRAINING", 480.0);
                             // (its pause hides all but TRAINING: PCSX2 t4eng27 r10)
                             if let (Some((k, n, clock, name, cmd)), None) = (todo, t4pause) {
-                                let grey = egui::Color32::from_rgba_unmultiplied(200, 200, 200, 200);
-                                // (PCSX2: the number's last digit centred at x 93, 44 high; the rest 25 high, centred 40 down)
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, &format!("{k:2}"), 23, (Some(93.0 - 27.0 * 1.55 / 2.0), 46.5), 1.55, grey);
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, &format!("/{n}"), 23, (Some(164.0), 40.5), 1.0, grey);
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, clock, 23, (Some(486.0), 40.5), 1.0, grey);
+                                // (0x1D4768, 0x1D45CC: the row's number in font 4, the rest in font 2, palette 16)
+                                t4front::big_text(&painter, &v, art, t4_root, doc, &format!("{k:2}"), 4, (32.0, 24.0), 16);
+                                t4front::big_text(&painter, &v, art, t4_root, doc, &format!("/{n}"), 2, (120.0, 26.0), 16);
+                                t4front::big_text(&painter, &v, art, t4_root, doc, clock, 2, (376.0, 26.0), 16);
                                 if let Some(f) = self.t4front.as_ref() {
                                     f.draw_drill(&painter, &v, art, name, cmd);
                                 }

@@ -294,6 +294,50 @@ pub fn label_mid(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Pat
     label(painter, v, art, root, hud, text, x - label_w(text) / 2.0, 7);
 }
 
+/// Text in one of 0x22C478's big fonts, whose colour is a palette: `font` 2 (30 high, 27 a letter) or 4 (48, 41), its
+/// pen from the top left (`x`, `y`) on.
+#[allow(clippy::too_many_arguments)]
+pub fn big_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, font: u8, (x, y): (f32, f32), palette: usize) {
+    let (adv, size) = if font == 4 { (41.0, 48.0) } else { (27.0, 30.0) };
+    for (i, c) in text.chars().enumerate() {
+        glyphs(painter, v, art, root, hud, c.encode_utf8(&mut [0; 4]), palette, (Some(x + adv * i as f32 + size / 2.0), y + size / 2.0), size / 30.0, Color32::WHITE);
+    }
+}
+
+/// The middle of the big win count's WIN: picture (0x1EB378): P1's at the left, P2's so far from the right as its digits
+/// need.
+fn big_wins_x(side: usize, n: u32) -> f32 {
+    let cells = match n {
+        ..10 => 2,
+        10..100 => 3,
+        _ => 4,
+    };
+    if side == 0 {
+        78.0
+    } else {
+        596.0 - 34.0 * cells as f32
+    }
+}
+
+/// The winner's count big at the bottom (0x1F2530): WIN: or WINS: (pictures 13 and 14 of the HUD), the digits (12's cells
+/// of 34) 31 apart after it, added to the scene.
+pub fn big_wins(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, side: usize, n: u32) {
+    let n = n.min(999);
+    let cell = |k: usize, cell: Option<u32>, x: f32, y: f32| {
+        let e = &hud["atlas"][k];
+        let Some((tex, [w, _])) = e["file"].as_str().and_then(|f| art.pic(&root.join(f).to_string_lossy())) else { return };
+        let (cw, h) = (cell.map_or(w as f32, |_| 34.0), e["size"][1].as_f64().unwrap_or(0.0) as f32);
+        let u = cell.unwrap_or(0) as f32 * cw / w as f32;
+        let uv = egui::Rect::from_min_max(Pos2::new(u, 0.0), Pos2::new(u + cw / w as f32, 1.0));
+        painter.image(tex.id(), egui::Rect::from_min_max(at(v, x - cw / 2.0, y - h / 2.0), at(v, x + cw / 2.0, y + h / 2.0)), uv, art::additive(Color32::WHITE));
+    };
+    let x = big_wins_x(side, n);
+    cell(if n > 1 { 14 } else { 13 }, None, x, 412.0);
+    for (i, d) in n.to_string().bytes().enumerate() {
+        cell(12, Some(u32::from(d - b'0')), x + 59.0 + 31.0 * i as f32, 410.0);
+    }
+}
+
 /// SURVIVAL's count over the bars (0x1EB3F8: one win a space right).
 pub fn wins_label(n: usize) -> String {
     if n == 1 {
@@ -3781,14 +3825,8 @@ impl Front {
             // (P1's rows are nodes 1200, 1201, 1203, 1204; P2's 2200-2203)
             let rows = if k == 0 && !options { [200, 201, 203, 204] } else { [200, 201, 202, 203] };
             for (i, id) in rows.into_iter().enumerate() {
-                let color = if i == 2 {
-                    VALUE
-                } else if i == row {
-                    SEL
-                } else {
-                    NORM
-                };
-                s(n + id, Look { color: Some(color), ..Look::default() });
+                // (DEFAULT stays in its own green)
+                s(n + id, Look { color: (i == row && i != 2).then_some(SEL), ..Look::default() });
             }
             s(n + 500, Look { image: Some(if pad.vibration { 30 } else { 29 }), color: Some(if pad.vibration { SEL } else { VALUE }), ..Look::default() });
             if let Some(yes) = ask {
@@ -5821,9 +5859,9 @@ impl Front {
         if let Some(m) = &self.bg {
             m.draw(painter.ctx(), painter, v.rect);
         }
-        glyphs(painter, v, art, &self.a.root, &self.hud, "PRESS P1 START BUTTON", 23, (None, 327.0), 0.52, Color32::from_rgb(222, 214, 96));
+        glyphs(painter, v, art, &self.a.root, &self.hud, "PRESS P1 START BUTTON", 23, (None, 327.0), 14.0 / 27.0, art::additive(text_colour(6)));
         // (namco's 216 x 29 and the copyright's 544 x 13 where PCSX2 shows their letters)
-        for (k, rgb, q) in [(1, [181, 34, 37], [240.0, 355.6, 416.7, 375.9]), (4, [255, 255, 255], [48.0, 400.0, 592.0, 413.0])] {
+        for (k, rgb, q) in [(1, [182, 11, 14], [240.0, 355.6, 416.7, 375.9]), (4, [255, 255, 255], [48.0, 400.0, 592.0, 413.0])] {
             let Some((tex, _)) = self.a.title.get(k).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
             let r = egui::Rect::from_min_max(at(v, q[0], q[1]), at(v, q[2], q[3]));
             painter.image(tex.id(), r, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
@@ -8994,6 +9032,11 @@ mod tests {
         assert_eq!([0, 16, 64, 80].map(|t| join_prompt(t, true, 1)), [None, Some("PRESS P2 START"), None, Some("FREE PLAY")]);
         assert_eq!(join_prompt(16, true, 0), Some("PRESS P1 START"));
         assert_eq!([16, 80].map(|t| join_prompt(t, false, 1)), [Some("INSERT COIN"), Some("CREDIT 0")]);
+    }
+
+    #[test]
+    fn the_big_win_count_makes_room_for_its_digits() {
+        assert_eq!([(0, 1), (0, 100), (1, 9), (1, 10), (1, 100)].map(|(side, n)| big_wins_x(side, n)), [78.0, 78.0, 528.0, 494.0, 460.0]);
     }
 
     #[test]
