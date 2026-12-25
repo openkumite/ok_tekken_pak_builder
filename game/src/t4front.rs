@@ -660,13 +660,22 @@ fn roster_of(fighters: &[Option<usize>], open: u32, cell: usize, frame: u32) -> 
     })
 }
 
-/// Is cell `cell` a fighter not open yet?
+/// The first cell of the page the select shows: the first side's still choosing, else the first side's.
+fn grid_page(sides: &[Side; 2], on: [bool; 2]) -> usize {
+    let shown = || sides.iter().zip(on).filter(|s| s.1).map(|s| s.0);
+    shown().find(|s| s.phase == 0).or_else(|| shown().next()).map_or(0, |s| s.cell / 20 * 20)
+}
+
 /// EXTRA FIGHTERS' page is on in `mode`'s select (and the ladders' CPU draws them too).
 /// shortcut: not STORY BATTLE (its stories are the T4 cast's) nor TRAINING / TEKKEN FORCE / TAG BRAWL yet
 fn extras_on(p: &Progress, mode: Mode) -> bool {
     p.options.extra_fighters && matches!(mode, Mode::Vs | Mode::Practice | Mode::Arcade | Mode::TimeAttack | Mode::Team | Mode::Survival)
 }
 
+/// The VS screen's frames from its leaving to the fight (black over 16 and 15).
+const VS_LEAVE: u32 = 31;
+
+/// Is cell `cell` a fighter not open yet?
 fn locked(open: u32, cell: usize) -> bool {
     CELL_ROSTER.get(cell).copied().flatten().is_some_and(|r| open & 1 << r == 0)
 }
@@ -5483,7 +5492,7 @@ impl Front {
                 }
                 if let Some(n) = leave {
                     *n += 1;
-                    if *n > 31 {
+                    if *n > VS_LEAVE {
                         self.done = self.picked.take();
                     }
                 }
@@ -5497,7 +5506,8 @@ impl Front {
     /// (state 0x16) and the ending's from its state 8 (60); RESULTS' as they are left (0x266758, 0x267AAC).
     pub fn music_out(&self) -> Option<u32> {
         match self.screen {
-            Screen::Vs { .. } if self.music.is_some() => Some(120),
+            // (over once the fight is on: its arena's song is not the select's)
+            Screen::Vs { leave, .. } if self.music.is_some() && leave.is_none_or(|n| n <= VS_LEAVE) => Some(120),
             Screen::ForceClear { state: 13, .. } => Some(10),
             Screen::TeamResults { leave: Some(_), .. } => Some(10),
             Screen::TimeResults { leave: Some(_), .. } => Some(30),
@@ -6982,7 +6992,7 @@ impl Front {
         // the grid: frames (additive) and pictures, a cell under a choosing cursor lighter (EXTRA FIGHTERS: the page of
         // the first side still choosing, cells 20 on its second's, their faces)
         // shortcut: one page shown, the other side's cursor hidden while on the other; upgrade to a grid a side
-        let page = shown().find(|(_, sd)| sd.phase == 0).map_or(&sides[0], |(_, sd)| sd).cell / 20 * 20;
+        let page = grid_page(sides, on);
         for k in 0..20 {
             s(100 + k, Look::default());
             let lit = shown().any(|(_, sd)| sd.cell == page + k as usize && sd.phase == 0);
@@ -7216,12 +7226,12 @@ impl Front {
             let tint = now.filter(|_| on[k]).and_then(|r| SELECT_TINT.get(*ROSTER_IMG.get(r)?)).copied().unwrap_or([128.0; 3]);
             draw("t4/front/portraits_27.png".into(), q, Some([0.5, 0.5, 244.0, 306.0]), tint, ease(fe + 1.0, 30.0), true);
         }
-        let page = shown().next().map_or(0, |(_, sd)| sd.cell / 20 * 20);
+        let page = grid_page(sides, on);
         // the grid's tiles (the frame 112:26 additive, the picture), scaled in from twice their size from frame 20
         let tk = fe - 20.0;
         if tk >= 0.0 {
             let (scale, alpha) = (2.0 - ease(tk, 16.0), ease(tk, 16.0) * fade_out);
-            // (EXTRA FIGHTERS' page: the first side's cursor's)
+            // (EXTRA FIGHTERS' page: `grid_page`)
             for c in 0..20 {
                 draw("t4/front/f241_26.png".into(), tile(c, 54.0 * scale, 56.0 * scale), Some([0.5, 0.5, 54.0, 56.0]), grey, alpha, true);
                 let lit = shown().any(|(_, sd)| sd.cell == page + c && sd.phase == 0);
@@ -8418,6 +8428,28 @@ mod tests {
         assert_eq!(roster_of(&f.fighters, f.open, 22, 0), EXTRA_ROSTER + 2);
         f.select(Mode::Story, [22, 10]);
         assert_eq!(cell(&f), 9);
+    }
+
+    #[test]
+    fn the_selects_song_fades_only_till_the_fight() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        f.music = f.song("select_1p");
+        assert!(f.music.is_some());
+        f.screen = Screen::Vs { rosters: [0, 1], frame: 0, leave: None };
+        assert_eq!(f.music_out(), Some(120));
+        (0..400).for_each(|_| f.step([Pad::default(); 2], true));
+        assert_eq!(f.music_out(), None, "the arena's song would fade out");
+    }
+
+    #[test]
+    fn the_select_shows_the_page_of_the_side_choosing() {
+        // (PRACTICE: P1's pick on EXTRA FIGHTERS' page, then the opponent's cursor back on the first)
+        let side = |cell, phase| Side { cell, phase, ..Side::default() };
+        assert_eq!(grid_page(&[side(31, 0), side(10, 0)], [true, false]), 20);
+        assert_eq!(grid_page(&[side(31, 2), side(8, 0)], [true; 2]), 0);
+        assert_eq!(grid_page(&[side(8, 2), side(31, 0)], [true; 2]), 20);
+        assert_eq!(grid_page(&[side(31, 2), side(8, 2)], [true; 2]), 20);
     }
 
     #[test]

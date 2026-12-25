@@ -4558,6 +4558,41 @@ impl Fight {
         self.fading.iter().chain(&self.event).filter(|e| e.director.is_none()).map(|e| (e.id, e.w)).collect()
     }
 
+    /// The practice dummy's own pad into `pad`, as its fighter reads it whatever its side: down (+0xC8 & 4) it holds up,
+    /// which gets it up; by default (behaviour 4) only in a move it entered by its own end destination (+0x15C = move
+    /// +0x10: it lies there).
+    fn dummy_pad(&mut self, l: &MoveList, pad: &mut u16) {
+        if !self.dummy {
+            return;
+        }
+        // (a demonstration's mannequin: only 1 and 3 have a pad of their own)
+        let own_pad = self.demo.is_none_or(|d| matches!(d.0, 1 | 3));
+        let (b, does) = (&self.p[1], self.dummy_does);
+        let up = b.state() & 4 != 0;
+        // (CROUCH, 0x19E9BC: down while down there or in the stance, down-back in between; the rolls' own buttons new each
+        // frame, 0x19EFB0 and 0x19EF04; quick recovery's forward 0x19F05C, the backward roll's back 0x19F0CC)
+        let falls = b.counter || b.state() & 0x400 != 0;
+        let rolls = falls || l.word(b.mv, 10).unwrap_or(0) & 0x40_0000 != 0 && b.by_end != 3;
+        let (pressed, was) = match does {
+            2 if b.c8 & 8 != 0 || b.c8 & 0x101 == 0x101 => (Some(DOWN), None),
+            2 => (Some(DOWN | BACK), None),
+            6 if rolls => (Some(0x60), Some(0x20)),
+            7 if rolls => (Some(0x90), Some(0x10)),
+            8 if falls => (Some(FORWARD), None),
+            9 if falls => (Some(BACK), None),
+            _ => (None, None),
+        };
+        let lies = matches!(does, 1..=4 | 6..=9) || b.guard != 0 || b.came == l.word(b.mv, 4).unwrap_or(0) & 0xFFFF;
+        if let Some(p) = pressed.filter(|_| does != 2 || !up) {
+            *pad = p;
+            if let Some(was) = was {
+                self.p[1].prev = was;
+            }
+        } else if up && lies && own_pad {
+            *pad = UP;
+        }
+    }
+
     /// PRACTICE's combo counter a frame (0x1ACBA0, P1 on the dummy; 0x2AFC78 +0x2DC..+0x320): the chain runs (+0x320)
     /// from a hit of mine until the dummy stands in its shortcut 1, 2, 4 or 9 again; while it runs each frame the dummy
     /// takes damage counts a hit (as a throw's partner only once per throw move of mine, +0x2E4, or in a move of +0x28
@@ -4876,25 +4911,6 @@ impl Fight {
             }
             (self.p[0].right, self.p[1].right) = (right && !demo, !right);
         }
-        // the practice dummy's own pad, as its fighter reads it whatever its side: down (+0xC8 & 4) it holds up, which gets
-        // it up; by default (behaviour 4) only in a move it entered by its own end destination (+0x15C = move +0x10: it lies
-        // there)
-        let b = &self.p[1];
-        let (up, does) = (self.dummy && b.state() & 4 != 0, if self.dummy { self.dummy_does } else { 0 });
-        // (CROUCH, 0x19E9BC: down while down there or in the stance, down-back in between; the rolls' own buttons new each
-        // frame, 0x19EFB0 and 0x19EF04; quick recovery's forward 0x19F05C, the backward roll's back 0x19F0CC)
-        let falls = b.counter || b.state() & 0x400 != 0;
-        let rolls = falls || l[1].word(b.mv, 10).unwrap_or(0) & 0x40_0000 != 0 && b.by_end != 3;
-        let (pressed, was) = match does {
-            2 if b.c8 & 8 != 0 || b.c8 & 0x101 == 0x101 => (Some(DOWN), None),
-            2 => (Some(DOWN | BACK), None),
-            6 if rolls => (Some(0x60), Some(0x20)),
-            7 if rolls => (Some(0x90), Some(0x10)),
-            8 if falls => (Some(FORWARD), None),
-            9 if falls => (Some(BACK), None),
-            _ => (None, None),
-        };
-        let lies = matches!(does, 1..=4 | 6..=9) || b.guard != 0 || b.came == l[1].word(b.mv, 4).unwrap_or(0) & 0xFFFF;
         // (a demonstration's mannequin, 0x19F738: only 1 and 3 have a pad of their own, 7..=11 press two buttons once,
         // 0x19F13C-0x19F220)
         if let Some((does, at)) = self.demo.filter(|d| !matches!(d.0, 1 | 3)) {
@@ -4912,15 +4928,7 @@ impl Fight {
                 self.p[1].prev = was;
             }
         }
-        let own_pad = self.demo.is_none_or(|d| matches!(d.0, 1 | 3));
-        if let Some(pad) = pressed.filter(|_| does != 2 || !up) {
-            pads[1] = pad;
-            if let Some(was) = was {
-                self.p[1].prev = was;
-            }
-        } else if up && lies && own_pad {
-            pads[1] = UP;
-        }
+        self.dummy_pad(l[1], &mut pads[1]);
         let order = if self.count & 1 == 1 { [0, 1] } else { [1, 0] };
         // (as each struck: in a trade the first walk's reaction has changed its own by the second's)
         let struck = [1, 0].map(|k: usize| self.p[k].borrowed);
