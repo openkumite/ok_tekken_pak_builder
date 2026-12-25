@@ -1860,7 +1860,7 @@ impl App {
             // none of; the theme of the arena it stands in)
             // shortcut: Tekken Tag's music, not Tekken 3's; upgrade: the install brings Tekken 3's themes (440 MB)
             // (a Tekken 4 arena: its own track)
-            let t4 = self.roster.ttt.as_ref().and_then(|_| ttt::t4_music(&self.assets.root, stage)).map(|f| tekken::sound::Track::plain(&self.assets.root.join(f), true));
+            let t4 = self.roster.ttt.as_ref().and_then(|_| ttt::t4_music(&self.assets.root, stage));
             let track = sound.arena_music(stage).or(arcade).or(t4.as_ref()).or_else(|| bgm.and_then(|b| sound.music(b))).or_else(|| sound.music_for(&names[k])).or_else(|| sound.arena_music(arena));
             audio.music(track);
         }
@@ -3567,6 +3567,9 @@ impl App {
                     run.fight.show_loser = true;
                     if let Some(a) = self.audio.as_mut() {
                         f.sounds.iter().for_each(|s| a.sound(s));
+                        if f.music_changed() {
+                            a.music(f.music.as_ref());
+                        }
                     }
                     return;
                 }
@@ -5865,6 +5868,10 @@ impl App {
                 fight.set_area(spots);
             }
             fight.area = area.unwrap_or(0);
+            // (its music, from the intros on)
+            let demo = choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
+            let front = self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front));
+            let track = front.and_then(|f| f.fight_song(stage, demo)).or_else(|| ttt::t4_music(&self.assets.root, stage));
             fight.survival = choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Survival);
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
             if choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Training) {
@@ -5943,8 +5950,6 @@ impl App {
                 cloth: Default::default(),
                 trail: Default::default(),
             });
-            // the arena's music from the intros on
-            let track = ttt::t4_music(&self.assets.root, stage).map(|f| tekken::sound::Track::plain(&self.assets.root.join(f), true));
             if let Some(a) = self.audio.as_mut() {
                 a.music(track.as_ref());
             }

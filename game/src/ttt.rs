@@ -366,14 +366,17 @@ pub fn t4_entry(root: &std::path::Path, stage: usize) -> Option<Value> {
     Some(list.swap_remove(k))
 }
 
-/// A Tekken 4 arena's own music: its manifest entry's `music`, a file of the game root (None: not one, or no track).
 /// A Tekken 4 arena's fight areas (manifest `areas`: P1's spot x, z, P2's, mm).
 pub fn t4_areas(root: &std::path::Path, stage: usize) -> Vec<[f32; 4]> {
     t4_entry(root, stage).and_then(|e| serde_json::from_value(e["areas"].clone()).ok()).unwrap_or_default()
 }
 
-pub fn t4_music(root: &std::path::Path, stage: usize) -> Option<String> {
-    t4_entry(root, stage)?["music"].as_str().map(str::to_string)
+/// A Tekken 4 arena's own music: its manifest entry's `music`, a file of the game root, back to its `loop_start` at its
+/// end where it has one (None: not an arena, or no track).
+pub fn t4_music(root: &std::path::Path, stage: usize) -> Option<tekken::sound::Track> {
+    let e = t4_entry(root, stage)?;
+    let at = e["loop_start"].as_f64();
+    Some(tekken::sound::Track { looped: at.is_some(), loop_at: at.unwrap_or(0.0), ..tekken::sound::Track::plain(&root.join(e["music"].as_str()?), false) })
 }
 
 /// The arcade pack's arenas over Tekken Tag's game root `root` (its layer: `arcade/`), by their ids, with the titles
@@ -6503,13 +6506,14 @@ mod tests {
         std::fs::create_dir_all(game.join("t4")).unwrap();
         std::fs::create_dir_all(root.join("packs/t4")).unwrap();
         assert!(t4_arenas(&game).is_empty());
-        let stages = serde_json::json!({"stages": [{"id": 0, "name": "Airport", "music": "t4/music/stage_00.flac"}, {"id": 16, "name": "Hon-Maru"}, {"id": 99, "name": "?"}]});
+        let stages = serde_json::json!({"stages": [{"id": 0, "name": "Airport", "music": "t4/music/stage_00.flac", "loop_start": 2.5}, {"id": 16, "name": "Hon-Maru"}, {"id": 99, "name": "?"}]});
         std::fs::write(root.join("packs/t4/manifest.json"), stages.to_string()).unwrap();
         std::fs::write(game.join("t4/stage_00.glb"), b"").unwrap();
         std::fs::write(game.join("t4/stage_16.glb"), b"").unwrap();
         // (an arena without its file, or of no Tekken 4 number, is none)
         assert_eq!(t4_arenas(&game), vec![(200, "AIRPORT".to_string()), (216, "HON-MARU".to_string())]);
-        assert_eq!((t4_music(&game, 200).as_deref(), t4_music(&game, 216), t4_music(&game, 3)), (Some("t4/music/stage_00.flac"), None, None));
+        let song = |stage| t4_music(&game, stage).map(|t| (t.file, t.looped, t.loop_at));
+        assert_eq!((song(200), song(216), song(3)), (Some((game.join("t4/music/stage_00.flac"), true, 2.5)), None, None));
         assert_eq!((t4_file(216).as_deref(), t4_file(217), t4_file(199)), (Some("t4/stage_16.glb"), None, None));
         std::fs::remove_dir_all(&root).unwrap();
         let mut d = Arc::try_unwrap(data()).unwrap();

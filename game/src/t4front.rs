@@ -2236,6 +2236,8 @@ pub struct Front {
     boot: u32,
     /// The records scene's end took the boot's logo last (gp-0x61FC, 0 at boot): the demo is next.
     attract_demo: bool,
+    /// The attract demo's song: the first of its two (sound state +0x1E), turned each demo.
+    demo_turn: bool,
     /// The run over: MODE SELECT's item after its records, and the arena behind them (None: the last fight's).
     pub after_run: (usize, Option<usize>),
     /// PRACTICE's pause menu while open, and its settings (they stay for the session).
@@ -2578,6 +2580,7 @@ impl Front {
             bg: None,
             boot: 0,
             attract_demo: false,
+            demo_turn: false,
             after_run: (4, None),
             pause: None,
             pause_at: 0,
@@ -2842,6 +2845,7 @@ impl Front {
         let rosters = [open.get(a).copied().unwrap_or(0), open.get(b).copied().unwrap_or(0)];
         let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
         let st = STAGES[self.rand(OPEN_STAGES)].0;
+        self.demo_turn = !self.demo_turn;
         // (its VS screen first: PCSX2, Get Ready for the Next Battle)
         let area = Some(self.rand(AREAS.get(st).copied().unwrap_or(1)));
         self.picked = Some(Choice { mode: Mode::Demo, rosters, fighters, buttons: [1, 2], stage: 200 + st, area });
@@ -2891,6 +2895,7 @@ impl Front {
                         }
                         self.after_run = (4, None);
                         self.screen = Screen::Results { player: l.player, wins: l.at, time: l.time, place, frame: 0 };
+                        self.play("results");
                     } else {
                         self.mode_select();
                     }
@@ -2913,6 +2918,7 @@ impl Front {
             if t.beaten >= t.members.len() || l.at >= l.fights.len() {
                 let teams = [t.members.clone(), l.fights.iter().map(|f| f.0).collect()];
                 self.screen = Screen::TeamResults { teams, battles: t.battles.clone(), frame: 0, scroll: (0, 0), leave: None };
+                self.play("results");
                 self.ladder = None;
                 return;
             }
@@ -2952,6 +2958,7 @@ impl Front {
                     if timed {
                         self.after_run = (10, None);
                         self.screen = Screen::TimeResults { player, rows, total, place, frame: 0, leave: None };
+                        self.play("results");
                     } else {
                         // (0x1FE00C: the records over one of the eleven stages)
                         self.after_run = (1, Some(200 + self.rand(11)));
@@ -3278,6 +3285,7 @@ impl Front {
         }
         let entry = place.map(|_| Entry::new(ENTRY_FRAMES));
         self.screen = Screen::TrainingResults { player: roster, time: frames, place, entry, frame: 0 };
+        self.play("results");
         self.pause = None;
     }
 
@@ -4059,12 +4067,14 @@ impl Front {
         if self.ladder.as_ref().is_some_and(|l| l.mode == Mode::Arcade && l.rival.is_none()) {
             self.seats = [true; 2];
             self.screen = Screen::Challenger { frame: 0 };
+            self.play("challenger");
             self.se(10);
             return true;
         }
         let Some(n) = self.ladder.as_ref().and_then(|l| l.team.as_ref()).filter(|t| !t.two).map(|t| t.members.len()) else { return false };
         self.ladder = None;
         self.screen = Screen::Challenger { frame: 0 };
+        self.play("challenger");
         self.team_pick = [0, 1].map(|_| Some(TeamPick { count: n, counted: false, picks: Vec::new() }));
         self.se(10);
         true
@@ -4438,6 +4448,24 @@ impl Front {
         let m = &self.a.music[key];
         let at = m["loop_start"].as_f64();
         m["file"].as_str().map(|f| Track { looped: at.is_some(), loop_at: at.unwrap_or(0.0), ..Track::plain(&self.a.root.join(f), false) })
+    }
+
+    /// Song `key` from now on; without it (a pack before it had it) the music stays.
+    fn play(&mut self, key: &str) {
+        if let Some(t) = self.song(key) {
+            (self.music, self.music_new) = (Some(t), true);
+        }
+    }
+
+    /// A match's song where it is not simply its arena's: the attract demo's two in turn (0x198EB8), STATUE's one of its
+    /// pool at random (0x223038).
+    pub fn fight_song(&self, stage: usize, demo: bool) -> Option<Track> {
+        if demo {
+            return self.song(if self.demo_turn { "demo_1" } else { "demo_2" });
+        }
+        let pool: Vec<&String> = self.a.music.as_object()?.keys().filter(|k| k.starts_with("statue_")).collect();
+        let key = pool.get(self.seed as usize % pool.len().max(1)).filter(|_| stage == 200 + STATUE)?;
+        self.song(key)
     }
 
     /// The select's cursors as it opens (0x1E5278): the last picks with CHARACTER SELECT CURSOR's HOLD, else cells 9 / 10.
@@ -5141,6 +5169,7 @@ impl Front {
                 se.push(10);
                 let entry = place.map(|_| Entry::new(RECORD_ENTRY_FRAMES));
                 self.screen = Screen::Records { player: *player, place: *place, entry, page: usize::from(place.is_some()), t: 0, frame: 0 };
+                (self.music, self.music_new) = (None, true);
             }
             // (0x1FCC70: a page waits for the scene's fade in, scrolls, holds and fades; a placed run's waits for its name
             // entry instead; START to MODE SELECT on SURVIVAL, PCSX2 t4eng32; the scene over, the attract demo)
@@ -5193,6 +5222,7 @@ impl Front {
                     if *n >= 30 {
                         let entry = place.map(|_| Entry::new(RECORD_ENTRY_FRAMES));
                         self.screen = Screen::Records { player: *player, place: *place, entry, page: 0, t: 0, frame: 0 };
+                        (self.music, self.music_new) = (None, true);
                     }
                 } else if start && time_total(*frame, rows.len() as u32) == Some(60) {
                     se.push(10);
@@ -5421,6 +5451,7 @@ impl Front {
                     self.side = 1 - self.side;
                     self.seats = [self.side == 0, self.side == 1];
                     self.screen = Screen::Challenger { frame: 0 };
+                    self.play("challenger");
                 }
                 None => {
                     // (a face button skips a second once at or below 769)
@@ -5454,11 +5485,13 @@ impl Front {
 
     /// The frames the music fades out over, while it does (0x2238C8): the select's over its VS screen (0x1E509C, 120);
     /// TEKKEN FORCE's stage song at STAGE n CLEAR's fade (0x2649E8's state 13, 10), ALL STAGE CLEAR's last 30 frames
-    /// (state 0x16) and the ending's from its state 8 (60).
+    /// (state 0x16) and the ending's from its state 8 (60); RESULTS' as they are left (0x266758, 0x267AAC).
     pub fn music_out(&self) -> Option<u32> {
         match self.screen {
             Screen::Vs { .. } if self.music.is_some() => Some(120),
             Screen::ForceClear { state: 13, .. } => Some(10),
+            Screen::TeamResults { leave: Some(_), .. } => Some(10),
+            Screen::TimeResults { leave: Some(_), .. } => Some(30),
             Screen::ForceAll { frame, .. } if frame + 30 >= FORCE_ALL_FRAMES => Some(30),
             Screen::ForceEnd { state: 8, .. } => Some(60),
             _ => None,
@@ -8441,6 +8474,37 @@ mod tests {
         f.mode_select_at(2);
         f.brawl_again(setup);
         assert_eq!(file(&f), vs, "TAG BRAWL's setup again");
+    }
+
+    /// RESULTS, A NEW CHALLENGER!!, the attract demo's two songs in turn and STATUE's pool; a pack without them keeps
+    /// what plays and the arena's own.
+    #[test]
+    fn the_songs_of_results_challengers_demos_and_statue() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        let file = |t: Option<Track>| t.and_then(|t| Some(t.file.file_name()?.to_str()?.to_string()));
+        f.a.music = serde_json::json!({});
+        f.play("results");
+        assert_eq!((file(f.music.clone()), file(f.fight_song(210, false)), file(f.fight_song(200, true))), (None, None, None));
+        let song = |n: &str| serde_json::json!({"file": format!("t4/music/{n}.flac"), "loop_start": 0.0});
+        f.a.music = ["results", "challenger", "demo_1", "demo_2", "statue_19", "statue_20"].into_iter().map(|n| (n.to_string(), song(n))).collect::<serde_json::Map<_, _>>().into();
+        f.training_done(0, 100);
+        assert_eq!(file(f.music.clone()).as_deref(), Some("results.flac"));
+        f.mode_select();
+        f.step([Pad::default(); 2], false);
+        assert_eq!(file(f.music.clone()), None);
+        let demos = [(); 3].map(|()| {
+            f.demo();
+            file(f.fight_song(200, true)).unwrap()
+        });
+        assert_eq!(demos, ["demo_1.flac", "demo_2.flac", "demo_1.flac"]);
+        let mut heard = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            f.step([Pad::default(); 2], false);
+            heard.extend(file(f.fight_song(210, false)));
+        }
+        assert_eq!(heard.into_iter().collect::<Vec<_>>(), ["statue_19.flac", "statue_20.flac"]);
+        assert_eq!(file(f.fight_song(200, false)), None, "another arena: its own");
     }
 
     #[test]
