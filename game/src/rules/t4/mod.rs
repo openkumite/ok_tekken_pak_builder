@@ -1955,6 +1955,17 @@ impl T4Fight {
         });
     }
 
+    /// Turn side `k` where it stands (+0x0E, +0x7E), a TTT fighter with its stand-in.
+    fn face(&mut self, k: usize, way: u16) {
+        let p = &mut self.fight.p[k];
+        (p.facing, p.yaw) = (way, way);
+        if let Some(x) = self.extra[k].as_mut() {
+            let yaw = f32::from(way) * std::f32::consts::TAU / 65536.0;
+            let f = &mut x.game.fight.fighters[0];
+            (f.yaw, f.root_yaw) = (yaw, yaw);
+        }
+    }
+
     /// Side `k`'s round move of outcome `key` (intro, round_win, win, lose): one of its chains by their odds, its first
     /// move (the move list goes on to the rest).
     fn play(&mut self, k: usize, key: &str) {

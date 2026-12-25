@@ -367,18 +367,29 @@ impl T4Fight {
         ([g, d, s], need)
     }
 
-    /// The actors team `w`'s result leaves out: the losers, as VS's (one getting up stood between the camera and the
-    /// winner), and a partner of the winner its camera stands before who would hide it.
-    fn brawl_away(&self, b: &Brawl, w: usize) -> [bool; 4] {
-        let (eye, at, _) = self.brawl_camera(b);
-        let to = at - eye;
-        let shown = self.brawl_winner(b).map(|(a, _)| a);
-        std::array::from_fn(|a| {
+    /// The actors left out: a result's losers, as VS's (one getting up stood between the camera and the winner), and any
+    /// other than whom the camera looks at (the result's winner, the replay's last blow's two) who would hide one of them.
+    fn brawl_away(&self, b: &Brawl) -> [bool; 4] {
+        let (team, seen) = match (self.phase, b.finisher) {
+            (Phase::Result(Some(w), _) | Phase::Won(w), _) => (Some(w), self.brawl_winner(b).map(|(a, _)| a).into_iter().collect()),
+            (Phase::Replay(..), Some(pair)) => (None, pair.to_vec()),
+            _ => return [false; 4],
+        };
+        let (eye, ..) = self.brawl_camera(b);
+        let hips = |a: usize| {
             let (h, k) = half(a);
-            let v = if h == 0 { self.hips()[k] } else { b.mates.hips()[k] } - eye;
+            if h == 0 {
+                self.hips()[k]
+            } else {
+                b.mates.hips()[k]
+            }
+        };
+        let hides = |a: usize, of: usize| {
+            let (v, to) = (hips(a) - eye, hips(of) - eye);
             let way = v.dot(to) / to.length_squared().max(f32::EPSILON);
-            b.teams[a] != w || Some(a) != shown && (0.0..0.9).contains(&way) && (v - to * way).length() < 0.8
-        })
+            (0.0..0.9).contains(&way) && (v - to * way).length() < 0.8
+        };
+        std::array::from_fn(|a| team.is_some_and(|w| b.teams[a] != w) || !seen.contains(&a) && seen.iter().any(|&of| hides(a, of)))
     }
 
     /// A round's result: the actor its camera stands before (the first of the winning team standing) and the result's
@@ -620,14 +631,12 @@ impl T4Fight {
         }
         self.keep_extras(false);
         b.mates.keep_extras(false);
-        match self.phase {
-            // (one its turning camera comes behind stays out)
-            Phase::Result(Some(w), _) | Phase::Won(w) => {
-                let away = self.brawl_away(&b, w);
-                (0..4).for_each(|a| b.away[a] |= away[a]);
-            }
-            _ => b.away = [false; 4],
+        // (one its turning camera comes behind stays out)
+        if !matches!(self.phase, Phase::Replay(_, 1..) | Phase::Result(_, 1..) | Phase::Won(_)) {
+            b.away = [false; 4];
         }
+        let away = self.brawl_away(&b);
+        (0..4).for_each(|a| b.away[a] |= away[a]);
         (self.hidden, b.mates.hidden) = ([b.away[0], b.away[2]], [b.away[1], b.away[3]]);
         if !held {
             let (shot, need) = self.brawl_shot(&b);
@@ -738,6 +747,7 @@ impl T4Fight {
                 // the winners standing to their round moves where they stand, the others to theirs from the floor (as VS:
                 // the loser's lose move on the result's first frame, PCSX2; else nothing on screen moved for its 2.5 s)
                 if let (0, Some(w)) = (n, w) {
+                    let way = b.members(w).find(|&a| b.melee.standing(a)).map(|a| b.melee.actors[a].facing);
                     for a in 0..b.teams.len() {
                         let win = b.teams[a] == w;
                         if win && !b.melee.standing(a) {
@@ -745,6 +755,10 @@ impl T4Fight {
                         }
                         let (h, k) = half(a);
                         let f = if h == 0 { &mut *self } else { &mut b.mates };
+                        // (the result's camera looks at the first of them: a partner faces it too, not away from it)
+                        if let (true, Some(way)) = (win, way) {
+                            f.face(k, way);
+                        }
                         f.play(
                             k,
                             match (win, won.is_some()) {
@@ -1118,6 +1132,30 @@ mod tests {
         }
     }
 
+    /// `OK_T4_PACK`: a team's result turns both its winners to the camera (the partner stood with its back to it).
+    #[test]
+    fn both_winners_face_the_results_camera() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else { return };
+        let mut f = on_arena(&Path::new(&p).join("assets"), 3, [[5, 6], [7, 8]], vec![0, 0, 1, 1]);
+        let start = [Pad { start: true, ..Pad::default() }; 4];
+        for i in 0..3000 {
+            // (the partner beyond the losers, looking back at them and the first)
+            if let (Phase::Fight, Some(b)) = (f.phase, f.brawl.as_mut()) {
+                let a = &mut b.melee.actors;
+                let (to, back) = ([0, 1].map(|x| 2.0 * a[2].root[x] - a[0].root[x]), a[0].facing.wrapping_add(0x8000));
+                (a[1].root, a[1].facing, a[1].yaw) = (to, back, back);
+                (a[2].health, a[3].health) = (0, 0);
+            }
+            if matches!(f.phase, Phase::Result(Some(0), n) if n > 0) {
+                let a = &f.brawl.as_ref().unwrap().melee.actors;
+                assert!((a[0].facing.wrapping_sub(a[1].facing) as i16).unsigned_abs() < 0x400, "{} {}", a[0].facing, a[1].facing);
+                return;
+            }
+            f.step_brawl(if i % 2 == 0 && !matches!(f.phase, Phase::Fight) { start } else { [Pad::default(); 4] });
+        }
+        panic!("no result: {:?}", f.phase);
+    }
+
     #[test]
     fn introductions_and_replay_follow_all_four_slots() {
         let Some(p) = std::env::var_os("OK_T4_PACK") else { return };
@@ -1165,6 +1203,16 @@ mod tests {
             }
         }
         assert_eq!((f.phase, f.watched().len()), (Phase::Replay(Some(3), 0), 2));
+        // (of the other two, those before the camera are left out; never the last blow's own)
+        let b = f.brawl.as_ref().unwrap();
+        assert!(!b.away[0] && !b.away[3]);
+        let (eye, ..) = f.brawl_camera(b);
+        let mut before = f.clone();
+        let half_way = (eye + f.hips()[0]) / 2.0 * tekken::UNITS;
+        for p in &mut before.brawl.as_mut().unwrap().mates.history {
+            Arc::make_mut(p).p[0].hips = [half_way.x, 1000.0, half_way.z];
+        }
+        assert!(before.brawl_away(before.brawl.as_ref().unwrap())[1], "a bystander before the last blow");
         let mut short = f.clone();
         short.step_brawl(skip);
         assert_eq!(short.phase, Phase::Result(Some(3), 0));
