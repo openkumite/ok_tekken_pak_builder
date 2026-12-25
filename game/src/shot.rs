@@ -303,7 +303,7 @@ pub fn begin(app: &mut App, args: &[String]) -> Result<Steps> {
                     let place = ttt::progress().survival_place(&d, &record);
                     ttt::Page::SurvivalResults { record, place, out: None, then: Box::new(ttt::Page::Title) }
                 }
-                _ => ttt::Page::NameEntry { survival, record, letter: 0, then: Box::new(ttt::Page::Title) },
+                _ => ttt::Page::NameEntry { survival, record, letter: 0, done: None, then: Box::new(ttt::Page::Title) },
             };
             app.screen = Some(Screen::Ttt(Box::new(ttt::Front { page, frame: 0 })));
         }
