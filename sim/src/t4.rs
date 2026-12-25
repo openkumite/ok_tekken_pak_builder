@@ -213,6 +213,9 @@ pub struct Row {
     pub pick: u16,
     #[serde(default)]
     pub plays: Vec<[u16; 8]>,
+    /// The first demonstration's frames its commands' inputs are done at, a chain's first (0x19C2B8); none in an older pack.
+    #[serde(default)]
+    pub inputs: Vec<u16>,
 }
 
 impl Row {
