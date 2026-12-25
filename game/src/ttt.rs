@@ -1053,7 +1053,7 @@ impl Run {
                 let refill = d.raw["team_battle"]["refill_percent"].as_i64().unwrap_or(15) as i32;
                 self.battle.after(self.teams.each_ref().map(Vec::len), winner, active, tag.as_ref(), refill);
                 if let Some(winner) = self.battle.over() {
-                    return Next::Screen(Page::TeamResults { run: Box::new(self), winner, scroll: [0; 2], out: None });
+                    return Next::Screen(Page::TeamResults { run: Box::new(self), winner, scroll: [0; 2], again: false, out: None });
                 }
                 for k in 0..2 {
                     let at = |m: usize| self.battle.carry[k][self.battle.lead[k] ^ m];
@@ -1337,6 +1337,8 @@ pub enum Page {
         run: Box<Run>,
         winner: Option<usize>,
         scroll: [i32; 2],
+        /// Shown again by SELECT.
+        again: bool,
         out: Option<u32>,
     },
     /// THEATER (screen 0xC): its rows and cells, the cursor's [row, cell].
@@ -2078,9 +2080,11 @@ impl Front {
                 _ => None,
             },
             Page::GameOver { .. } => None,
-            Page::TeamResults { run, scroll, out, .. } => {
+            Page::TeamResults { run, scroll, again, out, .. } => {
                 let n = run.battle.log.len();
                 match key {
+                    // (SELECT: all of it again, the backdrop kept, 0x3B6DA8)
+                    Key::Back if out.is_none() => (*again, *scroll, self.frame) = (true, [0; 2], 0),
                     Key::Start | Key::Button(_) if out.is_none() => *out = Some(self.frame),
                     // (its rows up and down once all stand, 0x3B6E28)
                     Key::Up | Key::Down if self.frame >= team_rows(n).1 && scroll[0] == scroll[1] => {
@@ -2473,7 +2477,11 @@ impl Front {
             Page::SurvivalResults { out, .. } | Page::TeamResults { out, .. } => {
                 match &self.page {
                     Page::SurvivalResults { record, place, .. } => draw_survival_results(painter, v, art, d, record.score, *place, self.frame),
-                    Page::TeamResults { run, winner, scroll, .. } => draw_team_results(painter, v, art, d, roster, run, *winner, scroll[0], self.frame),
+                    Page::TeamResults { run, winner, scroll, again, .. } => {
+                        // (gp-0x6E44 from 0x40 at 3 a frame)
+                        team_backdrop(painter, v, d, self.frame as usize + if *again { 0x40 / 3 } else { 0 });
+                        draw_team_results(painter, v, art, d, roster, run, *winner, scroll[0], self.frame);
+                    }
                     _ => {}
                 }
                 // (out to black, 0x3C4AF8)
@@ -4979,7 +4987,6 @@ fn framed_face(painter: &egui::Painter, v: &View, art: &Art, d: &Data, file: &st
 /// `scroll`ed once all stand; the score, the draws and both teams' faces as far as the rows stand; then who won.
 #[allow(clippy::too_many_arguments)]
 fn draw_team_results(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &Roster, run: &Run, winner: Option<usize>, scroll: i32, frame: u32) {
-    team_backdrop(painter, v, d, frame as usize);
     chrome(painter, v, art, d, "TEAM BATTLE RESULT", 135.0, 40.0, Some(15), 5.0);
     let face = |m: (usize, usize)| d.picture(&["select", "faces", &body_of(d, roster, m).to_string()]);
     let log = &run.battle.log;
@@ -5739,6 +5746,12 @@ pub fn hud(painter: &egui::Painter, v: &View, art: &Art, d: &Data, bout: &Bout, 
         // the ladder modes (0x3BC048): the player's STAGE (FINAL from the last fight, every 32 frames) and the run's
         // time; the other side INSERT COIN / CREDIT, or Time Attack's label
         let top = &h["top"];
+        // a challenger's match decided (0x3BC4A4), a draw not: GAME OVER over the loser's bar, off 8 frames of every 32
+        let won = bout.wins.map(|w| w >= bout.rounds_to_win);
+        if info.stage.is_some() && info.humans == [true; 2] && won[0] != won[1] && frame & 0x18 != 0 {
+            let y = num(&top["y"]) - num(&d.raw["fonts"]["small"]["glyph"][1]) - 2.0;
+            small_in(painter, v, art, d, Some(28), "GAME OVER", [72.0, 424.0][usize::from(won[0])], y, Color32::WHITE);
+        }
         // TEAM BATTLE (0x3BC304): the mode over the player's bar, INSERT COIN / CREDIT over the CPU's, GAME OVER once it is out
         if let (Some(team), Some(me)) = (info.team, (0..2).find(|&i| info.humans[i] && !info.humans[1 - i])) {
             let ins = &d.raw["select"]["insert"];
@@ -6872,6 +6885,17 @@ mod tests {
         // the last of 2P: the result, its fights logged with who fell
         let Next::Screen(Page::TeamResults { run, winner: Some(0), .. }) = fight(*next, Some(0), [0, 0], [[full; 2], [(0, 0, max); 2]]) else { panic!() };
         assert_eq!(run.battle.log.iter().map(|f| f.1).collect::<Vec<_>>(), [[None, Some(0)], [Some(1), None], [None, Some(1)]]);
+        // SELECT shows it again from its first row, not once it goes out
+        let mut r = roster();
+        r.ttt = Some(data());
+        let mut f = Front { page: Page::TeamResults { run, winner: Some(0), scroll: [80; 2], again: false, out: None }, frame: 200 };
+        f.key(0, Key::Back, &r, &mut 1);
+        assert!(matches!(f.page, Page::TeamResults { scroll: [0, 0], again: true, out: None, .. }) && f.frame == 0);
+        f.key(0, Key::Button(0), &r, &mut 1);
+        f.frame = 9;
+        f.key(0, Key::Back, &r, &mut 1);
+        assert_eq!(f.frame, 9);
+        let r = roster();
         // a draw takes both; one a side: a draw
         let one = Run::new(&d, &r, &Progress::default(), TEAM, [vec![(0, 0)], vec![(2, 0)]], &mut 1);
         assert_eq!(one.solo(), [true; 2]);
