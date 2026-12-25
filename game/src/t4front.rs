@@ -110,12 +110,16 @@ struct Assets {
     /// The COMMAND LIST page's help lines (file 12).
     command_messages: Vec<String>,
     font: Value,
+    /// STORY BATTLE's 24-pixel font 7 (Null in a pack without it: its pages in the help font).
+    font7: Value,
     messages: Vec<String>,
     vs: Value,
     music: Value,
     se: HashMap<String, (String, f32)>,
     /// The title's pictures (file 1388, masks).
     title: Vec<String>,
+    /// The same in their own colours, the attract demo's (empty in a pack without them).
+    demo: Vec<String>,
     /// STORY BATTLE's tables and page sets (`t4/story/story.json`; Null in a pack without it).
     story: Value,
     /// The movies' subtitles (`t4/video/movies.json`).
@@ -144,7 +148,7 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
     let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
     let col = f["colours"][colour].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
     let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
-    let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
+    let Some((_, [sw, sh])) = art.pic(&root.join(image).to_string_lossy()).map(|(t, d)| (t, d.map(|k| k as f32))) else { return };
     let mut y = y0;
     for line in msg.split('\n') {
         let mut x = x0;
@@ -306,8 +310,7 @@ pub fn big_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path
 
 /// The attract demo's page over its fight (0x1FB078's table at 0x311190, the title's pictures of file 1388 added to the
 /// scene): each its middle, the frames it waits and its palette's teal over its mask.
-/// shortcut: the masks are cut at half brightness, the logo's highlights lost (its colour a mean, PCSX2 t4eng7); upgrade
-/// when the converter writes the pictures in their own colours
+/// (a pack without the pictures in their own colours: the masks, cut at half brightness, each in its mean colour)
 const DEMO_PAGE: [([f32; 2], u32, [u8; 3]); 5] =
     [([320.0, 72.0], 0, [115, 143, 145]), ([480.0, 360.0], 60, [69, 125, 128]), ([160.0, 360.0], 60, [89, 128, 126]), ([320.0, 224.0], 30, [90, 128, 126]), ([320.0, 400.0], 90, [98, 128, 128])];
 
@@ -485,6 +488,11 @@ pub(crate) fn force_label_side(preferred: f32, anchor: f32, width: f32, aspect: 
 }
 
 /// `line`'s width in help font `f`'s advances (a space 8).
+/// The files of a list of pictures.
+fn files(pictures: &Value) -> Vec<String> {
+    pictures.as_array().into_iter().flatten().filter_map(|p| p["file"].as_str().map(str::to_string)).collect()
+}
+
 fn text_width(f: &Value, line: &str) -> f32 {
     line.chars().map(|c| if c == ' ' { 8.0 } else { f["advance"][u32::from(c) as usize].as_f64().unwrap_or(0.0) as f32 }).sum()
 }
@@ -978,6 +986,10 @@ fn face_plate(face: usize) -> i32 {
         _ => 25 + face as i32,
     }
 }
+/// The fight's name plate of each of [`RECORD_FACES`] (0x24FBB0's numbers, FORCE none).
+const FACE_NAME: [usize; 24] = [11, 6, 4, 10, 15, 7, 17, 2, 14, 0, 9, 5, 16, 8, 12, 13, 3, 1, 18, 24, 20, 19, 22, 21];
+/// How far left of x 237 the records scene centres each name plate (0x311350): its letters from the portrait's left.
+const NAME_LEFT: [f32; 23] = [35.0, 40.0, 46.0, 38.0, 0.0, 37.0, 4.0, 25.0, 15.0, 46.0, 32.0, 34.0, 29.0, 15.0, 22.0, 42.0, 29.0, 20.0, 19.0, 26.0, 25.0, 35.0, 26.0];
 const RECORD_FACES: [&str; 24] = [
     "KUMA",
     "HWOARANG",
@@ -2665,11 +2677,13 @@ impl Front {
             options_messages: doc["options_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             font: doc["font"].clone(),
+            font7: doc["font7"].clone(),
             messages: doc["messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             vs: doc["vs"].clone(),
             music: doc["music"].clone(),
             se: tekken_sim::data::load(&root.join("t4/sound/se.json")).unwrap_or_default(),
-            title: doc["title"].as_array().map(|t| t.iter().filter_map(|p| p["file"].as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            title: files(&doc["title"]),
+            demo: files(&doc["demo"]),
             story: tekken_sim::data::load(&root.join("t4/story/story.json")).map_err(|e| log::warn!("Tekken 4's STORY BATTLE: {e:#}")).unwrap_or_default(),
             movies: tekken_sim::data::load(&root.join("t4/video/movies.json")).unwrap_or_default(),
             ending: tekken_sim::data::load(&root.join("t4/force/ending.json")).map_err(|e| log::warn!("TEKKEN FORCE's ending: {e:#}")).unwrap_or_default(),
@@ -5870,7 +5884,6 @@ impl Front {
 
     /// STORY BATTLE's page (0x249B50..): its picture over the whole screen fading in and out over 90 frames, its lines
     /// centred on x 320 from y 32, 30 apart, each fading in over 50 frames of its slot.
-    /// shortcut: the lines in the help font 6 (font 7, the game's 24-pixel one, is not in the pack); upgrade with font 7
     fn draw_pages(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
         let Screen::Pages { set, sub, frame, .. } = self.screen else { return };
         let t = &self.a.story["timing"];
@@ -5905,8 +5918,10 @@ impl Front {
             if a <= 0.0 || l.trim().is_empty() {
                 continue;
             }
-            let w = self.text_width(l);
-            self.text_at(painter, v, art, l, 320.0 - w / 2.0, n("y", 32) + n("pitch", 30) * i as f32, a);
+            // (its font 7; the help font in a pack from before it had that)
+            let font = if self.a.font7.is_null() { &self.a.font } else { &self.a.font7 };
+            let x = 320.0 - text_width(font, l) / 2.0;
+            font_text(painter, v, art, &self.a.root, font, l, (x, n("y", 32) + n("pitch", 30) * i as f32), a, 7, |_, _, _| 0.0);
         }
     }
 
@@ -5942,7 +5957,9 @@ impl Front {
         let (over, page) = demo_page(fought);
         big_text(painter, v, art, &self.a.root, &self.hud, "GAME OVER", 2, (198.0, 209.0), 16, over / 2.0);
         for (k, (([x, y], _, rgb), a)) in DEMO_PAGE.into_iter().zip(page).enumerate().filter(|p| p.1 .1 > 0.0) {
-            let Some((tex, [w, h])) = self.a.title.get(k).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
+            let own = self.a.demo.get(k);
+            let rgb = if own.is_some() { [255; 3] } else { rgb };
+            let Some((tex, [w, h])) = own.or(self.a.title.get(k)).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
             let (w, h) = (w as f32 / 2.0, h as f32 / 2.0);
             let [r, g, b] = rgb.map(|c| (f32::from(c) * a) as u8);
             let place = egui::Rect::from_min_max(at(v, x - w, y - h), at(v, x + w, y + h));
@@ -6690,8 +6707,8 @@ impl Front {
     }
 
     /// The records scene's header (0x1FC508) at opacity `alpha`: file 528's band 0 additive, bar `bar` subtracted at 0.7
-    /// of it (gp-0x7784), the swoosh 8 at 0xCC / 256 of its size additive at 0.7, the logo, title `title` additive (GS
-    /// dump t4eng33; TEKKEN FORCE's title further right, PCSX2 t4force1).
+    /// of it (gp-0x7784), the swoosh 8 at 0xCC / 256 of its size additive at 0.7, its own logo 1, title `title` additive (GS
+    /// dump t4eng33); TEKKEN FORCE's page has [`Self::force_header`].
     fn draw_scene_header(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (title, bar): (usize, usize), alpha: f32) {
         let mut p = painter.clone();
         p.multiply_opacity(alpha);
@@ -6712,23 +6729,24 @@ impl Front {
         sprite(0, (320.0, 57.0), 1.0, 1.0, "additive");
         sprite(bar, (320.0, 32.0), 1.0, 0.68, "subtract");
         sprite(8, (240.0, 52.0), 204.0 / 256.0, 0.68, "additive");
-        sprite(title, if title == RECORD_PAGES[FORCE_PAGE].0 { (246.0, 40.0) } else { (208.0, 36.0) }, 1.0, 1.0, "additive");
+        sprite(1, (551.0, 42.0), 1.0, 1.0, "alpha");
+        sprite(title, (208.0, 36.0), 1.0, 1.0, "additive");
     }
 
-    /// The clear screens' header: MODE SELECT's bars and logo in its purple 4 up, the records page's title.
-    fn force_header(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+    /// The clear screens' header: MODE SELECT's bars and logo in its purple `dy` lower, the records page's title.
+    fn force_header(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, dy: f32) {
         for id in [2, 3, 4, 6] {
             let bar = id != 6;
-            sprite(painter, v, art, &self.a.root, &self.a.frame, id, Look { dy: -4.0, color: (id == 3).then_some(Mode::Force.scheme()[1]), wide: bar && self.wide, ..Look::default() });
+            sprite(painter, v, art, &self.a.root, &self.a.frame, id, Look { dy, color: (id == 3).then_some(Mode::Force.scheme()[1]), wide: bar && self.wide, ..Look::default() });
         }
-        sprite(painter, v, art, &self.a.root, &self.a.records, 5, Look { dx: 2560.0, dy: -4.0, image: Some(134), ..Look::default() });
+        sprite(painter, v, art, &self.a.root, &self.a.records, 5, Look { dx: 2560.0, dy, image: Some(134), ..Look::default() });
     }
 
     /// TEKKEN FORCE's STAGE n CLEAR over the stage (PCSX2 t4force1 clear1): the header, the banner
     /// font at half size a line a second, ADVANCE TO THE NEXT STAGE going
     /// round in colours.
     fn draw_force_clear(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, stage: usize, (left, got): ([u32; 7], [u32; 7]), (state, frame): (u8, u32)) {
-        self.force_header(painter, v, art);
+        self.force_header(painter, v, art, -4.0);
         let all = std::array::from_fn(|k| left[k] + got[k]);
         let total = got.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>();
         // In co-op keep the advance prompt beside the title, clear of the extra players' gauges.
@@ -6755,7 +6773,7 @@ impl Front {
     /// TEKKEN FORCE's ALL STAGE CLEAR (PCSX2 t4force1): the header, each stage's total, the score, NEW RECORD! or
     /// RANK IN! when placed.
     fn draw_force_all(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, place: Option<usize>, frame: u32, leave: Option<u32>) {
-        self.force_header(painter, v, art);
+        self.force_header(painter, v, art, -4.0);
         let Some(r) = self.force.as_ref() else { return };
         // (its title, then the lines under it)
         let Some(shown) = ((frame + 1) / FORCE_LINE).checked_sub(1).map(|n| n as usize) else { return };
@@ -6820,9 +6838,13 @@ impl Front {
         let mut p = painter.clone();
         p.multiply_opacity(alpha);
         if page < RECORD_PAGES.len() {
-            self.draw_scene_header(painter, v, art, (title, bar), alpha);
+            if page == FORCE_PAGE {
+                // (the clear screens' header at MODE SELECT's height: 0x1FC640)
+                self.force_header(&p, v, art, 0.0);
+            } else {
+                self.draw_scene_header(painter, v, art, (title, bar), alpha);
+            }
         }
-        sprite(&p, v, art, &self.a.root, &self.a.frame, 6, Look::default());
         if page < RECORD_PAGES.len() {
             // (a row hidden under the header: its rows' Z under an invisible quad over y 0..78, GS dump t4eng33)
             let p = p.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 78.0), at(v, 640.0, 448.0)));
@@ -6849,9 +6871,20 @@ impl Front {
                     "additive",
                 );
                 if let Some(f) = *face {
-                    sprite_picture(&p, v, art, &a.root, &a.records, 53, [175.0, y - 27.5, 229.0, y + 25.5]);
-                    sprite_picture(&p, v, art, &a.root, &a.records, 2 + f as i32, [177.0, y - 25.5, 227.0, y + 23.5]);
-                    sprite_picture(&p, v, art, &a.root, &a.records, face_plate(f), [145.0, y + 14.0, 281.0, y + 38.0]);
+                    // (0x1FD3D0: the frame added, the portrait 48 x 50 of its first 47.5 x 49.5 texels, the fight's name plate)
+                    let picture = |file: &str, size: [f32; 2], [x0, y0, x1, y1]: [f32; 4], [u, w]: [f32; 2], blend: &str| {
+                        quad(&p, v, art, &a.root, Some((file, size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, u, w], [128.0; 3], 1.0, blend);
+                    };
+                    if let Some(b) = a.records.pictures.get(53) {
+                        picture(&b.file, b.size, [175.0, y - 27.5, 229.0, y + 25.5], b.size, "additive");
+                    }
+                    if let Some(b) = a.records.pictures.get(2 + f) {
+                        picture(&b.file, b.size, [178.0, y - 25.0, 226.0, y + 25.0], [47.5, 49.5], "alpha");
+                    }
+                    if let Some((left, file)) = FACE_NAME.get(f).and_then(|&n| Some((NAME_LEFT.get(n)?, self.hud["plates"][n]["file"].as_str()?))) {
+                        let x = 237.0 - left;
+                        picture(file, [128.0, 18.0], [x - 64.0, y + 19.0, x + 64.0, y + 37.0], [128.0, 18.0], "alpha");
+                    }
                 }
                 let at = |text: String, palette: usize, kind: u32, x: f32, y: f32| tekken::t4::Banner { text, palette, kind, x: Some(x), y, s0: 1.0, hold: 1000, age: 8 };
                 let rank = rank_label(k);
@@ -6862,14 +6895,16 @@ impl Front {
                 let mut name = typed.unwrap_or_else(|| name.clone());
                 if name.ends_with(['<', '>']) && palette == 24 {
                     let n = name.len() - 1;
-                    text.push(at(name.split_off(n), 21, 3, 471.0 + 52.0 * n as f32, y - 29.5));
+                    text.push(at(name.split_off(n), 21, 3, 468.0 + 52.0 * n as f32, y - 31.0));
                 }
-                text.extend([at(n.to_string(), 19, 3, 101.0 - 52.0 * n.len() as f32, y - 27.5), at(suffix.to_string(), 19, 2, 106.5, y - 5.0), at(name, palette, 3, 471.0, y - 29.5)]);
-                // (TIME ATTACK's time in its pieces 0x311230..0x311250 and CHARACTER USAGE's share about its point, the
-                // marks narrow: PCSX2 t4eng32, by eye)
+                // (0x1FD238's places, a glyph half its cell's free width to the right; font 4's digits at 23 and 56)
+                for (c, x) in n.chars().rev().zip([56.0, 23.0]) {
+                    big_text(&p, v, art, &a.root, &self.hud, c.encode_utf8(&mut [0; 4]), 4, (x, y - 20.5), 19, 1.0);
+                }
+                text.extend([at(suffix.to_string(), 19, 2, 106.5, y - 2.5), at(name, palette, 3, 468.0, y - 31.0)]);
                 let mut piece = |t: &str, x: f32| text.push(at(t.to_string(), 20, 2, x, y - 13.5));
                 match value.split(['\'', '"', '.']).collect::<Vec<_>>()[..] {
-                    [m, s, c] => [(m, 255.0), ("'", 299.0), (s, 321.0), ("\"", 371.0), (c, 393.0)].into_iter().for_each(|(t, x)| piece(t, x)),
+                    [m, s, c] => [(m, 254.5), ("'", 299.5), (s, 316.5), ("\"", 366.5), (c, 387.5)].into_iter().for_each(|(t, x)| piece(t, x)),
                     [_, _] => {
                         let share = permille(value);
                         let shown = share.min(usage_count(k, rows.len(), t));
@@ -6891,20 +6926,22 @@ impl Front {
                         }
                         p.add(mesh);
                         let (n, d) = ((shown / 10).to_string(), format!("{}%", shown % 10));
-                        [(n.as_str(), 323.0 - 27.0 * n.len() as f32), (".", 316.0), (d.as_str(), 335.0)].into_iter().for_each(|(t, x)| piece(t, x));
+                        [(n.as_str(), 322.5 - 27.0 * n.len() as f32), (".", 316.5), (d.as_str(), 337.5)].into_iter().for_each(|(t, x)| piece(t, x));
                     }
-                    _ => piece(value, 256.0),
+                    // (TEKKEN FORCE's score in seven places)
+                    _ if page == FORCE_PAGE => piece(&format!("{value:>7}"), 254.5),
+                    _ => piece(value, 254.5),
                 }
             }
             crate::hud::t4_banners(&p, v, art, &a.root, &self.hud, &text);
             // the count beside the entry's row, the `_` under the letter being set, its light going round in 60 frames
             if let (Some(e), Some(r), Some(t)) = (entry, place, frame.checked_sub(RECORDS_FADE + 1)) {
                 let y = (r as f32 * 1200.0 - scroll) / 16.0 + 30.0;
-                self.text(painter, v, art, &(e.left / 60).to_string(), 436.0, y + 20.0);
+                glyphs(painter, v, art, &a.root, &self.hud, &format!("{:02}", e.left / 60), 23, (Some(450.0), y + 29.6), 14.0 / 27.0, art::additive(text_colour(7)));
                 let mut p = p.clone();
                 p.multiply_opacity(((t as f32 * std::f32::consts::PI / 30.0).sin() + 1.0) / 2.0);
-                let x = 471.0 + 52.0 * (e.letters.len() - 1) as f32;
-                let under = tekken::t4::Banner { text: "_".into(), palette: 21, kind: 3, x: Some(x), y: y - 17.5, s0: 1.0, hold: 1000, age: 8 };
+                let x = 468.0 + 52.0 * (e.letters.len() - 1) as f32;
+                let under = tekken::t4::Banner { text: "_".into(), palette: 21, kind: 3, x: Some(x), y: y - 19.0, s0: 1.0, hold: 1000, age: 8 };
                 crate::hud::t4_banners(&p, v, art, &a.root, &self.hud, &[under]);
             }
         }
@@ -8122,6 +8159,17 @@ mod tests {
         f.keep_combo(new.clone());
         let kept: Progress = serde_json::from_str(&serde_json::to_string(&f.written().expect("to write")).unwrap()).unwrap();
         assert!(kept.combos.len() == 2 && kept.combos.contains(&new));
+    }
+
+    /// Each portrait of the records scene has its own fighter's name plate (the plates' order as their pictures read).
+    #[test]
+    fn records_name_plates_are_their_portraits() {
+        let plates = "PAUL LAW LEI KING YOSHIMITSU NINA HWOARANG XIAOYU CHRISTIE JIN JULIA KUMA BRYAN HEIHACHI KAZUYA LEE STEVE MARDUK COMBOT PANDA VIOLET EDDY MIHARU";
+        let plates: Vec<&str> = plates.split(' ').collect();
+        for (face, &n) in RECORD_FACES.iter().zip(&FACE_NAME) {
+            assert_eq!(plates.get(n).unwrap_or(&"FORCE"), face);
+        }
+        assert_eq!(plates.len(), NAME_LEFT.len());
     }
 
     #[test]
