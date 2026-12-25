@@ -226,12 +226,17 @@ impl Data {
     }
 
     /// SURVIVAL's CPU after `streak` wins (0x380120): the first row whose max wins reach it, its difficulty on an odd
-    /// draw (else NORMAL, EASY for an EASY row), a level in its range.
-    /// shortcut: drawn per fight from the streak, the game's per round from the AI generator; draw it there once
-    /// replays record the streak.
-    fn survival_profile(&self, streak: u32) -> Option<(usize, usize)> {
+    /// draw (else NORMAL, EASY for an EASY row), a level in its range. Drawn from the fight itself, its CPU team and
+    /// arena drawn for it, so that a run saved or replayed has it again.
+    fn survival_profile(&self, streak: u32, team: &Team, stage: usize) -> Option<(usize, usize)> {
         let &[_, diff, lo, hi] = self.survival.iter().find(|r| r[0] >= streak as usize)?;
         let mut seed = streak ^ 0x5EED;
+        for v in team.iter().flat_map(|&(c, costume)| [c, costume]).chain([stage]) {
+            crate::menu::lcg(&mut seed, 1);
+            seed ^= v as u32;
+        }
+        // (the first draws' high bits hardly differ)
+        crate::menu::lcg(&mut seed, 1);
         let diff = if crate::menu::lcg(&mut seed, 256) & 1 == 1 { diff } else { diff.min(1) };
         Some((diff, lo + crate::menu::lcg(&mut seed, hi.saturating_sub(lo) + 1)))
     }
@@ -831,7 +836,7 @@ impl Run {
         // SURVIVAL by the streak
         let (difficulty, level) = match self.mode {
             TIME_ATTACK => (1, self.fight.min(7)),
-            SURVIVAL => d.survival_profile(self.wins[0]).unwrap_or((self.options[0], 0)),
+            SURVIVAL => d.survival_profile(self.wins[0], &self.teams[1], self.stage).unwrap_or((self.options[0], 0)),
             // (its own profile is made from this one: `Ai::attract`)
             DEMO => (2, 2),
             _ => (self.options[0], self.fight.min(7)),
@@ -7083,6 +7088,13 @@ mod tests {
             let (diff, level) = profile(SURVIVAL, 0, wins);
             assert!(if wins <= 4 { diff == 0 && level <= 3 } else { (diff == 4 || diff == 1) && (5..=7).contains(&level) }, "{wins}: {diff} {level}");
         }
+        // (the same streak's CPU differs from run to run: every pair of the row, about as often)
+        let mut n = [[0; 3]; 2];
+        for (c, stage) in (0..20).flat_map(|c| (0..20).map(move |s| (c, s))) {
+            let (diff, level) = d.survival_profile(9, &vec![(c, 0), ((c + 5) % 20, 1)], stage).unwrap();
+            n[usize::from(diff == 4)][level - 5] += 1;
+        }
+        assert!(n.iter().flatten().all(|k| (35..100).contains(k)), "{n:?}");
     }
 
     /// TEKKEN FORCE is on the menu (before OPTIONS) only with the Tekken 3 slice's force.json; one pick. TAG BRAWL
