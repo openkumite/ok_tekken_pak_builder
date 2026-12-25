@@ -754,8 +754,6 @@ const FORCE_MASKS: [u8; 4] = [3, 3, 3, 2];
 const FORCE_POOL: [usize; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 16, 17];
 /// The run's clear (ALL STAGE CLEAR, about 12 s).
 const FORCE_ALL_FRAMES: u32 = 720;
-/// Their blue lines' tint (by eye on PCSX2 t4force1).
-const FORCE_BLUE: Color32 = Color32::from_rgb(170, 180, 255);
 /// The clear's points a count of each (0x2DECF8: a second left, a percent of life, then an item of each kind: LIFE UP
 /// small, medium, large, CHARGE, BONUS).
 const FORCE_POINTS: [u32; 7] = [100, 100, 10, 30, 50, 100, 7650];
@@ -3913,6 +3911,10 @@ impl Front {
         if which == 4 {
             return self.training_done(8, 3342);
         }
+        if which == 6 {
+            self.force_begin(14, 1, 0);
+            return self.force_over(true, 11541, (91 * 60 + 30, 231, 264, [30, 7, 4, 0, 0]));
+        }
         if which == 5 {
             self.screen = Screen::Results { player: 8, wins: 1, time: 1860, place: Some(0), frame: 0 };
             return;
@@ -6518,52 +6520,59 @@ impl Front {
         sprite(title, if title == RECORD_PAGES[FORCE_PAGE].0 { (246.0, 40.0) } else { (208.0, 36.0) }, 1.0, 1.0, "additive");
     }
 
-    /// TEKKEN FORCE's STAGE n CLEAR over the stage (PCSX2 t4force1, 640 x 448: the scene's header, the banner font at
-    /// half size from 2 s after the K.O., a line a second, ADVANCE TO THE NEXT STAGE blinking).
-    /// shortcut: the items' rows lack their pictures, the timer and the score are not counted up; the tints by eye;
-    /// upgrade with the items' models and 0x1979A0's clear state
+    /// The clear screens' header: MODE SELECT's bars and logo in its purple 4 up, the records page's title.
+    fn force_header(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        for id in [2, 3, 4, 6] {
+            let bar = id != 6;
+            sprite(painter, v, art, &self.a.root, &self.a.frame, id, Look { dy: -4.0, color: (id == 3).then_some(Mode::Force.scheme()[1]), wide: bar && self.wide, ..Look::default() });
+        }
+        sprite(painter, v, art, &self.a.root, &self.a.records, 5, Look { dx: 2560.0, dy: -4.0, image: Some(134), ..Look::default() });
+    }
+
+    /// TEKKEN FORCE's STAGE n CLEAR over the stage (PCSX2 t4force1 clear1): the header, the banner
+    /// font at half size a line a second, ADVANCE TO THE NEXT STAGE going
+    /// round in colours.
     fn draw_force_clear(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, stage: usize, (left, got): ([u32; 7], [u32; 7]), (state, frame): (u8, u32)) {
-        self.draw_scene_header(painter, v, art, RECORD_PAGES[FORCE_PAGE], 1.0);
-        sprite(painter, v, art, &self.a.root, &self.a.frame, 6, Look::default());
+        self.force_header(painter, v, art);
         let all = std::array::from_fn(|k| left[k] + got[k]);
         let total = got.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>();
         // In co-op keep the advance prompt beside the title, clear of the extra players' gauges.
         let coop = self.force.as_ref().is_some_and(|r| r.players > 1);
-        let mut lines = vec![
-            (3, format!("STAGE {} CLEAR", stage + 1), if coop { 36.0 } else { 112.0 }, 104.6, FORCE_BLUE),
-            (4, format!("TIME BONUS: {}", got[0] * FORCE_POINTS[0]), 169.0, 136.0, Color32::WHITE),
-            (5, format!("LIFE BONUS: {}", got[1] * FORCE_POINTS[1]), 169.0, 159.0, Color32::WHITE),
-        ];
-        // (each item's row 28 apart from y 187.5: "X", the count ending at x 335, "=", the points ending at 418)
-        lines.extend(force_rows(got, all).enumerate().map(|(row, (k, n))| (6 + row as u8, format!("X {n:>3} = {:>4}", n * FORCE_POINTS[2 + k]), 280.0, 187.5 + 28.1 * row as f32, Color32::WHITE)));
-        lines.push((11, format!("TOTAL: {total}"), 240.0, 327.6, Color32::WHITE));
-        for (from, line, x, y, tint) in &lines {
+        let mut lines = vec![(4, format!("TIME BONUS: {}", got[0] * FORCE_POINTS[0]), 169.0, 136.0), (5, format!("LIFE BONUS: {}", got[1] * FORCE_POINTS[1]), 169.0, 159.0)];
+        // (each item's row 28 apart from y 187.5)
+        lines.extend(force_rows(got, all).enumerate().map(|(row, (k, n))| (6 + row as u8, format!("X {n:>2} = {}", n * FORCE_POINTS[2 + k]), 280.0, 187.5 + 28.1 * row as f32)));
+        lines.push((11, format!("TOTAL: {total}"), 240.0, 327.6));
+        if state >= 3 {
+            self.force_title(painter, v, art, &format!("STAGE {} CLEAR", stage + 1), (if coop { 36.0 } else { 112.0 }, 104.6), 1);
+        }
+        for (from, line, x, y) in &lines {
             if state >= *from {
-                self.force_line(painter, v, art, line, (*x, *y), *tint);
+                self.force_line(painter, v, art, line, (*x, *y), Color32::WHITE);
             }
         }
         // (ADVANCE in text colour (frame / 2) % 8, 0x2649E8)
         if state > 11 && stage + 1 < FORCE_STAGES.len() {
-            let at = if coop { (254.0, 104.6) } else { (146.0, 354.0) };
+            let at = if coop { (254.0, 104.6) } else { (180.0, 361.0) };
             self.force_line(painter, v, art, "ADVANCE TO THE NEXT STAGE", at, text_colour((frame / 2 % 8) as u8));
         }
     }
 
-    /// TEKKEN FORCE's ALL STAGE CLEAR (PCSX2 t4force1): the header, each stage's total, the score, NEW RECORD! blinking
-    /// when placed.
+    /// TEKKEN FORCE's ALL STAGE CLEAR (PCSX2 t4force1): the header, each stage's total, the score, NEW RECORD! or
+    /// RANK IN! when placed.
     fn draw_force_all(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, place: Option<usize>, frame: u32) {
-        self.draw_scene_header(painter, v, art, RECORD_PAGES[FORCE_PAGE], 1.0);
-        sprite(painter, v, art, &self.a.root, &self.a.frame, 6, Look::default());
+        self.force_header(painter, v, art);
         let Some(r) = self.force.as_ref() else { return };
         let shown = (frame / 60) as usize;
-        self.force_line(painter, v, art, "ALL STAGE CLEAR", (112.3, 104.6), Color32::from_rgb(255, 80, 80));
+        self.force_title(painter, v, art, "ALL STAGE CLEAR", (112.0, 104.6), 3);
         for (k, t) in r.totals.iter().enumerate().take(shown) {
             self.force_line(painter, v, art, &format!("STAGE {}: {t}", k + 1), (182.2, 144.0 + 40.0 * k as f32), Color32::WHITE);
         }
         if shown > r.totals.len() {
-            self.force_line(painter, v, art, &format!("TOTAL SCORE: {}", r.score), (225.4, 305.0), FORCE_BLUE);
-            if place.is_some() && (frame / 30).is_multiple_of(2) {
-                self.force_line(painter, v, art, "NEW RECORD!", (322.6, 344.4), Color32::from_rgb(90, 230, 220));
+            self.force_title(painter, v, art, &format!("TOTAL SCORE: {}", r.score), (224.0, 305.0), 1);
+            // (0x264F54: the best in NEW RECORD!, another place RANK IN!, in ADVANCE's colours)
+            if let Some(place) = place {
+                let (text, x) = if place == 0 { ("NEW RECORD!", 322.0) } else { ("RANK IN!", 364.0) };
+                self.force_line(painter, v, art, text, (x, 344.4), text_colour((frame / 2 % 8) as u8));
             }
         }
     }
@@ -6586,6 +6595,12 @@ impl Front {
         if k < n {
             fill(painter, v, [0, 0, 0], if to_black { t } else { 1.0 - t });
         }
+    }
+
+    /// [`Self::force_line`] in white over its shadow in text colour `shadow`, 2 right and down (0x264AC4).
+    fn force_title(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, text: &str, (x, y): (f32, f32), shadow: u8) {
+        self.force_line(painter, v, art, text, (x + 2.0, y + 2.0), text_colour(shadow));
+        self.force_line(painter, v, art, text, (x, y), text_colour(7));
     }
 
     /// A line of TEKKEN FORCE's clear screens: the banner font at half size (13.9 a glyph, PCSX2 t4force1) from `x`,
