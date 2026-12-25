@@ -2881,6 +2881,9 @@ impl App {
         let held = self.fight.as_ref().map_or(0, |f| f.bout.last_pads[0].buttons & 0xF);
         if let Some(s) = self.scene.as_mut().filter(|_| !paused) {
             s.frame += 1;
+            if let Some(t) = self.t4.as_ref() {
+                s.people.iter_mut().for_each(|p| p.walker.stand(t.fight.area, t.fight.middle()));
+            }
             // (the round's set-up, 0x801E3DE0: the first player's attack button held, 1-4 in that order, picks way
             // 0-3, else the frame counter's low bits: here the stage's steps, the arcade's VSync count from power-on)
             if over == Some(false) && (s.way.is_none() || s.ko.is_some()) {
@@ -5801,7 +5804,8 @@ impl App {
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
             let area = choice.as_ref().map_or_else(|| kumite_sdk::args().into_iter().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
             let area = area.or_else(|| ttt::t4_entry(&self.assets.root, stage)?["start"].as_u64().map(|k| k as usize));
-            if let Some(spots) = area.and_then(|k| ttt::t4_area(&self.assets.root, stage, k)) {
+            fight.areas = ttt::t4_areas(&self.assets.root, stage).into();
+            if let Some(&spots) = area.and_then(|k| fight.areas.get(k)) {
                 fight.set_area(spots);
             }
             fight.area = area.unwrap_or(0);

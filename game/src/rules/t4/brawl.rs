@@ -654,6 +654,15 @@ impl T4Fight {
         self.brawl = Some(b);
         if next {
             self.round += 1;
+            // (as a fight's result: the area nearest to where they were)
+            if let Some(b) = self.brawl.as_mut() {
+                let n = b.melee.actors.len().max(1) as f32;
+                let at = [0, 2].map(|k| b.melee.actors.iter().map(|p| p.hips[k]).sum::<f32>() / n);
+                self.nearest_area(at);
+            }
+            if let Some(b) = self.brawl.as_mut() {
+                (b.mates.centre, b.mates.facing, b.mates.spots, b.mates.area) = (self.centre, self.facing, self.spots, self.area);
+            }
             self.brawl_round();
         }
     }
