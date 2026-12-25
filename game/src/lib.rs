@@ -343,6 +343,38 @@ impl Person {
         let m = self.walker.model();
         self.bodies.iter().find(|b| b.0 == m)
     }
+
+    /// Its body as its motion poses it now (its own axes) and where it stands. `turned`: a Tekken 4 arena's, whose pack
+    /// has these motions' Z the wrong way round (only turned do their feet stay put).
+    fn posed(&self, arena: glam::Vec3, turned: bool) -> Option<(Vec<glam::Mat4>, glam::Mat4)> {
+        let ((motion, f, at, heading), (_, ch, _, clips, _)) = (self.walker.now()?, self.body()?);
+        let mut pose = ch.pose(*clips.get(&motion)?, f, false);
+        // (0x3D9AA8: the root's motion times the model's scale)
+        let root = ch.nodes.iter().position(|n| n.parent.is_none()).and_then(|k| pose.get(k)).map_or(glam::Vec3::ZERO, |m| m.w_axis.truncate());
+        let mut shift = root * (self.walker.scale() - 1.0);
+        if turned {
+            shift.z -= 2.0 * root.z;
+        }
+        let shift = glam::Mat4::from_translation(shift);
+        for m in &mut pose {
+            *m = shift * *m;
+        }
+        Some((pose, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(heading.to_radians()), at + arena)))
+    }
+
+    /// The spine and the head among its body's bones, of a Tekken 4 arena's person.
+    fn neck(&self) -> Option<[usize; 2]> {
+        let nodes = &self.body()?.1.nodes;
+        let find = |name: &str| nodes.iter().position(|n| n.name == name);
+        Some([find("cb_1")?, find("cb_2")?])
+    }
+
+    /// A step of its head ([`tekken::crowd::Walker::watch`]).
+    fn watch(&mut self, fighters: &[glam::Vec3]) {
+        if let (Some((pose, place)), Some([spine, head])) = (self.posed(glam::Vec3::ZERO, true), self.neck()) {
+            self.walker.watch(place * pose[spine], place * pose[head], fighters);
+        }
+    }
 }
 
 /// The attract embu running: the scene and, per slot, a GPU mesh for every cast model.
@@ -1540,28 +1572,21 @@ impl Scene {
     /// (0x34B3F8 on its eight corners from 0x3D9BE8).
     pub fn place_people(&self, r: &Renderer, arena: glam::Vec3, hud: Option<(glam::Vec3, glam::Vec3, f32)>, cut: Option<(glam::Vec3, glam::Vec3, f32)>) {
         for p in &self.people {
-            let (Some((motion, f, at, heading)), Some((_, ch, model, clips, [lo, hi]))) = (p.walker.now(), p.body()) else { continue };
+            let (Some((_, _, at, heading)), Some((_, ch, model, _, [lo, hi]))) = (p.walker.now(), p.body()) else { continue };
             // shortcut: a person is behind or before the HUD as a whole, by its root (the PS2 tests each pixel), upgrade
             // with a depth-tested 2D
             model.set_early(hud.is_none_or(|(eye, forward, d)| (at + arena - eye).dot(forward) > d));
-            let Some(&clip) = clips.get(&motion) else { continue };
             let place = glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(heading.to_radians()), at + arena);
             let corners = (0..8).map(|k| glam::Vec3::select(glam::BVec3::new(k & 1 != 0, k & 2 != 0, k & 4 != 0), *hi, *lo));
             // (a Tekken 4 arena, whose eye may stand among its crowd: a person any of whose box stands nearer, our rule)
             let t4 = self.walls.as_ref().is_some_and(|w| !w.segments.is_empty());
             let mut near = corners.map(|c| place.transform_point3(c)).map(|c| cut.is_some_and(|(eye, forward, d)| (c - eye).dot(forward) < d));
             p.hidden.set(if t4 { near.any(|n| n) } else { near.all(|n| n) });
-            // (0x3D9AA8: the root's motion times the model's scale)
-            let mut pose = ch.pose(clip, f, false);
-            let root = ch.nodes.iter().position(|n| n.parent.is_none()).and_then(|k| pose.get(k)).map_or(glam::Vec3::ZERO, |m| m.w_axis.truncate());
-            let mut shift = root * (p.walker.scale() - 1.0);
-            if t4 {
-                // (the pack has these motions' Z the wrong way round: only so do their feet stay put)
-                shift.z -= 2.0 * root.z;
-            }
-            let shift = glam::Mat4::from_translation(shift);
-            for m in &mut pose {
-                *m = shift * *m;
+            let Some((mut pose, _)) = p.posed(arena, t4) else { continue };
+            if let (Some(axes), Some([spine, head])) = (p.walker.head(), p.neck()) {
+                let at = pose[head].w_axis;
+                pose[head] = pose[spine] * glam::Mat4::from_mat3(axes);
+                pose[head].w_axis = at;
             }
             r.update_bones(model, &ch.skin_matrices(&pose, place));
         }
@@ -2661,6 +2686,7 @@ impl SceneSource<'_> {
             }
             // (each its own random numbers, the same each time the arena loads)
             let mut walker = tekken::crowd::Walker::new(p, &json["walk"], &json["scales"], out.len() as u32 + 1);
+            walker.watches = ttt::t4_file(stage).is_some() && tekken::crowd::watches(stage as u16, &motions);
             for (k, ch, _, clips, _) in &bodies {
                 walker.frames.extend(clips.iter().map(|(&m, &c)| ((*k, m), ch.clips.get(c).map_or(1, |c| c.frames.max(1) as i32))));
             }
@@ -2943,6 +2969,11 @@ impl App {
             }
             if let Some(sounds) = s.step_actors(own, &fighters, &landings) {
                 thunder = sounds;
+            }
+            if let Some(t) = self.t4.as_ref() {
+                let hips = t.fight.hips();
+                let seen: Vec<glam::Vec3> = (0..2).filter(|&k| !t.fight.hidden[k]).map(|k| hips[k]).collect();
+                s.people.iter_mut().for_each(|p| p.watch(&seen));
             }
         }
         thunder

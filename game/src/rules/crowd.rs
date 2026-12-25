@@ -4,7 +4,7 @@
 //! moved on by how far each motion takes them. They draw from the PS2's rand(): a fight's one (tekken_sim's
 //! `Objects::seed`, its task runner in [`crate::rules::Game`]), elsewhere their own.
 
-use glam::Vec3;
+use glam::{Mat3, Mat4, Vec3};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -38,9 +38,65 @@ pub fn reactions(stage: u16, motions: &[u64]) -> impl Iterator<Item = u64> + use
     CHEER.into_iter().chain([FLINCH]).filter(move |_| reacts).map(|m| m as u64)
 }
 
+/// Whether a person of Tekken 4's arena `stage` with these motions watches the fight (0x258878, their moves' +0x28 bit
+/// 29): all but Underground's of type 5 (motion set 3), whose motions turn their heads.
+pub fn watches(stage: u16, motions: &[u64]) -> bool {
+    !(stage == UNDERGROUND && motions.iter().any(|&m| m / 1000 == 3))
+}
+
+/// Which way a head is turned: yaw and pitch on the spine (radians, 0x258878), the side the fight was last on, and the
+/// frames left of going back to its motion's own way.
+#[derive(Clone, Default)]
+struct Head {
+    yaw: f32,
+    pitch: f32,
+    side: u8,
+    back: u8,
+}
+
+impl Head {
+    /// A frame's turn towards `to` (the spine's own axes: x up, y ahead, z aside): the motion's own way, or the fight.
+    fn turn(&mut self, to: Vec3, fight: bool) {
+        let small = 5f32.to_radians();
+        let (mut yaw, mut pitch) = (to.z.atan2(to.y), (-to.x).atan2(to.y.hypot(to.z)));
+        // (behind it: 3 and 4, and there it stays on the side it was on)
+        let side = match yaw.to_degrees() {
+            a if a < -160.0 => 4,
+            a if a > 160.0 => 3,
+            a if a > 0.0 => 1,
+            _ => 2,
+        };
+        if side > 2 {
+            if self.side + side == 7 {
+                yaw = self.yaw;
+            }
+            pitch = 0.0;
+        }
+        let rate = if fight { 0.125 } else { 0.25 };
+        let by = (yaw.clamp(-75f32.to_radians(), 75f32.to_radians()) - self.yaw) * rate;
+        self.yaw += by;
+        // (the fight's height only once it faces the fight, and only when it is well off)
+        if !fight || (by.abs() <= small && (pitch - self.pitch).abs() >= small) {
+            self.pitch += (pitch.clamp(-60f32.to_radians(), 30f32.to_radians()) - self.pitch) * rate;
+        }
+        if side < 3 || self.side < 3 {
+            self.side = side;
+        }
+    }
+
+    /// The head's axes on the spine (0x1D6CA0, 0x1D6058, 0x1D5FE8).
+    fn axes(&self) -> Mat3 {
+        let ((sy, cy), (sp, cp)) = (self.yaw.sin_cos(), self.pitch.sin_cos());
+        Mat3::from_cols(Vec3::new(-sp, cp * cy, cp * sy), Vec3::new(0.0, -sy, cy), Vec3::new(cp, sp * cy, sp * sy))
+    }
+}
+
 /// A person's script and where it is in it.
 #[derive(Clone)]
 pub struct Walker {
+    /// It turns its head to the fight ([`watches`]).
+    pub watches: bool,
+    head: Head,
     at: Vec3,
     heading: f32,
     /// Where it stands by the fight's start area, of a Tekken 4 crowd's person who has such places, and that area.
@@ -98,6 +154,8 @@ impl Walker {
         let at = Vec3::new(f(&p["at"][0]), f(&p["at"][1]), f(&p["at"][2]));
         let motion0 = p["motions"][0].as_u64().unwrap_or(0) as usize;
         let mut me = Self {
+            watches: false,
+            head: Head::default(),
             at,
             heading: f(&p["heading"]),
             spots: (p["spots"].as_array().into_iter().flatten()).map(|s| s.is_array().then(|| Vec3::new(f(&s[0]), f(&s[1]), f(&s[2])))).collect(),
@@ -154,6 +212,31 @@ impl Walker {
             let k = (self.rand() >> 16 & 1) as usize;
             (self.motion, self.frame) = (CHEER[k], 0);
         }
+    }
+
+    /// Its head this frame: to the nearest of the `fighters`' hips, or as its motion has it, `spine` and `head` its
+    /// bones as posed (m).
+    pub fn watch(&mut self, spine: Mat4, head: Mat4, fighters: &[Vec3]) {
+        let inside = spine.inverse();
+        let from = spine.w_axis.truncate();
+        let far = |p: &Vec3| (p.x - from.x).abs() + (p.z - from.z).abs();
+        let own = inside.transform_vector3(head.x_axis.truncate());
+        match fighters.iter().filter(|_| self.watches && self.motion != FLINCH).min_by(|a, b| far(a).total_cmp(&far(b))) {
+            Some(&at) => {
+                self.head.back = 4;
+                self.head.turn(inside.transform_point3(at), true);
+            }
+            None if self.head.back > 0 => {
+                self.head.back -= 1;
+                self.head.turn(own, false);
+            }
+            None => (self.head.yaw, self.head.pitch) = (own.z.atan2(own.y), (-own.x).atan2(own.y.hypot(own.z))),
+        }
+    }
+
+    /// Its head's axes on the spine; None: as its motion has them.
+    pub fn head(&self) -> Option<Mat3> {
+        (self.head.back > 0).then(|| self.head.axes())
     }
 
     /// The PS2's rand() (0x40FBD0).
@@ -344,6 +427,31 @@ impl Walker {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_head_turns_to_the_fight_stays_on_its_side_and_goes_back() {
+        let to = |yaw: f32, pitch: f32| {
+            let ((sy, cy), (sp, cp)) = (yaw.to_radians().sin_cos(), pitch.to_radians().sin_cos());
+            Vec3::new(-sp, cp * cy, cp * sy) * 5.0
+        };
+        let mut h = Head::default();
+        h.turn(to(40.0, -20.0), true);
+        // (an eighth of the way, 0x258878)
+        assert!((h.yaw.to_degrees() - 5.0).abs() < 0.01, "{}", h.yaw.to_degrees());
+        (0..200).for_each(|_| h.turn(to(40.0, -20.0), true));
+        assert!((h.yaw.to_degrees() - 40.0).abs() < 0.1 && (-20.1..=-14.0).contains(&h.pitch.to_degrees()), "{} {}", h.yaw.to_degrees(), h.pitch.to_degrees());
+        assert!((h.axes().x_axis - to(h.yaw.to_degrees(), h.pitch.to_degrees()) / 5.0).length() < 1e-3);
+        // behind it: no further than 75 degrees, and there still when the fight passes behind to its other side
+        (0..200).for_each(|_| h.turn(to(170.0, 0.0), true));
+        (0..200).for_each(|_| h.turn(to(-170.0, 0.0), true));
+        assert!((h.yaw.to_degrees() - 75.0).abs() < 0.1, "{}", h.yaw.to_degrees());
+        (0..200).for_each(|_| h.turn(to(-100.0, 0.0), true));
+        assert!((h.yaw.to_degrees() + 75.0).abs() < 0.1);
+        // its motion's own way again, a quarter each frame
+        h.turn(to(0.0, 0.0), false);
+        assert!((h.yaw.to_degrees() + 56.25).abs() < 0.1);
+        assert!(watches(200, &[3001]) && watches(UNDERGROUND, &[2002]) && !watches(UNDERGROUND, &[3001]));
+    }
 
     #[test]
     fn a_script_repeats_goes_back_walks_and_starts_again() {
