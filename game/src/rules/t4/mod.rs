@@ -297,6 +297,9 @@ pub struct T4Fight {
     /// The arena's fight areas (their spots, as [`T4Fight::set_area`]'s).
     pub areas: Arc<[[f32; 4]]>,
     pub survival: bool,
+    /// The attract demo (0x2A9878 = 1): no banners nor their voices (0x1BCB30, 0x1BCEDC), 1800 frames from READY?
+    /// (0x1BCE18), no replay.
+    pub attract: bool,
     /// The outcomes' picks (deterministic).
     seed: u32,
     /// A round move's camera (command 0x80B3 0x4000 | k from its first frame, 0x21B328 mode 8): the side, its camera,
@@ -705,6 +708,7 @@ impl T4Fight {
             area: 0,
             areas: [].into(),
             survival: false,
+            attract: false,
             seed: 0,
             shot: None,
             practice: false,
@@ -1986,8 +1990,25 @@ impl T4Fight {
         }
     }
 
+    /// How black the attract demo's end is (over 12 frames from the 110th after its fight, 0x1BCF4C); 2 once it is over (the 120th).
+    pub fn attract_black(&self) -> f32 {
+        match self.phase {
+            Phase::Over(_, _, n @ 110..) if self.attract => {
+                if n >= 119 {
+                    2.0
+                } else {
+                    (n - 110) as f32 / 12.0
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Banner `key` of the fight UI showing `text` (its palette and top unless given).
     fn banner(&mut self, key: &str, text: String, palette: Option<u64>, y: Option<f64>) {
+        if self.attract {
+            return;
+        }
         let b = &self.ui["banners"][key];
         self.banners.push(Banner {
             text,
@@ -2094,7 +2115,7 @@ impl T4Fight {
                     let draw = Some(self.fight.rand.rand());
                     self.result_cam = tekken_sim::t4::ResultCamera::ready(draw, &mut self.ko_shot, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area);
                 }
-                if n == t("round_voice") {
+                if n == t("round_voice") && !self.attract {
                     let v = if self.round == last { self.ui["voices"]["final_round"].as_u64() } else { self.ui["voices"]["round_base"].as_u64().map(|b| b + u64::from(self.round) - 1) };
                     v.into_iter().for_each(|v| self.say(v));
                 }
@@ -2109,7 +2130,7 @@ impl T4Fight {
                 if n == t("fight_banner") {
                     self.banner("fight", "FIGHT!".into(), None, None);
                 }
-                if n == t("fight_voice") {
+                if n == t("fight_voice") && !self.attract {
                     self.se(0xCA);
                 }
                 if n + 1 >= t("control") {
@@ -2133,7 +2154,9 @@ impl T4Fight {
                     (false, true) => Phase::Over(Some(0), ko(0), 0),
                     (true, false) => Phase::Over(Some(1), ko(1), 0),
                     // time up: the one with more health, a draw when as many percent
-                    _ if self.clock == 0 => Phase::Over((percent[0] != percent[1]).then_some(usize::from(health[1] > health[0])), 1, 0),
+                    _ if self.clock == 0 || self.attract && t("control") + self.round_frames - self.clock > 1800 => {
+                        Phase::Over((percent[0] != percent[1]).then_some(usize::from(health[1] > health[0])), 1, 0)
+                    }
                     _ => Phase::Fight,
                 }
             }
@@ -2144,6 +2167,7 @@ impl T4Fight {
                     self.ended = health;
                     log::info!("Tekken 4 round {} over: winner {w:?}, health {health:?}, {} s left", self.round, self.clock / 60);
 
+                    let e = if self.attract { Value::Null } else { e.clone() };
                     e["voice"].as_u64().into_iter().for_each(|v| self.say(v));
                     e["se"].as_u64().into_iter().for_each(|v| self.se(v));
                 }
@@ -2151,6 +2175,7 @@ impl T4Fight {
                     self.banner("ko", e["text"].as_str().unwrap_or("K.O.").into(), e["palette"].as_u64(), None);
                 }
                 match n + 1 >= t("replay") {
+                    true if self.attract => self.phase,
                     // (a time up has none)
                     true if ko != 1 && !self.history.is_empty() => {
                         self.replay_cam = tekken_sim::t4::ReplayCamera::new(&self.fight, [&*self.lists[0], &*self.lists[1]], w, self.stage);
@@ -3823,6 +3848,28 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: the attract demo's fight, no banner over it, is over 1800 frames after READY? and dark
+    /// 120 later, or 120 after its K.O.
+    #[test]
+    fn the_attract_demo_ends_by_itself() {
+        let Some(root) = pack() else { return };
+        for ko in [false, true] {
+            let mut f = T4Fight::load(&root, [0, 5], [1, 1], None, Arc::default()).unwrap();
+            (f.attract, f.phase) = (true, Phase::Start(0));
+            let mut frames = 0;
+            while f.attract_black() <= 1.0 {
+                if ko && frames == 600 {
+                    f.fight.p[1].health = 0;
+                }
+                f.step([Pad::default(); 2]);
+                assert!(f.banners.is_empty(), "{:?}", f.banners);
+                frames += 1;
+                assert!(frames < 2000, "{:?}", f.phase);
+            }
+            assert!((if ko { 715..=725 } else { 1915..=1925 }).contains(&frames), "K.O. {ko}: {frames}");
+        }
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: how a round ends, by the health left (0x1BBEE8): PERFECT, GREAT under 5 % (not the
