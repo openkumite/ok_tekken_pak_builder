@@ -3300,11 +3300,10 @@ impl Front {
     }
 
     /// TRAINING's RESULTS (file 1397's page 448 below its select, PCSX2 t4eng28): the purple bars and RESULTS, four rows
-    /// 69 apart: the rank (2011-2013 by row), the portrait in its frame, the time mm:ss:cc (2040-2047's places, big digits
-    /// 2800-2809), the initials (the blue letters 10300-10325 at 2050's place); the name entry's letters lit with its
-    /// count; the drill's time big at the bottom, START EXIT left of it once named.
-    /// shortcut: the rows' name plates under the portraits, the cursor's underline and the screen's entrance are by eye /
-    /// left out; upgrade from 0x24F108's draw.
+    /// 69 apart: the rank (2011-2013 by row), the portrait in its frame over its name (2020-2022), the time mm:ss:cc
+    /// (2040-2047), the initials (2050); the letter being set underlined, the count beside it; the drill's time big at the
+    /// bottom (2700-2708 in the box 7), START EXIT left of it once named.
+    /// shortcut: the screen's entrance is left out, the cursor's colour by eye; upgrade from 0x24F108's draw.
     #[allow(clippy::too_many_arguments)]
     fn draw_training_results(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (player, time_done): (usize, u32), place: Option<usize>, entry: Option<&Entry>, frame: u32) {
         let a = &self.a;
@@ -3316,15 +3315,14 @@ impl Front {
             fr(id, Look { color: (id == 3).then_some(Mode::Training.scheme()[1]), wide: self.wide, ..Look::default() });
         }
         fr(6, Look::default());
-        glyphs(painter, v, art, &a.root, &self.hud, "TRAINING", 23, (Some(479.0), 11.0), 0.52, Color32::WHITE);
-        // (the bottom box, purple: PCSX2)
-        painter.rect_filled(egui::Rect::from_min_max(at(v, 32.0, 373.0), at(v, 607.0, 428.0)), 0.0, Color32::from_rgba_unmultiplied(70, 45, 130, 150));
+        glyphs(painter, v, art, &a.root, &self.hud, "TRAINING", 23, (Some(480.0), 12.5), 0.52, Color32::WHITE);
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
         let pic = |id: i32| l.nodes.get(&id).map(|n| n.image);
         s(2005, Look::default());
+        s(7, Look::default());
         let records = self.progress.training_of(player);
         let cell = CELL_ROSTER.iter().position(|&c| c == Some(player)).unwrap_or(9);
-        let big = |d: u32| pic(2800 + d as i32 % 10);
+        let face = BLOCK.get(player).and_then(|&b| BLOCK_FACE.get(b as usize)).copied().unwrap_or(8);
         let clock = |f: u32| {
             let f = f.min(99 * 3600 + 59 * 60 + 59);
             let (m, sec, cs) = (f / 3600, f / 60 % 60, f % 60 * 100 / 60);
@@ -3337,15 +3335,10 @@ impl Front {
                 s(2000 + 100 * k as i32 + id, Look::default());
             }
             s(2020, Look { dy, ..Look::default() });
-            if let Some(n) = l.nodes.get(&2020) {
-                let (x, y) = (320.0 + n.m[3][0], 224.0 - n.m[3][1] - 448.0 + dy);
-                sprite_picture(painter, v, art, &a.root, &a.select, 3 + cell as i32, [x - 26.0, y - 24.0, x + 26.0, y + 24.0]);
-                // (its name plate under it in blue, PCSX2)
-                if let Some(plate) = self.hud["plate_of_roster"][player].as_u64().and_then(|k| self.hud["plates"][k as usize]["file"].as_str()) {
-                    let q = [[x - 58.0, y + 15.0], [x + 58.0, y + 15.0], [x - 58.0, y + 33.0], [x + 58.0, y + 33.0]];
-                    quad(painter, v, art, &a.root, Some((plate, [128.0, 18.0])), q, [0.0, 0.0, 128.0, 18.0], [70.0, 60.0, 255.0], 1.0, "alpha");
-                }
-            }
+            // (the portraits by the select's cells, the plates as the records page's 7 on, KUMA's first)
+            s(2021, Look { dy, image: Some(5 + cell as i32), ..Look::default() });
+            s(2022, Look { dy, image: Some(if face == 0 { 32 } else { face_plate(face) + 7 }), ..Look::default() });
+            s(2030, Look { dy, ..Look::default() });
             // (the time's digits at 2047, 2046 | 2045, 2044 | 2043, 2042 from the left, its colons 2041 / 2040)
             // (the small digits: 0 the time nodes' own, 1-9 2500-2508's)
             let small = |d: u32| if d == 0 { pic(2042) } else { pic(2499 + d as i32) };
@@ -3358,12 +3351,13 @@ impl Front {
                 (Some(e), Some(p)) if p == k => e.shown(),
                 _ => name.clone(),
             };
-            // (the initials: the rank's letters 2600-2625 in blue, PCSX2)
+            // (the initials: the rank's letters 2600-2625, the digits the time's)
             for (j, c) in shown.chars().enumerate().take(3) {
-                if c.is_ascii_uppercase() {
-                    s(2050, Look { dx: 24.0 * j as f32, dy, image: pic(2600 + c as i32 - 'A' as i32), color: Some(INITIALS_BLUE), ..Look::default() });
+                let image = if c.is_ascii_uppercase() { pic(2600 + c as i32 - 'A' as i32) } else { c.to_digit(10).and_then(small) };
+                if image.is_some() {
+                    s(2050, Look { dx: 24.0 * j as f32, dy, image, ..Look::default() });
                 } else {
-                    // (the page has pictures for the letters alone)
+                    // (no picture of the page's own)
                     let [r, g, b, _] = INITIALS_BLUE.map(|k| (k * 510.0) as u8);
                     glyphs(painter, v, art, &a.root, &self.hud, &c.to_string(), 24, (Some(532.0 + 24.0 * j as f32), 134.0 + dy), 0.7, Color32::from_rgb(r, g, b));
                 }
@@ -3371,23 +3365,21 @@ impl Front {
             if let (Some(e), Some(p)) = (entry, place)
                 && p == k
             {
-                // (the letter set now underlined in orange, the count small right of the initials)
-                let x = 532.0 + 24.0 * (e.letters.len() - 1) as f32;
-                painter.rect_filled(egui::Rect::from_min_max(at(v, x - 10.0, 142.0 + dy), at(v, x + 10.0, 145.0 + dy)), 0.0, Color32::from_rgb(255, 150, 0));
-                glyphs(painter, v, art, &a.root, &self.hud, &format!("{}", e.left / 60), 23, (Some(609.0), 134.0 + dy), 0.4, Color32::WHITE);
+                // (the letter set now over an orange bar, its light going round as the records scene's; the count right)
+                let dx = 24.0 * (e.letters.len() - 1) as f32;
+                let light = ((frame as f32 * std::f32::consts::PI / 30.0).sin() + 1.0) / 2.0;
+                let bar = egui::Rect::from_min_max(at(v, 520.0 + dx, 141.5 + dy), at(v, 543.0 + dx, 147.5 + dy));
+                painter.rect_filled(bar, 0.0, Color32::from_rgb(235, 150, 24).gamma_multiply(light));
+                self.text(painter, v, art, &(e.left / 60).to_string(), 594.0, 124.0 + dy);
             }
         }
-        // the drill's time big at the bottom right (PCSX2: mm:ss:cc from x 413 to 597, 400 down), its colons the small ones
+        // the drill's time big at the bottom right
         let time = place.and_then(|p| records.get(p)).map_or(time_done, |r| r.0);
-        let (x0, y0) = l.nodes.get(&2800).map_or((0.0, 0.0), |n| (320.0 + n.m[3][0], 224.0 - n.m[3][1] - 448.0));
-        let c = clock(time);
-        for (k, ch) in [Some(c[0]), Some(c[1]), None, Some(c[2]), Some(c[3]), None, Some(c[4]), Some(c[5])].into_iter().enumerate() {
-            let x = 425.0 + 23.0 * k as f32;
-            match ch {
-                Some(d) => s(2800, Look { dx: x - x0, dy: 400.0 - y0, image: big(d), ..Look::default() }),
-                None => s(2040, Look { dx: x - 320.0 - 126.0, dy: 400.0 - 131.0, sy: Some(1.3), ..Look::default() }),
-            }
+        for (d, id) in clock(time).into_iter().zip([2708, 2707, 2706, 2705, 2704, 2703]) {
+            s(id, Look { image: pic(2800 + d as i32), ..Look::default() });
         }
+        s(2701, Look::default());
+        s(2700, Look::default());
         if entry.is_none() && frame % 80 < 60 {
             self.text(painter, v, art, "\u{f0}v EXIT", 134.0, 391.0);
         }
@@ -3907,6 +3899,13 @@ impl Front {
             let teams = [[18, 3, 12, 9], [0, 1, 6, 5]].map(|t| t.to_vec());
             let battles = vec![(18, 0, Some(1)), (3, 0, Some(1)), (12, 0, Some(1)), (9, 0, Some(0)), (9, 1, Some(1))];
             self.screen = Screen::TeamResults { teams, battles, frame: 0, scroll: (0, 0), leave: None };
+            return;
+        }
+        if which == 4 {
+            return self.training_done(8, 3342);
+        }
+        if which == 5 {
+            self.screen = Screen::Results { player: 8, wins: 1, time: 1860, place: Some(0), frame: 0 };
             return;
         }
         let mode = if which == 1 { Mode::TimeAttack } else { Mode::Arcade };
@@ -6205,19 +6204,19 @@ impl Front {
             let n = t[k / 2];
             s(id, Look { image: digit(if k % 2 == 0 { n % 10 } else { n / 10 }), ..Look::default() });
         }
-        // n WINS (the small letters W I N S, the digits' units at the panel's right; PCSX2 t4eng27: WIN right-aligned
-        // where WINS ends)
+        // n WINS (the small letters W I N S, the digits' units at the panel's right; its nodes' places 69 right, WIN
+        // in the last three: PCSX2 t4eng25 end/, t4eng28 y0)
         let small = |d: usize| pic([2045, 2500, 2501, 2502, 2503, 2504, 2505, 2506, 2507, 2508][d % 10]);
         let mut n = wins;
         for k in 0..3 {
             if k == 0 || n != 0 {
-                s(2045, Look { dx: 141.0 - 252.0 - 22.0 * k as f32, image: small(n), ..Look::default() });
+                s(2045, Look { dx: 142.0 - 252.0 - 22.0 * k as f32, image: small(n), ..Look::default() });
             }
             n /= 10;
         }
         let letters = if wins == 1 { &[2040, 2041, 2042][..] } else { &[2040, 2041, 2042, 2043][..] };
         for (k, &id) in letters.iter().enumerate() {
-            let x = [186.0, 207.0, 221.0, 238.0][k] + if wins == 1 { 17.0 } else { 0.0 };
+            let x = [184.0, 201.0, 217.0, 238.0][k + 4 - letters.len()];
             s(id, Look { dx: x - l.nodes.get(&id).map_or(0.0, |n| n.m[3][0]), ..Look::default() });
         }
         // a placed run's rank at the panel's left (nodes 2010-2013: PCSX2 t4eng27's "1 ST"), its suffix's letters the
@@ -6266,7 +6265,6 @@ impl Front {
     /// TEAM BATTLE's select (file 1394, PCSX2 t4eng27): the team's slots on the left (a slot a member, the one to pick
     /// lit, a picked one its portrait); while its size is set, the row 1-8 (the size in orange) and "n PLAYERS ON TEAM"
     /// in blue.
-    /// shortcut: the row's underline (nodes 1260 / 1261, sized by the code) is left out; upgrade from the scene's draw
     /// A side's team (`k`: P2's nodes 10 or 20 on, its lines 432 right).
     #[allow(clippy::too_many_arguments)]
     fn draw_team_pick(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, t: &TeamPick, side: Side, k: usize, frame: u32) {
@@ -6287,7 +6285,7 @@ impl Front {
         }
         // (the digits' pictures: 1-7 are 104-110, 8 is 100)
         let digit = |n: usize| if n == 8 { 100 } else { 103 + n as i32 };
-        s(1262 + o, Look::default());
+        (1260..1263).for_each(|id| s(id + o, Look::default()));
         for n in 1..=8 {
             let color = (n == t.count).then_some([0.78, 0.38, 0.0, 0.5]);
             s(1270 + o + n as i32, Look { color, ..Look::default() });
@@ -6297,11 +6295,11 @@ impl Front {
         let x = |id: i32| l.nodes.get(&id).map_or(0.0, |n| n.m[3][0]);
         let y = |id: i32| l.nodes.get(&id).map_or(0.0, |n| n.m[3][1]);
         s(1200 + o / 2, Look { image: Some(digit(t.count)), ..blue });
-        s(1201, Look { dx: ox - 212.0 - x(1201), dy: y(1201) + 137.0, ..blue });
+        s(1201, Look { dx: ox - 216.0 - x(1201), dy: y(1201) + 137.0, ..blue });
         if t.count > 1 {
             s(1202 + o / 2, blue);
         }
-        s(1203, Look { dx: ox - 218.0 - x(1203), dy: y(1203) + 161.0, ..blue });
+        s(1203, Look { dx: ox - 216.0 - x(1203), dy: y(1203) + 155.0, ..blue });
     }
 
     /// A records page's rows (0x1FDA68): portrait, value, name. TIME ATTACK's and GREATEST SURVIVORS' each open
