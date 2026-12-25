@@ -2357,6 +2357,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kumite_assets"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2371,6 +2372,7 @@ dependencies = [
 [[package]]
 name = "kumite_fs"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "wasm-bindgen",
  "web-sys",
@@ -2379,6 +2381,7 @@ dependencies = [
 [[package]]
 name = "kumite_net"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "anyhow",
  "async-compat",
@@ -2400,6 +2403,7 @@ dependencies = [
 [[package]]
 name = "kumite_pak"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "anyhow",
  "serde",
@@ -2410,6 +2414,7 @@ dependencies = [
 [[package]]
 name = "kumite_render"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2425,6 +2430,7 @@ dependencies = [
 [[package]]
 name = "kumite_sdk"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2437,6 +2443,7 @@ dependencies = [
 [[package]]
 name = "kumite_settings"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "anyhow",
  "kumite_render",
@@ -2452,6 +2459,7 @@ dependencies = [
 [[package]]
 name = "kumite_view"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "bytemuck",
  "glam",
@@ -3260,6 +3268,7 @@ dependencies = [
 [[package]]
 name = "ok_pak_assets"
 version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_pak_common?branch=main#d353251d5b4e4159ea3942187f6139f91fb60688"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3278,6 +3287,7 @@ dependencies = [
 [[package]]
 name = "ok_pak_common"
 version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_pak_common?branch=main#d353251d5b4e4159ea3942187f6139f91fb60688"
 dependencies = [
  "anyhow",
  "glam",
@@ -3317,6 +3327,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken3_converter"
 version = "0.3.0"
+source = "git+https://github.com/openkumite/ok_tekken3_converter?branch=main#fcbf96d852d655a7bedc58c94d00348ea2cfd931"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3333,6 +3344,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken4_converter"
 version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_tekken4_converter?branch=main#078df78cdd331177f8ad716d7bd8bf81e8676361"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -3364,6 +3376,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken_tag_converter"
 version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_tekken_tag_converter?branch=main#f64c4ee8b4657531dcccefbddd6e3730fbb33923"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
