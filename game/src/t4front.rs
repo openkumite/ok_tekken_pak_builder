@@ -179,8 +179,11 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
 /// texels `uv`, the GS's colour (128 = 1.0), alpha and blend.
 #[allow(clippy::too_many_arguments)]
 fn quad(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, file: Option<(&str, [f32; 2])>, q: [[f32; 2]; 4], uv: [f32; 4], rgb: [f32; 3], alpha: f32, blend: &str) {
+    // (the GS brightens a texel up to twice, a vertex colour here to its own at most: such a picture is brightened itself)
+    // shortcut: "alpha" ones only; an additive one stops at the texel's own colour
+    let bright = if blend == "alpha" { rgb.map(|k| k.clamp(128.0, 255.0) as u8) } else { [128; 3] };
     let (tex, size) = match file {
-        Some((f, size)) => match art.pic_linear(&root.join(f).to_string_lossy()) {
+        Some((f, size)) => match art.pic_bright(&root.join(f).to_string_lossy(), bright) {
             Some((t, _)) => (Some(t), size),
             None => return,
         },
@@ -2011,8 +2014,8 @@ const DISPLAY_REACH: [i32; 2] = [32, 16];
 /// DEFAULT / HOLD.
 const GAME_DIFFICULTY_PICS: [i32; 5] = [20, 12, 21, 23, 22];
 const GAME_DIGIT_PICS: [i32; 10] = [14, 26, 13, 27, 28, 29, 15, 30, 31, 32];
-/// The changed values' colour (by eye on PCSX2: yellow; DEFAULT's green the layout's).
-const CHANGED: [f32; 4] = [0.78, 0.78, 0.0, 0.4];
+/// The changed values' colour (measured on PCSX2 t4eng33: 255, 198, 0; DEFAULT's green the layout's).
+const CHANGED: [f32; 4] = [0.784, 0.392, 0.0, 0.5];
 
 /// The rewards a character's first ARCADE / TIME ATTACK clear gives, the first not given yet (0x1EC530: table
 /// 0x310720, each a list of (block, costumes) opened in the save's +0x60): Jin, Violet, Nina, Lei, Bryan, Julia, Kuma and
@@ -2484,7 +2487,7 @@ const ROW_HELP: [[usize; 5]; 3] = [[0, 1, 2, 20, 21], [22, 23, 24, 34, 35], [36,
 /// CHARACTER SELECT's and RETURN's question: its help lines (NO first), its YES and NO nodes.
 const PRACTICE_ASK: [([usize; 2], [i32; 2]); 2] = [([58, 59], [526, 527]), ([60, 61], [528, 529])];
 /// The values' colours (0x26E550's): the first one of each setting green, the others orange.
-const VALUE: [f32; 4] = [0.0, 0.784, 0.0, 0.5];
+const VALUE: [f32; 4] = [0.0, 0.784, 0.0, 0.4];
 const ALTERED: [f32; 4] = [0.784, 0.251, 0.0, 0.8];
 const LIST_ROWS: usize = 4;
 
@@ -3565,7 +3568,7 @@ impl Front {
             return self.draw_fight_pause(painter, v, art, p, grown);
         }
         let l = &a.freestyle;
-        // (0x2700C8: the title in from x -204 and the help's box grown over 8 frames, a row a frame from the 6th, its line
+        // (0x2700C8: the title in from x -204 to -68 and the help's box grown over 8 frames, a row a frame from the 6th, its line
         // from the bottom up, the rest at the end)
         let come = p.intro.min(8) as f32 / 8.0;
         // (the other modes' titles and row 3's labels stand off the screen till they replace FREESTYLE's)
@@ -3575,7 +3578,7 @@ impl Front {
             s(l, id, Look { dx: px - x + dx, dy: py - y, ..look });
         };
         let label = |r: usize| if r == 3 { [203, 210, 211][mode] } else { 200 + r as i32 };
-        let dx = (-204.0 - l.nodes.get(&5).map_or(0.0, |n| n.m[3][0])) * (1.0 - come);
+        let dx = -204.0 + 136.0 * come - l.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
         put([5, 11, 12][mode], 5, dx, Look::default());
         s(l, 7, Look { sy: Some(come), ..Look::default() });
         if p.intro < PAUSE_INTRO {
@@ -3598,7 +3601,8 @@ impl Front {
         for (k, b) in [1, 2, 8, 9].iter().enumerate() {
             s(l, 400 + k as i32, Look { alpha: Some(if *b == p.cursor { 1.0 } else { 0.6 }), ..Look::default() });
         }
-        if let Some(arrow) = l.nodes.get(&300) {
+        // (a row with its square has no arrow: PCSX2 t4eng27)
+        if let Some(arrow) = l.nodes.get(&300).filter(|_| SETTING_ROWS.contains(&p.cursor)) {
             s(l, 300, Look { dy: -(sep_y(p.cursor) + 11.0) + arrow.m[3][1], ..Look::default() });
         }
         let mut help = [0, 1, 2, 8, 9].iter().position(|&r| r == p.cursor).map_or(0, |k| ROW_HELP[mode][k]);
@@ -3637,8 +3641,8 @@ impl Front {
         let node = |id: i32| l.nodes.get(&id).map_or([0.0; 2], |n| [n.m[3][0], n.m[3][1]]);
         let ready = p.intro >= PAUSE_INTRO;
         let pulse = ((p.frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
-        // (0x273AB8: from x -204)
-        let dx = (-204.0 - node(5)[0]) * (1.0 - grown);
+        // (0x273AB8, 0x273C40: from x -204 to -68)
+        let dx = -204.0 + 136.0 * grown - node(5)[0];
         if p.how {
             let down = 896.0;
             s(3005, Look { dx, dy: -down, ..Look::default() });
@@ -6000,11 +6004,13 @@ impl Front {
         }
         s(l, 7, Look { sy: Some(f21), ..Look::default() });
         let title_x = l.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
-        s(l, 5, Look { dx: title_x * f21 - 204.0 * f22 - title_x, ..Look::default() });
+        // (OPTIONS and its pages end 4 right of their layout's place, 0x279E24)
+        let end = if a.options.iter().any(|o| std::ptr::eq(o, l)) { -68.0 } else { title_x };
+        s(l, 5, Look { dx: end * f21 - 204.0 * f22 - title_x, ..Look::default() });
     }
 
     /// OPTIONS (file 1403: its rows, bullets and help lines 0..6) and GAME OPTIONS / SOUND OPTIONS (1404 / 1405: the
-    /// cursor's arrow, each row's value in green, changed ones in yellow, the help line of the value): the cursor's
+    /// cursor's arrow, each row's value in green, changed ones in gold, the help line of the value): the cursor's
     /// label orange, its bar pulsing (pi / 40 a frame, as MODE SELECT's).
     #[allow(clippy::too_many_arguments)]
     fn draw_options(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, page: usize, cursor: usize, (open, frame): (u32, u32), ask: Option<bool>) {
