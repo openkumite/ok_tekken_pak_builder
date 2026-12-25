@@ -842,8 +842,12 @@ pub const FORCE_STAGES: [(usize, Option<usize>); 4] = [(12, None), (13, Some(11)
 const FORCE_MASKS: [u8; 4] = [3, 3, 3, 2];
 /// 0x1E33B0's list for the CPU's side (0x30FE10: all but Kuma, Heihachi and Kazuya).
 const FORCE_POOL: [usize; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 16, 17];
-/// The run's clear (ALL STAGE CLEAR, about 12 s).
-const FORCE_ALL_FRAMES: u32 = 720;
+/// ALL STAGE CLEAR (0x2649E8's states 15 to 24): a line each 32 frames after the first 31 (its title, the four stages, the
+/// total), 1801 frames more; then black over 33 frames, gone after 60.
+const FORCE_LINE: u32 = 32;
+const FORCE_TOTAL: u32 = 31 + 5 * FORCE_LINE;
+const FORCE_ALL_FRAMES: u32 = FORCE_TOTAL + 1801;
+const FORCE_LEAVE: u32 = 60;
 /// The clear's points a count of each (0x2DECF8: a second left, a percent of life, then an item of each kind: LIFE UP
 /// small, medium, large, CHARGE, BONUS).
 const FORCE_POINTS: [u32; 7] = [100, 100, 10, 30, 50, 100, 7650];
@@ -1724,6 +1728,7 @@ enum Screen {
     ForceAll {
         place: Option<usize>,
         frame: u32,
+        leave: Option<u32>,
     },
     /// TEKKEN FORCE's ending over its scene (0x263F90, `place` the records' then): its state (+0x1D865A8) and count
     /// (+0x1D865AC), the roll's lines ([`Front::force_roll`]) and the next one, the lines up (x, y, text) and the gap
@@ -5453,7 +5458,7 @@ impl Front {
             // (0x2649E8's states: 1 / 2 the camera's 66 and 20 frames, 3 STAGE n CLEAR 32, 4.. 10 a count a frame of the
             // seconds left, the life percent and each item kind, 11 frames after each; 11 the TOTAL's 12; 12 ADVANCE TO
             // THE NEXT STAGE 302 or START; 13 the fade's 10; START from 3 to 11 counts all at once (14))
-            Screen::ForceClear { left, got, state, frame, .. } => {
+            Screen::ForceClear { stage, left, got, state, frame, .. } => {
                 let mut next = false;
                 let wait = |frame: &mut u32, n: u32| {
                     *frame += 1;
@@ -5477,6 +5482,9 @@ impl Front {
                         4..=10 => {
                             let k = usize::from(*state - 4);
                             if left[k] > 0 {
+                                if left[k] % 2 == 1 {
+                                    se.push(0xB7);
+                                }
                                 left[k] -= 1;
                                 got[k] += 1;
                             } else if wait(frame, 10) {
@@ -5484,6 +5492,8 @@ impl Front {
                             }
                         }
                         12 if *frame < 301 && !start => *frame += 1,
+                        // (the last stage's: on to ALL STAGE CLEAR at once)
+                        12 if *stage + 1 >= FORCE_STAGES.len() => (next, *state) = (true, 14),
                         12 => (*state, *frame) = (13, 10),
                         13 => {
                             *frame = frame.saturating_sub(1);
@@ -5512,15 +5522,26 @@ impl Front {
                             let place = self.progress.force_record(player, score).then(|| self.force_place(player)).flatten();
                             self.progress.stages |= 1 << HON_MARU;
                             self.saved = Some(self.progress.clone());
-                            self.screen = Screen::ForceAll { place, frame: 0 };
+                            self.screen = Screen::ForceAll { place, frame: 0, leave: None };
                         }
                         None => self.mode_select(),
                     }
                 }
             }
-            Screen::ForceAll { place, frame } => {
-                *frame += 1;
-                if *frame >= FORCE_ALL_FRAMES {
+            Screen::ForceAll { place, frame, leave } => {
+                // (START: all the lines at once, then on)
+                match leave {
+                    Some(n) => *n += 1,
+                    None if start && (31..FORCE_TOTAL).contains(frame) => *frame = FORCE_TOTAL,
+                    None if start && *frame >= FORCE_TOTAL || *frame >= FORCE_ALL_FRAMES => *leave = Some(0),
+                    None => {
+                        *frame += 1;
+                        if *frame <= FORCE_TOTAL && *frame % FORCE_LINE == 31 {
+                            se.push(9);
+                        }
+                    }
+                }
+                if leave.is_some_and(|n| n >= FORCE_LEAVE) {
                     // (0x263E38: the ending, its song STAFF ROLL, 0x223838(0x12))
                     let place = *place;
                     // The US pack and older packs have no ending scene. Preserve the
@@ -5662,7 +5683,7 @@ impl Front {
             Screen::ForceClear { state: 13, .. } => Some(10),
             Screen::TeamResults { leave: Some(_), .. } => Some(10),
             Screen::TimeResults { leave: Some(_), .. } => Some(30),
-            Screen::ForceAll { frame, .. } if frame + 30 >= FORCE_ALL_FRAMES => Some(30),
+            Screen::ForceAll { leave: Some(_), .. } => Some(30),
             Screen::ForceEnd { state: 8, .. } => Some(60),
             _ => None,
         }
@@ -5698,7 +5719,7 @@ impl Front {
             Screen::Vs { .. } => self.draw_vs(painter, v, art),
             Screen::Continue { .. } | Screen::StoryStep | Screen::Challenger { .. } => {}
             Screen::ForceClear { stage, left, got, state, frame, .. } => self.draw_force_clear(painter, v, art, *stage, (*left, *got), (*state, *frame)),
-            Screen::ForceAll { place, frame } => self.draw_force_all(painter, v, art, *place, *frame),
+            Screen::ForceAll { place, frame, leave } => self.draw_force_all(painter, v, art, *place, *frame, *leave),
             Screen::ForceEnd { state, lines, dim, black, .. } => self.draw_force_end(painter, v, art, *state, lines, *dim, *black),
             Screen::Results { player, wins, time, place, frame } => self.draw_results(painter, v, art, *player, (*wins, *time), *place, *frame),
             Screen::TeamResults { teams, battles, frame, scroll, leave } => self.draw_team_results(painter, v, art, teams, battles, (*frame, *scroll, *leave)),
@@ -6733,10 +6754,11 @@ impl Front {
 
     /// TEKKEN FORCE's ALL STAGE CLEAR (PCSX2 t4force1): the header, each stage's total, the score, NEW RECORD! or
     /// RANK IN! when placed.
-    fn draw_force_all(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, place: Option<usize>, frame: u32) {
+    fn draw_force_all(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, place: Option<usize>, frame: u32, leave: Option<u32>) {
         self.force_header(painter, v, art);
         let Some(r) = self.force.as_ref() else { return };
-        let shown = (frame / 60) as usize;
+        // (its title, then the lines under it)
+        let Some(shown) = ((frame + 1) / FORCE_LINE).checked_sub(1).map(|n| n as usize) else { return };
         self.force_title(painter, v, art, "ALL STAGE CLEAR", (112.0, 104.6), 3);
         for (k, t) in r.totals.iter().enumerate().take(shown) {
             self.force_line(painter, v, art, &format!("STAGE {}: {t}", k + 1), (182.2, 144.0 + 40.0 * k as f32), Color32::WHITE);
@@ -6749,6 +6771,7 @@ impl Front {
                 self.force_line(painter, v, art, text, (x, 344.4), text_colour((frame / 2 % 8) as u8));
             }
         }
+        fill(painter, v, [0, 0, 0], leave.map_or(0.0, |n| (n as f32 / 33.0).min(1.0)));
     }
 
     /// TEKKEN FORCE's ending (0x263F90): the black under the text (0x252338 128 till state 6, then 0x252270's 900 frames
@@ -8109,8 +8132,15 @@ mod tests {
         assert_eq!(f.fighter_name(13), Some("HEIHACHI"));
         let expected = f.force.as_ref().unwrap().player;
         f.a.ending = Default::default();
-        f.screen = Screen::ForceAll { place: Some(0), frame: FORCE_ALL_FRAMES - 1 };
-        f.step([Pad::default(); 2], true);
+        f.screen = Screen::ForceAll { place: Some(0), frame: 40, leave: None };
+        // (START: the lines at once; START again: on, after the black)
+        let start = Pad { start: true, ..Pad::default() };
+        for pad in [start, Pad::default(), start] {
+            f.step([pad, Pad::default()], true);
+            assert!(matches!(f.screen, Screen::ForceAll { frame: FORCE_TOTAL.., .. }));
+        }
+        assert_eq!(f.music_out(), Some(30));
+        (0..FORCE_LEAVE).for_each(|_| f.step([Pad::default(); 2], true));
         assert!(matches!(f.screen, Screen::Records { player, place: Some(0), entry: Some(_), page: FORCE_PAGE, .. } if player == expected));
         assert!(f.force.is_none());
     }
