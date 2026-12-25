@@ -1135,6 +1135,10 @@ pub struct VsExtra {
     pub bench: Option<[(usize, usize); 2]>,
     /// Tekken Tag: the run's mode and fight number.
     pub stage: Option<(u32, u32)>,
+    /// Tekken Tag: the sides that fight without a partner.
+    pub solo: [bool; 2],
+    /// Tekken Tag's TEAM BATTLE: the teams' faces.
+    pub faces: [Vec<crate::ttt::VsFace>; 2],
 }
 
 /// Where a movie leads.
@@ -1397,7 +1401,7 @@ impl Screen {
 
     /// A Tekken Tag screen over the last fight's arena, its HUD not drawn: SURVIVAL RESULTS, the rankings (screen 7).
     pub fn ttt_over_arena(&self) -> bool {
-        matches!(self, Screen::Ttt(f) if matches!(f.page, crate::ttt::Page::NameEntry { .. } | crate::ttt::Page::Records { attract: true, .. } | crate::ttt::Page::SurvivalResults { .. }))
+        matches!(self, Screen::Ttt(f) if matches!(f.page, crate::ttt::Page::NameEntry { .. } | crate::ttt::Page::Records { attract: true, .. } | crate::ttt::Page::SurvivalResults { .. } | crate::ttt::Page::TeamResults { .. }))
     }
 
     /// the extra levels' list with the cursor on a stage.

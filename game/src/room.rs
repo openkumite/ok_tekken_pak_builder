@@ -181,7 +181,8 @@ impl MatchSetup {
             MatchSetup::Ttt(r) => {
                 r.teams.iter().all(|t| t.len() == 2 && t.iter().all(|&p| pick(p)))
                     && r.ladder.is_empty()
-                    && (r.fight, r.member, r.health, r.carry) == (0, [0; 2], [None; 2], [None; 2])
+                    && (r.fight, r.health, r.carry) == (0, [None; 2], [None; 2])
+                    && r.battle == Default::default()
                     && r.options.iter().all(|&o| o < 8)
             }
         }

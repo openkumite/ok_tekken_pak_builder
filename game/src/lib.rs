@@ -1936,6 +1936,7 @@ impl App {
         });
         if let Some(run) = &ttt {
             info.stage = run.stage_number();
+            info.team = run.team();
             info.time_base = run.timed().then_some(run.frames);
             info.partners = run.bench().map(|b| b.map(|p| self.roster.characters.get(p.0).map_or_else(String::new, |c| c.name.clone())));
         }
@@ -4999,12 +5000,13 @@ impl App {
                 })
             });
             let mut progress = ttt::progress();
-            let next = run.after(&d, &self.roster, &mut progress, winner, health, max, tag, self.hud.run_frames(), &mut self.seed);
+            let active = f.teams.as_deref().map_or([0; 2], |t| [t[0].active, t[1].active]);
+            let next = run.after(&d, &self.roster, &mut progress, winner, health, max, tag, active, self.hud.run_frames(), &mut self.seed);
             ttt::set_progress(progress.clone());
             self.records.ttt = progress;
             self.records.save();
             // (CONTINUE? over the fight's scene and HUD, which keep running)
-            let over_fight = matches!(next, ttt::Next::Screen(ttt::Page::Continue { .. } | ttt::Page::NameEntry { .. } | ttt::Page::SurvivalResults { .. }));
+            let over_fight = matches!(next, ttt::Next::Screen(ttt::Page::Continue { .. } | ttt::Page::NameEntry { .. } | ttt::Page::SurvivalResults { .. } | ttt::Page::TeamResults { .. }));
             if over_fight {
                 self.fight = Some(fight);
             } else {
@@ -6941,7 +6943,9 @@ impl App {
         let force = (setup.mode == Mode::Force).then(|| self.force.as_ref().map(|r| r.card())).flatten();
         let bench = self.ttt_run.as_ref().and_then(|r| r.bench());
         let stage = self.ttt_run.as_ref().map(|r| r.card());
-        let extra = Box::new(menu::VsExtra { humans, teams, force, bench, stage });
+        let solo = self.ttt_run.as_ref().map(|r| r.solo()).unwrap_or_default();
+        let faces = self.ttt_run.as_ref().map(|r| r.faces()).unwrap_or_default();
+        let extra = Box::new(menu::VsExtra { humans, teams, force, bench, stage, solo, faces });
         self.screen = Some(Screen::Versus { setup, ladder, frame: 0, number, extra });
     }
 
