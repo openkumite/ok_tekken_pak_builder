@@ -1153,6 +1153,17 @@ impl T4Fight {
         })
     }
 
+    /// Where a body falls or is thrown (m): the hips of each fighter in a move of +0x28 bit 5 (requirement 0x68).
+    pub fn falls(&self) -> Vec<Vec3> {
+        let f = self.shown();
+        let mut out: Vec<Vec3> = (0..2).filter(|&k| self.lists[k].word(f.p[k].mv, 10).unwrap_or(0) & 0x20 != 0).map(|k| self.hips()[k]).collect();
+        if let Some(b) = &self.brawl {
+            let mates = (0..2).map(|k| (&b.melee.actors[2 * k + 1], &b.mates.lists[k]));
+            out.extend(mates.filter(|(a, l)| l.word(a.mv, 10).unwrap_or(0) & 0x20 != 0).map(|(a, _)| Vec3::from(a.hips) / tekken::UNITS));
+        }
+        out
+    }
+
     /// What hides the sun's flare (m, 0x241370): each fighter in play's hips and the middle of its chest and crown.
     pub fn sun_blockers(&self) -> Vec<Vec3> {
         let shown = (0..2).filter(|&k| !self.hidden[k]);

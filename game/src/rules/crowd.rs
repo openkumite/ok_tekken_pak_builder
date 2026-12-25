@@ -20,6 +20,24 @@ struct Step {
     frames: i16,
 }
 
+/// The arena and the motions of Underground's spectators who react (Tekken 4's move list of type 4, kind 11): each one's
+/// idle motions, the one of them (move 5) that no cheer breaks, the cheers (moves 17, 18) and the flinch (move 23) with
+/// its reach (m).
+const UNDERGROUND: u16 = 208;
+const IDLE: [usize; 7] = [2002, 2004, 2006, 2008, 2010, 2012, 2013];
+const RAPT: usize = 2004;
+const CHEER: [usize; 2] = [2016, 2017];
+const FLINCH: usize = 2022;
+const REACH: f32 = 0.7;
+/// How far back the flinch takes them (m), its last frame's root.
+const RECOIL: f32 = 1.5;
+
+/// What a person of arena `stage` with these motions plays besides them.
+pub fn reactions(stage: u16, motions: &[u64]) -> impl Iterator<Item = u64> + use<> {
+    let reacts = stage == UNDERGROUND && motions.iter().any(|&m| IDLE.contains(&(m as usize)));
+    CHEER.into_iter().chain([FLINCH]).filter(move |_| reacts).map(|m| m as u64)
+}
+
 /// A person's script and where it is in it.
 #[derive(Clone)]
 pub struct Walker {
@@ -122,6 +140,22 @@ impl Walker {
         (self.pos, self.turn) = (self.at, 0.0);
     }
 
+    /// Underground's spectators (Tekken 4): the crowd cheers now, bodies fall at `falls` (m). Then back to its script.
+    /// shortcut: the PS2 then picks one of its idle motions again; ours goes on with its own
+    pub fn react(&mut self, cheer: bool, falls: &[Vec3]) {
+        let has = |m: usize| self.frames.contains_key(&(self.model, m));
+        if self.gone || self.wait > 0 || self.motion == FLINCH || !has(FLINCH) {
+            return;
+        }
+        let near = |at: &Vec3| (*at - self.pos).with_y(0.0).length() <= REACH;
+        if falls.iter().any(near) {
+            (self.motion, self.frame) = (FLINCH, 0);
+        } else if cheer && self.motion != RAPT && !CHEER.contains(&self.motion) {
+            let k = (self.rand() >> 16 & 1) as usize;
+            (self.motion, self.frame) = (CHEER[k], 0);
+        }
+    }
+
     /// The PS2's rand() (0x40FBD0).
     fn rand(&mut self) -> u32 {
         self.seed = self.seed.wrapping_mul(0x41C6_4E6D).wrapping_add(0x3039);
@@ -191,6 +225,13 @@ impl Walker {
 
     /// Its motion ended (0x3D8D38 decides, 0x3D8E30 does it).
     fn end(&mut self) {
+        if self.motion == FLINCH {
+            // (a new motion goes on from where the hips are, as a fighter's: 0x183514)
+            self.at -= glam::Quat::from_rotation_y((self.heading + self.turn).to_radians()) * Vec3::Z * RECOIL;
+        }
+        if self.motion == FLINCH || CHEER.contains(&self.motion) {
+            return self.restart();
+        }
         let scripted = !self.script.is_empty();
         let (repeat, back, n) = match self.script.get(self.step) {
             Some(s) => (s.repeat, s.back, s.motions.len()),
@@ -340,6 +381,30 @@ mod tests {
         // (no spot in area 2: it stays, facing the fight there)
         w.stand(2, Vec3::new(20.0, 0.0, 0.0));
         assert_eq!(w.now().map(|n| (n.2, n.3)), Some((Vec3::new(8.0, 0.0, 0.0), 90.0)));
+    }
+
+    #[test]
+    fn undergrounds_spectators_cheer_and_flinch() {
+        let motions = [2006, 2018];
+        assert_eq!(reactions(208, &motions[..1]).collect::<Vec<_>>(), [2016, 2017, 2022]);
+        assert_eq!(reactions(208, &motions[1..]).count() + reactions(200, &motions).count(), 0);
+        let p = json!({"at": [5.0, 0.0, 0.0], "heading": 0.0, "motions": [2006], "wait": [0, 0], "start": [0, 0], "repeat": -1, "script": []});
+        let mut w = Walker::new(&p, &json!({}), &json!([]), 1);
+        w.frames = [((0, 2006), 9), ((0, 2016), 4), ((0, 2017), 4), ((0, 2022), 4)].into();
+        w.react(false, &[Vec3::new(5.0, 2.0, 0.8)]);
+        assert_eq!(w.motion, 2006, "too far");
+        w.react(true, &[]);
+        assert!(CHEER.contains(&w.motion));
+        // a body falling before it breaks the cheer; then its own motion again
+        w.react(true, &[Vec3::new(5.0, 2.0, 0.6)]);
+        assert_eq!(w.motion, 2022);
+        (0..4).for_each(|_| w.step());
+        // from where it recoiled to
+        assert_eq!((w.motion, w.now().map(|n| n.2)), (2006, Some(Vec3::new(5.0, 0.0, -RECOIL))));
+        // one without those motions stays as it is
+        w.frames = [((0, 2006), 9)].into();
+        w.react(true, &[w.pos]);
+        assert_eq!(w.motion, 2006);
     }
 
     #[test]
