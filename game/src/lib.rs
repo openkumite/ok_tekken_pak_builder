@@ -9308,7 +9308,11 @@ impl App {
                     let l = &r.fight.lists[0];
                     Some((l.rows.get(row)?.name.clone(), t4_row_command(l, row as u16)))
                 });
-                let t4_black = self.t4.as_ref().and_then(|r| r.demo.as_ref()).map(T4Demo::black);
+                // (a fight from the front end comes out of black over 16 frames, 0x1E017C)
+                let t4_black = self.t4.as_ref().and_then(|r| match &r.demo {
+                    Some(d) => Some(d.black()),
+                    None => (r.choice.is_some() && r.frame < 16).then_some(1.0 - r.frame as f32 / 16.0),
+                });
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());

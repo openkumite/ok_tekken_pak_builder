@@ -1376,6 +1376,11 @@ const IDLE_FADE: u32 = 72;
 const TITLE: u32 = 507;
 const TITLE_IN: u32 = 150;
 const TITLE_OUT: u32 = 70;
+/// The pages cut to black while the next one is read (PCSX2 t4eng7's recording, no fade): MODE SELECT to a select,
+/// the flat select to its VS screen.
+/// shortcut: how long a page stays after the button is not in the recording; upgrade from one with the pad's log
+const PAGE_BLACK: u32 = 18;
+const SELECT_BLACK: u32 = 33;
 pub const DEMO: u32 = 1200;
 /// The title's IPU movie (file 235: the logo in its lightning).
 const TITLE_MOVIE: usize = 235;
@@ -4966,7 +4971,12 @@ impl Front {
                         } else if back[k] && !two {
                             se.push(9);
                             se.into_iter().for_each(|id| self.se(id));
-                            return self.mode_select();
+                            self.mode_select();
+                            // (back at once whole: its header and rows do not come in again, PCSX2 t4eng7)
+                            if let Screen::Mode { open, frame, .. } = &mut self.screen {
+                                (*open, *frame) = (0, 60);
+                            }
+                            return;
                         }
                         continue;
                     }
@@ -5989,8 +5999,8 @@ impl Front {
                 338.0,
             );
         }
-        if let Some(n) = leave {
-            fill(painter, v, [0, 0, 0], *n as f32 / 30.0);
+        if leave.is_some_and(|n| n >= 30 - PAGE_BLACK) {
+            fill(painter, v, [0, 0, 0], 1.0);
         }
     }
 
@@ -6089,7 +6099,7 @@ impl Front {
         self.text(painter, v, art, &hint, 320.0 - self.text_width(&hint) / 2.0, 428.0);
     }
 
-    /// A menu's frame (MODE SELECT's, OPTIONS'): 0x24CC60 the smoke, 0x24CDE8 the bars and the logo; the open counter
+    /// A menu's frame (MODE SELECT's, OPTIONS', the flat selects'): 0x24CC60 the smoke, 0x24CDE8 the bars and the logo; the open counter
     /// scales the bars and the layout's help box (node 7) and slides its title (node 5) in.
     fn draw_menu_frame(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, l: &Layout, open: u32, [smoke, bar]: [[f32; 4]; 2]) {
         let a = &self.a;
@@ -6108,7 +6118,9 @@ impl Front {
         let title_x = l.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
         // (OPTIONS and its pages end 4 right of their layout's place, 0x279E24)
         let end = if a.options.iter().any(|o| std::ptr::eq(o, l)) { -68.0 } else { title_x };
-        s(l, 5, Look { dx: end * f21 - 204.0 * f22 - title_x, ..Look::default() });
+        // (TIME ATTACK's select: its picture is node 9's, a node the code places, at ARCADE's)
+        let image = matches!(self.screen, Screen::Select { mode: Mode::TimeAttack, .. }).then(|| l.nodes.get(&9).map(|n| n.image)).flatten();
+        s(l, 5, Look { image, dx: end * f21 - 204.0 * f22 - title_x, ..Look::default() });
     }
 
     /// OPTIONS (file 1403: its rows, bullets and help lines 0..6) and GAME OPTIONS / SOUND OPTIONS (1404 / 1405: the
@@ -7101,22 +7113,13 @@ impl Front {
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { image: look.image.map(|i| i + o), ..look });
         let on = choosing(*mode, self.seats, &self.team_pick);
         let shown = || sides.iter().enumerate().filter(|(k, _)| on[*k]);
-        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
         let [smoke, bar, _] = mode.scheme();
-        fr(0, Look { color: Some(smoke), wide: self.wide, ..Look::default() });
-        fr(1, Look { color: Some(smoke), wide: self.wide, ..Look::default() });
-        for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(bar), wide: self.wide, ..Look::default() });
-        }
-        fr(6, Look::default());
+        self.draw_menu_frame(painter, v, art, l, 6u32.saturating_sub(*frame), [smoke, bar]);
         for (k, t) in self.team_pick.iter().enumerate().filter(|_| *mode == Mode::Team) {
             if let Some(t) = t {
                 self.draw_team_pick(painter, v, art, t, sides[k], k, *frame);
             }
         }
-        // (the title; TIME ATTACK's picture is node 9's, a node the code places, at ARCADE's)
-        let title = (*mode == Mode::TimeAttack).then(|| l.nodes.get(&9).map(|n| n.image)).flatten();
-        sprite(painter, v, art, &a.root, l, 5, Look { image: title, ..Look::default() });
         // the grid: frames (additive) and pictures, a cell under a choosing cursor lighter (EXTRA FIGHTERS: the page of
         // the first side still choosing, cells 20 on its second's, their faces)
         // shortcut: one page shown, the other side's cursor hidden while on the other; upgrade to a grid a side
@@ -7208,8 +7211,9 @@ impl Front {
             s(402 + o, Look::default());
         }
         self.draw_join(painter, v, art, *mode, *frame);
-        if let Some(n) = exit.filter(|_| *mode != Mode::Vs) {
-            fill(painter, v, [0, 0, 0], n as f32 / 47.0);
+        let black = exit.is_some_and(|n| n >= 47 - SELECT_BLACK);
+        if black && *mode != Mode::Vs {
+            fill(painter, v, [0, 0, 0], 1.0);
         }
         if *mode != Mode::Vs {
             return;
@@ -7236,8 +7240,8 @@ impl Front {
         for (id, n) in [(1046, w[2] / 10), (1045, w[2] % 10)] {
             s(id, Look { image: Some(digit(n, false)), ..Look::default() });
         }
-        if let Some(n) = exit {
-            fill(painter, v, [0, 0, 0], *n as f32 / 47.0);
+        if black {
+            fill(painter, v, [0, 0, 0], 1.0);
         }
     }
 
@@ -8830,6 +8834,20 @@ mod tests {
         f.title();
         f.mode_select();
         assert!(matches!(f.screen, Screen::Mode { cursor: 6, .. }));
+    }
+
+    #[test]
+    fn back_from_team_battles_select_the_list_is_whole() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        f.boot = BOOT;
+        f.mode_select_at(3);
+        assert!(matches!(f.screen, Screen::Mode { open: 6, frame: 0, .. }), "from elsewhere it comes in");
+        f.select(Mode::Team, [0, 1]);
+        for k in 0..50 {
+            f.step([Pad { buttons: if k == 45 { 4 } else { 0 }, ..Pad::default() }, Pad::default()], false);
+        }
+        assert!(matches!(f.screen, Screen::Mode { open: 0, frame: 60.., .. }));
     }
 
     #[test]
