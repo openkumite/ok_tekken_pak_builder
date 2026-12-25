@@ -110,12 +110,16 @@ struct Assets {
     /// The COMMAND LIST page's help lines (file 12).
     command_messages: Vec<String>,
     font: Value,
+    /// STORY BATTLE's 24-pixel font 7 (Null in a pack without it: its pages in the help font).
+    font7: Value,
     messages: Vec<String>,
     vs: Value,
     music: Value,
     se: HashMap<String, (String, f32)>,
     /// The title's pictures (file 1388, masks).
     title: Vec<String>,
+    /// The same in their own colours, the attract demo's (empty in a pack without them).
+    demo: Vec<String>,
     /// STORY BATTLE's tables and page sets (`t4/story/story.json`; Null in a pack without it).
     story: Value,
     /// The movies' subtitles (`t4/video/movies.json`).
@@ -144,7 +148,7 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
     let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
     let col = f["colours"][colour].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
     let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
-    let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
+    let Some((_, [sw, sh])) = art.pic(&root.join(image).to_string_lossy()).map(|(t, d)| (t, d.map(|k| k as f32))) else { return };
     let mut y = y0;
     for line in msg.split('\n') {
         let mut x = x0;
@@ -306,8 +310,7 @@ pub fn big_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path
 
 /// The attract demo's page over its fight (0x1FB078's table at 0x311190, the title's pictures of file 1388 added to the
 /// scene): each its middle, the frames it waits and its palette's teal over its mask.
-/// shortcut: the masks are cut at half brightness, the logo's highlights lost (its colour a mean, PCSX2 t4eng7); upgrade
-/// when the converter writes the pictures in their own colours
+/// (a pack without the pictures in their own colours: the masks, cut at half brightness, each in its mean colour)
 const DEMO_PAGE: [([f32; 2], u32, [u8; 3]); 5] =
     [([320.0, 72.0], 0, [115, 143, 145]), ([480.0, 360.0], 60, [69, 125, 128]), ([160.0, 360.0], 60, [89, 128, 126]), ([320.0, 224.0], 30, [90, 128, 126]), ([320.0, 400.0], 90, [98, 128, 128])];
 
@@ -485,6 +488,11 @@ pub(crate) fn force_label_side(preferred: f32, anchor: f32, width: f32, aspect: 
 }
 
 /// `line`'s width in help font `f`'s advances (a space 8).
+/// The files of a list of pictures.
+fn files(pictures: &Value) -> Vec<String> {
+    pictures.as_array().into_iter().flatten().filter_map(|p| p["file"].as_str().map(str::to_string)).collect()
+}
+
 fn text_width(f: &Value, line: &str) -> f32 {
     line.chars().map(|c| if c == ' ' { 8.0 } else { f["advance"][u32::from(c) as usize].as_f64().unwrap_or(0.0) as f32 }).sum()
 }
@@ -2669,11 +2677,13 @@ impl Front {
             options_messages: doc["options_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             font: doc["font"].clone(),
+            font7: doc["font7"].clone(),
             messages: doc["messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             vs: doc["vs"].clone(),
             music: doc["music"].clone(),
             se: tekken_sim::data::load(&root.join("t4/sound/se.json")).unwrap_or_default(),
-            title: doc["title"].as_array().map(|t| t.iter().filter_map(|p| p["file"].as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            title: files(&doc["title"]),
+            demo: files(&doc["demo"]),
             story: tekken_sim::data::load(&root.join("t4/story/story.json")).map_err(|e| log::warn!("Tekken 4's STORY BATTLE: {e:#}")).unwrap_or_default(),
             movies: tekken_sim::data::load(&root.join("t4/video/movies.json")).unwrap_or_default(),
             ending: tekken_sim::data::load(&root.join("t4/force/ending.json")).map_err(|e| log::warn!("TEKKEN FORCE's ending: {e:#}")).unwrap_or_default(),
@@ -5874,7 +5884,6 @@ impl Front {
 
     /// STORY BATTLE's page (0x249B50..): its picture over the whole screen fading in and out over 90 frames, its lines
     /// centred on x 320 from y 32, 30 apart, each fading in over 50 frames of its slot.
-    /// shortcut: the lines in the help font 6 (font 7, the game's 24-pixel one, is not in the pack); upgrade with font 7
     fn draw_pages(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
         let Screen::Pages { set, sub, frame, .. } = self.screen else { return };
         let t = &self.a.story["timing"];
@@ -5909,8 +5918,10 @@ impl Front {
             if a <= 0.0 || l.trim().is_empty() {
                 continue;
             }
-            let w = self.text_width(l);
-            self.text_at(painter, v, art, l, 320.0 - w / 2.0, n("y", 32) + n("pitch", 30) * i as f32, a);
+            // (its font 7; the help font in a pack from before it had that)
+            let font = if self.a.font7.is_null() { &self.a.font } else { &self.a.font7 };
+            let x = 320.0 - text_width(font, l) / 2.0;
+            font_text(painter, v, art, &self.a.root, font, l, (x, n("y", 32) + n("pitch", 30) * i as f32), a, 7, |_, _, _| 0.0);
         }
     }
 
@@ -5946,7 +5957,9 @@ impl Front {
         let (over, page) = demo_page(fought);
         big_text(painter, v, art, &self.a.root, &self.hud, "GAME OVER", 2, (198.0, 209.0), 16, over / 2.0);
         for (k, (([x, y], _, rgb), a)) in DEMO_PAGE.into_iter().zip(page).enumerate().filter(|p| p.1 .1 > 0.0) {
-            let Some((tex, [w, h])) = self.a.title.get(k).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
+            let own = self.a.demo.get(k);
+            let rgb = if own.is_some() { [255; 3] } else { rgb };
+            let Some((tex, [w, h])) = own.or(self.a.title.get(k)).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
             let (w, h) = (w as f32 / 2.0, h as f32 / 2.0);
             let [r, g, b] = rgb.map(|c| (f32::from(c) * a) as u8);
             let place = egui::Rect::from_min_max(at(v, x - w, y - h), at(v, x + w, y + h));
@@ -6885,7 +6898,9 @@ impl Front {
                     text.push(at(name.split_off(n), 21, 3, 468.0 + 52.0 * n as f32, y - 31.0));
                 }
                 // (0x1FD238's places, a glyph half its cell's free width to the right; font 4's digits at 23 and 56)
-                text.extend(n.chars().rev().zip([59.5, 26.5]).map(|(c, x)| at(c.to_string(), 19, 4, x, y - 20.5)));
+                for (c, x) in n.chars().rev().zip([56.0, 23.0]) {
+                    big_text(&p, v, art, &a.root, &self.hud, c.encode_utf8(&mut [0; 4]), 4, (x, y - 20.5), 19, 1.0);
+                }
                 text.extend([at(suffix.to_string(), 19, 2, 106.5, y - 2.5), at(name, palette, 3, 468.0, y - 31.0)]);
                 let mut piece = |t: &str, x: f32| text.push(at(t.to_string(), 20, 2, x, y - 13.5));
                 match value.split(['\'', '"', '.']).collect::<Vec<_>>()[..] {
@@ -6922,8 +6937,7 @@ impl Front {
             // the count beside the entry's row, the `_` under the letter being set, its light going round in 60 frames
             if let (Some(e), Some(r), Some(t)) = (entry, place, frame.checked_sub(RECORDS_FADE + 1)) {
                 let y = (r as f32 * 1200.0 - scroll) / 16.0 + 30.0;
-                // shortcut: the help font 6, the game's 24-pixel font 7 is not in the pack; upgrade with font 7
-                self.text(painter, v, art, &format!("{:02}", e.left / 60), 436.0, y + 21.0);
+                glyphs(painter, v, art, &a.root, &self.hud, &format!("{:02}", e.left / 60), 23, (Some(450.0), y + 29.6), 14.0 / 27.0, art::additive(text_colour(7)));
                 let mut p = p.clone();
                 p.multiply_opacity(((t as f32 * std::f32::consts::PI / 30.0).sin() + 1.0) / 2.0);
                 let x = 468.0 + 52.0 * (e.letters.len() - 1) as f32;

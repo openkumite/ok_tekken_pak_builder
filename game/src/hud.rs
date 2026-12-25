@@ -1450,8 +1450,7 @@ pub fn t4_banners_tinted(painter: &egui::Painter, v: &View, art: &Art, root: &st
     for b in banners {
         let Some((tex, [sw, sh])) = g["palettes"][b.palette].as_str().and_then(|f| art.pic(&root.join(f).to_string_lossy())) else { continue };
         let t = &g["types"][b.kind.to_string()];
-        // (font 4, the records' ranks', is not in the pack's table: 0x321AF8)
-        let (adv, gw, gh, cell_h) = if b.kind == 4 { (41.0, 48.0, 48.0, 48.0) } else { (n(&t["adv"]), n(&t["gw"]), n(&t["gh"]), n(&t["cell_h"])) };
+        let (adv, gw, gh, cell_h) = (n(&t["adv"]), n(&t["gw"]), n(&t["gh"]), n(&t["cell_h"]));
         let (scale, alpha) = b.look();
         let count = b.text.chars().count() as f32;
         let x0 = b.x.unwrap_or(((640.0 - count * adv) / 2.0).floor());
