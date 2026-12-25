@@ -1003,7 +1003,7 @@ impl Run {
                 let mut page = Page::Message { lines, frame: 0, then: Box::new(Page::Title), music };
                 let record = Record { score: self.frames, members: self.members(roster), name: String::new() };
                 if self.mode == TIME_ATTACK && progress.rank(d, false, &record).is_some() {
-                    page = Page::NameEntry { survival: false, record, letter: 0, then: Box::new(page) };
+                    page = Page::NameEntry { survival: false, record, letter: 0, done: None, then: Box::new(page) };
                 }
                 match ending {
                     Some((e, costume)) => Next::Ending(e, costume, page),
@@ -1042,7 +1042,7 @@ impl Run {
                 let record = Record { score: self.wins[0], members: self.members(roster), name: String::new() };
                 let place = progress.survival_place(d, &record);
                 let then = match progress.rank(d, true, &record) {
-                    Some(_) => Page::NameEntry { survival: true, record: record.clone(), letter: 0, then: Box::new(menu) },
+                    Some(_) => Page::NameEntry { survival: true, record: record.clone(), letter: 0, done: None, then: Box::new(menu) },
                     None => menu,
                 };
                 Next::Screen(Page::SurvivalResults { record, place, out: None, then: Box::new(then) })
@@ -1173,6 +1173,43 @@ fn ladder(d: &Data, roster: &Roster, stage: u32, pool: &[usize], players: &Team,
     out
 }
 
+/// Where a new record goes in its list (0-based), and the rows with it.
+fn name_list(d: &Data, progress: &Progress, survival: bool, record: &Record) -> (usize, usize) {
+    let n = progress.list(d, survival).len();
+    (progress.rank(d, survival, record).unwrap_or(n).min(n), (n + 1).min(RECORDS))
+}
+
+/// The ranking with a new record at `at` of `n` rows (0x3C8A88's steps 4, 0xB-0xE, 9, 0xA), at `frame` of it: in from
+/// black, then the rows from over their places to where the entry is third, a 16th of the way a frame, 1 to 16; there it
+/// is named, and once `done` (its frame) 120 frames more, then out to black. The first row's foot, the black's level (1
+/// opaque; the page is over once it is again), the frames since the rows stand. An older pack's stand at once.
+fn name_pace(d: &Data, kind: usize, (at, n): (usize, usize), frame: u32, done: Option<u32>) -> (f32, f32, Option<u32>) {
+    let (rk, r) = (&d.raw["ranking"], &d.raw["ranking"]["rows"][kind]);
+    let (base, dy, per) = (int(&r["first"]) as i32, int(&r["dy"]) as i32, int(&r["shown"]).max(1));
+    let first = if at < 2 { 0 } else { (at - 2).min(n.saturating_sub(per)) } as i32;
+    let target = base - first * dy;
+    let fade = int(&rk["pace"]["fade"]) as u32;
+    if fade == 0 {
+        return (target as f32, if done.is_some() { 1.0 } else { 0.0 }, Some(frame));
+    }
+    let steps = 256_u32.div_ceil(fade);
+    let shade = |k: u32| (k * fade).min(256) as f32 / 256.0;
+    let mut top = base - n as i32 * dy;
+    if frame < steps {
+        // (the banner alone)
+        return ((top - dy) as f32, 1.0 - shade(frame + 1), None);
+    }
+    let mut f = frame - steps;
+    while top < target {
+        if f == 0 {
+            return (top as f32, 0.0, None);
+        }
+        top = (top + ((target - top + 15) >> 4).clamp(1, 16)).min(target);
+        f -= 1;
+    }
+    (top as f32, done.map_or(0.0, |d| shade((frame - d).saturating_sub(120))), Some(f))
+}
+
 /// The ranking after GAME OVER (screen 7) without an entry, at `frame` of it (0x3C8A88's steps 4-10, `ranking.pace`):
 /// in from black, the last page's rows (`per` a page, `dy` apart) down from over their places `scroll` a frame, each
 /// page held `hold` frames, then the page before, the first held `after` more, out to black. The rows' top (the first
@@ -1282,6 +1319,8 @@ pub enum Page {
         survival: bool,
         record: Record,
         letter: usize,
+        /// The frame its name was taken.
+        done: Option<u32>,
         then: Box<Page>,
     },
     /// SURVIVAL RESULTS (0x3C5388) after the lost run, over the arena: its record, its place among the survivors
@@ -2085,7 +2124,12 @@ impl Front {
             },
             // (0x3D0350: right / down the next letter, left / up the one before, round, sound 3; a face button takes
             // the one under the cursor, "<" takes the last back, "=" or the third letter ends, sound 4)
-            Page::NameEntry { survival, record, letter, then } => {
+            Page::NameEntry { survival, record, letter, done: ended, .. } => {
+                // (once the row stands, until its name is taken: step 0xD)
+                let kind = usize::from(*survival);
+                if ended.is_some() || name_pace(&d, kind, name_list(&d, progress, *survival, record), self.frame, None).2.is_none() {
+                    return Outcome::None;
+                }
                 let letters: Vec<char> = d.raw["records"]["letters"].as_str().unwrap_or_default().chars().collect();
                 let n = letters.len().max(1);
                 let mut done = false;
@@ -2108,15 +2152,11 @@ impl Front {
                     }
                     _ => {}
                 }
-                if !done {
-                    return Outcome::None;
+                if done {
+                    sfx::play(sound(&d, "pick"));
+                    *ended = Some(self.frame);
                 }
-                sfx::play(sound(&d, "pick"));
-                progress.record(&d, *survival, record.clone());
-                set_progress(progress.clone());
-                self.page = std::mem::replace(then.as_mut(), Page::Title);
-                self.frame = 0;
-                return Outcome::TttSaved;
+                None
             }
             Page::Theater { cursor } => {
                 let rows = theater(&d, progress);
@@ -2298,8 +2338,15 @@ impl Front {
                     self.frame = 0;
                 }
             }
-            // (0x3C9124: the time to name it out, the name is taken as it is)
-            Page::NameEntry { survival, record, then, .. } if self.frame >= int(&d.raw["ranking"]["frames"]).max(1) as u32 && d.raw["ranking"].is_object() => {
+            // (0x3C9124: the time to name it out, the name is taken as it is; the ranking stays a while, then out to black)
+            Page::NameEntry { survival, record, done, then, .. } => {
+                let (_, black, stood) = name_pace(&d, usize::from(*survival), name_list(&d, progress, *survival, record), self.frame, *done);
+                if done.is_none() && stood.is_some_and(|f| f >= int(&d.raw["ranking"]["frames"]).max(1) as u32) && d.raw["ranking"].is_object() {
+                    *done = Some(self.frame);
+                }
+                if done.is_none() || black < 1.0 {
+                    return Outcome::None;
+                }
                 let mut p = progress.clone();
                 p.record(&d, *survival, record.clone());
                 set_progress(p);
@@ -2442,8 +2489,7 @@ impl Front {
                     let kind = 2 - (*page).min(2);
                     let rows: Vec<Record> = record_rows(d, progress, *page).into_iter().map(|(members, score, name)| Record { score, members, name }).collect();
                     let (top, black) = ranking_pace(d, kind, rows.len(), self.frame).unwrap_or((0.0, 1.0));
-                    let rise = num(&d.raw["ranking"]["rows"][kind]["first"]) - top;
-                    draw_ranking(painter, v, art, d, kind, &rows, (usize::MAX, 0), rise, self.frame);
+                    draw_ranking(painter, v, art, d, kind, &rows, (usize::MAX, 0), top, self.frame);
                     painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha((black * 255.0) as u8));
                     return;
                 } else if *attract {
@@ -2455,18 +2501,21 @@ impl Front {
             }
             // (the ranking, screen 7: the records with the new one in its place, its name so far and the letter under
             // the cursor in its place, as 0x3D0350 writes it each frame)
-            Page::NameEntry { survival, record, letter, .. } => {
+            Page::NameEntry { survival, record, letter, done, .. } => {
                 let r = &d.raw["records"];
                 let mut list = progress.list(d, *survival);
-                let at = progress.rank(d, *survival, record).unwrap_or(list.len()).min(list.len());
-                let typed = record.name.chars().count();
+                let (at, n) = name_list(d, progress, *survival, record);
+                let (top, black, stood) = name_pace(d, usize::from(*survival), (at, n), self.frame, *done);
+                let typed = if done.is_some() { int(&r["name_len"]) } else { record.name.chars().count() };
                 let mut shown = record.clone();
-                if typed < int(&r["name_len"]) {
+                if stood.is_some() && typed < int(&r["name_len"]) {
                     shown.name.extend(r["letters"].as_str().unwrap_or_default().chars().nth(*letter));
                 }
                 list.insert(at, shown);
                 list.truncate(RECORDS);
-                draw_ranking(painter, v, art, d, usize::from(*survival), &list, (at, typed), 0.0, self.frame);
+                // (its row over its band while it is named)
+                draw_ranking(painter, v, art, d, usize::from(*survival), &list, (if stood.is_some() && done.is_none() { at } else { usize::MAX }, typed), top, stood.unwrap_or(0));
+                painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha((black * 255.0) as u8));
             }
             Page::Message { lines, .. } => {
                 backdrop(painter, v, art);
@@ -2878,31 +2927,22 @@ fn draw_records(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: 
 }
 
 /// The ranking (screen 7, `ranking`) of TIME ATTACK (`kind` 0) or SURVIVAL (1) where a new record is named: the banner,
-/// `shown` rows about the entry's (0x3C9034), each over its separator: the rank, the members' faces and name plates, the
+/// rows, the first's foot at `top` (`name_pace`, `ranking_pace`), each over its separator: the rank, the members' faces and name plates, the
 /// time or the wins, the name; the entry's row over its band, the place being named underlined (red to white), the
-/// seconds left. shortcut: the rows' slide and the arena behind are not done; upgrade: decode 0x3C8A88's steps.
+/// seconds left, `frame` frames after its row came to stand.
 #[allow(clippy::too_many_arguments)]
-fn draw_ranking(painter: &egui::Painter, v: &View, art: &Art, d: &Data, kind: usize, list: &[Record], (entry, typed): (usize, usize), rise: f32, frame: u32) {
+fn draw_ranking(painter: &egui::Painter, v: &View, art: &Art, d: &Data, kind: usize, list: &[Record], (entry, typed): (usize, usize), top: f32, frame: u32) {
     let rk = &d.raw["ranking"];
     let p = |v: &Value| [num(&v[0]), num(&v[1])];
     let [bx, by] = p(&rk["banner_xy"]);
     let [c0, c1] = p(&rk["clip"]);
-    let [_, top, _, h] = sv([0.0, c0, 0.0, c1 - c0]);
-    let clip = painter.with_clip_rect(Rect::from_min_max(v.pos(0.0, top), v.pos(SCREEN_W, top + h)));
-    let rows = &rk["rows"][kind];
-    let (dy, y0, n) = (num(&rows["dy"]), num(&rows["first"]), int(&rows["shown"]).max(1));
-    // (a list without an entry: every row,  up)
-    let (first, n) = if entry >= list.len() {
-        (0, list.len())
-    } else if entry < 2 {
-        (0, n)
-    } else {
-        ((entry - 2).min(list.len().saturating_sub(n)), n)
-    };
+    let [_, y0, _, h] = sv([0.0, c0, 0.0, c1 - c0]);
+    let clip = painter.with_clip_rect(Rect::from_min_max(v.pos(0.0, y0), v.pos(SCREEN_W, y0 + h)));
+    let dy = num(&rk["rows"][kind]["dy"]);
     let colour = |k: &str| Some(int(&rk["colours"][k]));
     let measure = |text: &str, size: f32| chrome(&painter.with_clip_rect(Rect::NOTHING), v, art, d, text, 0.0, 0.0, None, size);
-    for (k, r) in list.iter().enumerate().skip(first).take(n) {
-        let y = y0 + dy * (k - first) as f32 - rise;
+    for (k, r) in list.iter().enumerate() {
+        let y = top + dy * k as f32;
         if y < c0 || y - dy > c1 {
             continue;
         }
@@ -7228,6 +7268,22 @@ mod tests {
         assert!(at(end - 1).is_some_and(|(top, black)| top == 135.0 && black == 1.0) && at(end).is_none());
     }
 
+    /// A new record's ranking (0x3C8A88): 32 frames in from black, the rows down to the entry's place easing by a 16th,
+    /// 120 frames after its name out to black.
+    #[test]
+    fn a_new_records_row_slides_to_its_place() {
+        let d = data();
+        // (rows 75 apart from 135, 5 a page: the entry 8th of 10 is third of the last five)
+        let at = |f: u32, done| name_pace(&d, 2, (7, 10), f, done);
+        assert_eq!(at(31, None), (135.0 - 11.0 * 75.0, 0.0, None));
+        assert_eq!((at(32, None).0, at(33, None).0), (135.0 - 750.0, 135.0 - 750.0 + 16.0));
+        let stands = (0..999).find(|&f| at(f, None).2.is_some()).unwrap();
+        assert_eq!((at(stands, None), at(stands - 1, None).0), ((135.0 - 375.0, 0.0, Some(0)), 135.0 - 376.0));
+        assert_eq!([120, 121, 152].map(|k| at(stands + 9 + k, Some(stands + 9)).1), [0.0, 8.0 / 256.0, 1.0]);
+        // (the first two: the list from its top)
+        assert_eq!(name_pace(&d, 2, (1, 10), 999, None).0, 135.0);
+    }
+
     /// CHARACTER SELECT CURSOR HOLD: a pick keeps its slot, the cursor goes on to the second pick's slot kept, back
     /// forgets it (0x3CAB18, 0x3CAB8C, 0x3C94C0).
     #[test]
@@ -7369,12 +7425,18 @@ mod tests {
         r.ttt = Some(data());
         let mut seed = 0;
         let record = Record { score: 900, members: vec![0, 1], name: String::new() };
-        let mut f = Front { page: Page::NameEntry { survival: true, record, letter: 0, then: Box::new(Page::Title) }, frame: 0 };
+        let mut f = Front { page: Page::NameEntry { survival: true, record, letter: 0, done: None, then: Box::new(Page::Title) }, frame: 0 };
+        // (no letter before its row stands)
+        f.key(0, Key::Button(0), &r, &mut seed);
+        assert!(matches!(&f.page, Page::NameEntry { record, .. } if record.name.is_empty()));
+        for _ in 0..40 {
+            f.tick(&r, &mut seed);
+        }
         for k in [Key::Up, Key::Down, Key::Right, Key::Button(2), Key::Left] {
             f.key(0, k, &r, &mut seed);
         }
         assert!(matches!(&f.page, Page::NameEntry { record, letter: 0, .. } if record.name == "B"));
-        while matches!(f.page, Page::NameEntry { .. }) && f.frame < 20 {
+        while matches!(f.page, Page::NameEntry { .. }) && f.frame < 250 {
             f.tick(&r, &mut seed);
         }
         assert!(matches!(f.page, Page::Title) && progress().survivors.first().is_some_and(|s| s.name == "B" && s.score == 900));
