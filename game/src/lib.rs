@@ -93,6 +93,8 @@ pub struct Scene {
     /// A Tekken 4 arena's solid meshes of no node that show as a faint ghost while they stand between the eye and a
     /// fighter ([`Ghost`]).
     pub ghosts: Vec<Ghost>,
+    /// The crowd's cheers seen so far ([`tekken::t4::roar::Roar::hits`]).
+    cheers: u32,
     /// The fighters' hips as they were last drawn (m, in the arena's axes: what a node's ghost fade, 0x1816EC, sees).
     pub fighters: Vec<glam::Vec3>,
     /// A Tekken 4 arena's breakable objects as the pack has them (`t4_breaks`), the `sky` meshes of the nodes their
@@ -1206,6 +1208,7 @@ impl Scene {
             sky: vec![],
             moving: vec![],
             ghosts: vec![],
+            cheers: 0,
             fighters: vec![],
             t4_breaks: serde_json::Value::Null,
             brk: HashMap::new(),
@@ -1551,7 +1554,12 @@ impl Scene {
             // (0x3D9AA8: the root's motion times the model's scale)
             let mut pose = ch.pose(clip, f, false);
             let root = ch.nodes.iter().position(|n| n.parent.is_none()).and_then(|k| pose.get(k)).map_or(glam::Vec3::ZERO, |m| m.w_axis.truncate());
-            let shift = glam::Mat4::from_translation(root * (p.walker.scale() - 1.0));
+            let mut shift = root * (p.walker.scale() - 1.0);
+            if t4 {
+                // (the pack has these motions' Z the wrong way round: only so do their feet stay put)
+                shift.z -= 2.0 * root.z;
+            }
+            let shift = glam::Mat4::from_translation(shift);
             for m in &mut pose {
                 *m = shift * *m;
             }
@@ -2604,7 +2612,8 @@ impl SceneSource<'_> {
         let mut out = vec![];
         for p in list {
             let Some(motions) = p["motions"].as_array() else { continue };
-            let motions: Vec<u64> = motions.iter().filter_map(serde_json::Value::as_u64).collect();
+            let mut motions: Vec<u64> = motions.iter().filter_map(serde_json::Value::as_u64).collect();
+            motions.extend(tekken::crowd::reactions(stage as u16, &motions));
             let mut bodies = vec![];
             for k in wears(p) {
                 let ch = models.entry(k).or_insert_with(|| {
@@ -2900,7 +2909,12 @@ impl App {
         if let Some(s) = self.scene.as_mut().filter(|_| !paused) {
             s.frame += 1;
             if let Some(t) = self.t4.as_ref() {
-                s.people.iter_mut().for_each(|p| p.walker.stand(t.fight.area, t.fight.middle()));
+                let cheer = std::mem::replace(&mut s.cheers, t.fight.roar.hits) < t.fight.roar.hits;
+                let falls = t.fight.falls();
+                for p in &mut s.people {
+                    p.walker.stand(t.fight.area, t.fight.middle());
+                    p.walker.react(cheer, &falls);
+                }
             }
             // (the round's set-up, 0x801E3DE0: the first player's attack button held, 1-4 in that order, picks way
             // 0-3, else the frame counter's low bits: here the stage's steps, the arcade's VSync count from power-on)
