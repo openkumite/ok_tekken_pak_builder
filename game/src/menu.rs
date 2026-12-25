@@ -1232,6 +1232,10 @@ pub enum Outcome {
     T4Front,
     /// Tekken Tag's Theater: the EMBU with a cast, then the Theater at this cell again.
     TttEmbu(usize, [usize; 2]),
+    /// Tekken Tag's title ran out: its loop's demo fight.
+    TttDemo,
+    /// Tekken Tag's title loop goes on: what its next round opens with, then the title.
+    TttAttract,
     /// Tekken Tag's TAG BRAWL: Tekken 3's list of its modes (the menu opens it).
     TagBrawl,
     /// Tekken Tag's ONLINE: Tekken 3's ONLINE screen (the menu opens it).

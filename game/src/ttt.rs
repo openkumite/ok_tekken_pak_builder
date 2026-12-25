@@ -52,6 +52,8 @@ pub const ONLINE: u32 = 0x103;
 /// REPLAYS (OpenKumite's own, Tekken 3's list of the matches recorded): no mode of the game's.
 pub const REPLAYS: u32 = 0x104;
 const OPTIONS: u32 = 11;
+/// The title loop's demo fight (the game's mode 9 is Theater's number here).
+pub const DEMO: u32 = 0x105;
 /// Armor King's character id.
 const ARMOR_KING: usize = 26;
 /// The options the fights read (the config's DIFFICULTY LEVEL, FIGHT COUNT, ROUND TIME).
@@ -84,6 +86,8 @@ const LAST_STAGE: u32 = 14;
 const MESSAGE_FRAMES: u32 = 360;
 /// The title's logo after its fade from white, before the attract goes on (0x3BCC88).
 const TITLE_FRAMES: u32 = 300;
+/// ... and its frames out to black, 8 of 256 each.
+const TITLE_FADE: u32 = 33;
 /// The VS screen's frames: the PS2 holds it while the fight loads (0x3C45B0's states 4-6), about 4 s in PCSX2.
 pub const VS_FRAMES: u32 = 240;
 /// The arcade pack's arenas (OpenKumite's ids, apart from Tekken Tag's 0-22): its stage_NN.glb is 100 + NN, its
@@ -655,7 +659,7 @@ pub struct Run {
 /// A tag battle's mode (SURVIVAL too: its records keep two members, 0x3C1620 refills both; PRACTICE: two a side, as
 /// seen in PCSX2).
 fn tag(mode: u32) -> bool {
-    matches!(mode, ARCADE | VS | TIME_ATTACK | SURVIVAL | PRACTICE)
+    matches!(mode, ARCADE | VS | TIME_ATTACK | SURVIVAL | PRACTICE | DEMO)
 }
 fn ladder_mode(mode: u32) -> bool {
     matches!(mode, ARCADE | TIME_ATTACK | ONE_ARCADE)
@@ -697,6 +701,22 @@ impl Run {
         run
     }
 
+    /// The title loop's demo fight (0x3BA118, 0x3C0CD0): four fighters the player can pick, none twice, the CPU on both
+    /// sides, on an arena of the pool.
+    // shortcut: 0x3BFAA8's character of the date (in half the demos) is not picked for its day
+    pub fn demo(d: &Data, roster: &Roster, progress: &Progress, seed: &mut u32) -> Option<Self> {
+        let mut pool: Vec<usize> = (0..roster.characters.len()).filter(|&i| d.selectable(progress.stage, roster.characters[i].id)).collect();
+        let mut team = || -> Option<Team> {
+            let mut one = || {
+                let i = (!pool.is_empty()).then(|| pool.remove(lcg(seed, pool.len())))?;
+                Some((i, lcg(seed, roster.characters[i].costumes.len().clamp(1, 5))))
+            };
+            Some(vec![one()?, one()?])
+        };
+        let teams = [team()?, team()?];
+        Some(Self { humans: [false; 2], ..Self::new(d, roster, progress, DEMO, teams, seed) })
+    }
+
     /// No model twice on screen (Tekken 3's [`crate::menu::free_costume`]): a fighter of side 1 or the ladder in a
     /// player's character and costume takes the next free costume (the boss; the ladder after CONTINUE's new picks).
     /// shortcut: a one-costume character keeps its costume, every Tekken Tag character has two or more.
@@ -719,6 +739,7 @@ impl Run {
             TIME_ATTACK => Mode::TimeAttack,
             SURVIVAL => Mode::Survival,
             BALL => Mode::Ball,
+            DEMO => Mode::Watch,
             _ => Mode::Practice,
         };
         let cpu = self.ladder.get(self.fight).filter(|_| self.humans.contains(&false));
@@ -731,6 +752,8 @@ impl Run {
         let (difficulty, level) = match self.mode {
             TIME_ATTACK => (1, self.fight.min(7)),
             SURVIVAL => d.survival_profile(self.wins[0]).unwrap_or((self.options[0], 0)),
+            // shortcut: the demo's own profile (0x432D90) is not converted, this is the one nearest to it
+            DEMO => (2, 2),
             _ => (self.options[0], self.fight.min(7)),
         };
         let stage = cpu.map_or(self.stage, |c| c.1);
@@ -1161,6 +1184,54 @@ pub struct Front {
     pub frame: u32,
 }
 
+/// The title loop's rounds (0x3BCC88's counter): what each opens with; its demo's ranking is RECORDS' page of its number
+/// (CHARACTER USAGE, SURVIVAL, TIME ATTACK).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Opening {
+    /// Theater's movie of this file.
+    Movie(usize),
+    Embu,
+}
+
+/// Round `round`'s opening: the opening movie, the EMBU, the arcade movie (None: its movie is not installed).
+pub fn opening(d: &Data, round: u8) -> Option<Opening> {
+    let e = d.endings.as_ref()?;
+    if round % 3 == 1 {
+        return Some(Opening::Embu);
+    }
+    let movies = e.raw["theater"]["extras"].as_array()?.iter().filter_map(|x| x["movie"].as_u64());
+    movies.map(|m| m as usize).nth(usize::from(round % 3 == 2)).filter(|&m| e.movie_there(m)).map(Opening::Movie)
+}
+
+/// The title loop's demo fight as it runs: its arena's camera flight, over the fight from its first frame (0x393788), and
+/// when it ends: 120 frames after the K.O. (0x36E500), or 3601 after the flight (0x35ACDC).
+#[derive(Default)]
+pub struct DemoFight {
+    /// Per frame: eye, target (game units, y down), H.
+    flight: Vec<[f32; 7]>,
+    frame: usize,
+    decided: u32,
+}
+
+impl DemoFight {
+    /// `file`: the arena's `stages/demo_NN.bin` (an older pack has none: no flight).
+    pub fn new(file: Option<Vec<u8>>) -> Self {
+        Self { flight: file.map_or_else(Vec::new, |f| crate::rules::ending::camera_path(&f, 0)), ..Default::default() }
+    }
+
+    /// The flight's camera now: eye, target (metres), field of view.
+    pub fn camera(&self) -> Option<(glam::Vec3, glam::Vec3, f32)> {
+        self.flight.get(self.frame).map(crate::rules::ending::film)
+    }
+
+    /// One frame of the fight, its round decided or not: true once the demo is over.
+    pub fn step(&mut self, decided: bool) -> bool {
+        self.frame += 1;
+        self.decided += u32::from(decided);
+        self.decided >= 120 || self.frame > self.flight.len() + 3600
+    }
+}
+
 /// One side of the select screen.
 #[derive(Clone, Debug, Default)]
 pub struct Side {
@@ -1502,6 +1573,14 @@ impl Front {
         Self { page: Page::Menu { cursor: 0, scroll: 0, idle: 0 }, frame: 0 }
     }
 
+    /// START in the title loop (0x3B1198): its sound, then MODE SELECT.
+    pub fn menu_from_loop(roster: &Roster) -> Self {
+        if let Some(d) = roster.ttt.as_deref() {
+            sfx::play(sound(d, "start"));
+        }
+        Self::menu()
+    }
+
     /// The main menu with its cursor on `mode`'s entry.
     pub fn menu_on(roster: &Roster, mode: u32) -> Self {
         let page = roster.ttt.as_deref().map_or(Page::Menu { cursor: 0, scroll: 0, idle: 0 }, |d| Self::menu_at(d, &progress(), mode));
@@ -1787,7 +1866,9 @@ impl Front {
             }
             // (left / right the page, up / down the rows; back to OPTIONS, or after GAME OVER to the title)
             Page::Records { page, scroll, attract } => match key {
-                _ if *attract => matches!(key, Key::Start | Key::Button(_)).then_some(Page::Title),
+                // (START in the title loop: MODE SELECT, 0x3B1198)
+                Key::Start if *attract => Some(Self::menu_from_loop(roster).page),
+                _ if *attract => None,
                 Key::Left | Key::Right => {
                     sfx::play(sound(&d, "cursor"));
                     *page = (*page + if key == Key::Left { 2 } else { 1 }) % 3;
@@ -2021,9 +2102,10 @@ impl Front {
                 self.frame = 0;
                 return Outcome::TttSaved;
             }
-            Page::Records { attract: true, .. } if ranking_pace(&d, 2, record_rows(&d, progress, 0).len(), self.frame).is_none() => {
+            Page::Records { page, attract: true, .. } if ranking_pace(&d, 2 - (*page).min(2), record_rows(&d, progress, *page).len(), self.frame).is_none() => {
                 self.page = Page::Title;
                 self.frame = 0;
+                return Outcome::TttAttract;
             }
             Page::Message { frame, then, .. } => {
                 *frame += 1;
@@ -2031,14 +2113,8 @@ impl Front {
                     self.page = std::mem::replace(then.as_mut(), Page::Title);
                 }
             }
-            // the attract (0x3BCC88): the logo's 300 frames out of white, then the opening movie (the first of Theater's);
-            // shortcut: the PS2's demo fight and CHARACTER USAGE ranking between them are not done
-            Page::Title if self.frame == num(&d.raw["title"]["from_white"]) as u32 + TITLE_FRAMES => {
-                let opening = d.endings.as_ref().and_then(|e| e.raw["theater"]["extras"].as_array()?.iter().find_map(|x| x["movie"].as_u64()).filter(|&m| e.movie_there(m as usize)));
-                if let Some(m) = opening {
-                    return Outcome::TttMovie(m as usize, Box::new(Page::Title));
-                }
-            }
+            // the attract (0x3BCC88): the logo's 300 frames out of white, out to black, then the demo fight
+            Page::Title if self.frame == num(&d.raw["title"]["from_white"]) as u32 + TITLE_FRAMES + TITLE_FADE => return Outcome::TttDemo,
             _ => {}
         }
         Outcome::None
@@ -2071,6 +2147,10 @@ impl Front {
                 } else {
                     let a = (255.0 * (1.0 - self.frame as f32 / from_white)) as u8;
                     Art::shade(painter, v, sv([0.0, 0.0, W, H]), [Color32::from_rgba_unmultiplied(255, 255, 255, a); 4]);
+                }
+                let out = self.frame.saturating_sub(from_white as u32 + TITLE_FRAMES).min(32);
+                if out > 0 {
+                    painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha((out * 8).min(255) as u8));
                 }
             }
             Page::Menu { cursor, scroll, .. } => draw_menu(painter, v, art, d, &Self::items(d, progress), *cursor, *scroll, self.frame, progress.entered),
@@ -2148,12 +2228,13 @@ impl Front {
             }
             Page::Records { page, scroll, attract } => {
                 if *attract && d.raw["ranking"]["usage"].is_object() {
-                    // (after GAME OVER the ranking, screen 7: CHARACTER USAGE from its last page to its first, at the
-                    // PS2's pace; shortcut: the arena behind is not decoded)
-                    let rows: Vec<Record> = record_rows(d, progress, 0).into_iter().map(|(members, score, name)| Record { score, members, name }).collect();
-                    let (top, black) = ranking_pace(d, 2, rows.len(), self.frame).unwrap_or((0.0, 1.0));
-                    let rise = num(&d.raw["ranking"]["rows"][2]["first"]) - top;
-                    draw_ranking(painter, v, art, d, 2, &rows, (usize::MAX, 0), rise, self.frame);
+                    // (the ranking, screen 7, after GAME OVER and the title loop's demo: from its last page to its first, at
+                    // the PS2's pace)
+                    let kind = 2 - (*page).min(2);
+                    let rows: Vec<Record> = record_rows(d, progress, *page).into_iter().map(|(members, score, name)| Record { score, members, name }).collect();
+                    let (top, black) = ranking_pace(d, kind, rows.len(), self.frame).unwrap_or((0.0, 1.0));
+                    let rise = num(&d.raw["ranking"]["rows"][kind]["first"]) - top;
+                    draw_ranking(painter, v, art, d, kind, &rows, (usize::MAX, 0), rise, self.frame);
                     painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha((black * 255.0) as u8));
                     return;
                 } else if *attract {
@@ -6119,6 +6200,40 @@ mod tests {
         r.characters = (0..4).map(|id| crate::menu::Character { id, name: format!("C{id}"), costumes: vec![10 + id, 20 + id], extra: false, prefix: String::new(), face: None }).collect();
         r.costume_of = (0..4).flat_map(|id| [(10 + id, 0), (20 + id, 1)]).collect();
         r
+    }
+
+    /// The title loop: the title runs out into the demo, whose run is four different fighters, both sides the CPU's; the
+    /// ranking runs out into the next round, START there is the menu; the demo ends 120 frames after its K.O. or 3601
+    /// after its flight.
+    #[test]
+    fn the_title_loop_goes_title_demo_ranking_and_round_again() {
+        let (d, mut seed) = (data(), 1);
+        let tag = Roster { ttt: Some(d.clone()), ..roster() };
+        let mut f = Front { page: Page::Title, frame: 0 };
+        assert!((0..1000).any(|_| matches!(f.tick(&tag, &mut seed), Outcome::TttDemo)));
+        let open = Data { original_unlocks: false, ..std::sync::Arc::try_unwrap(data()).unwrap_or_else(|_| unreachable!()) };
+        let run = Run::demo(&open, &tag, &progress(), &mut seed).unwrap();
+        let mut who: Vec<usize> = run.teams.iter().flatten().map(|p| p.0).collect();
+        who.sort_unstable();
+        assert_eq!((who, run.bench().is_some(), run.cpu(0) && run.cpu(1)), (vec![0, 1, 2, 3], true, true));
+        assert!(matches!(run.setup(&d).mode, Mode::Watch));
+        let ranking = |page| Front { page: Page::Records { page, scroll: 0, attract: true }, frame: 0 };
+        let mut f = ranking(0);
+        assert!((0..5000).any(|_| matches!(f.tick(&tag, &mut seed), Outcome::TttAttract)) && matches!(f.page, Page::Title));
+        let mut f = ranking(1);
+        f.key(0, Key::Button(0), &tag, &mut seed);
+        assert!(matches!(f.page, Page::Records { .. }));
+        f.key(0, Key::Start, &tag, &mut seed);
+        assert!(matches!(f.page, Page::Menu { .. }));
+        assert_eq!((opening(&d, 1), opening(&d, 0)), (Some(Opening::Embu), None));
+
+        let path: Vec<u8> = 2u32.to_le_bytes().into_iter().chain((0..14).flat_map(|k| (k as f32 * 1000.0).to_le_bytes())).collect();
+        let mut demo = DemoFight::new(Some(path.clone()));
+        assert!(demo.camera().is_some_and(|(e, t, fov)| e.x == 0.0 && t.x > e.x && e.y < 0.0 && fov > 0.0));
+        let steps = |demo: &mut DemoFight, decided| (1..9999).find(|_| demo.step(decided)).unwrap();
+        assert_eq!(steps(&mut demo, true), 120);
+        assert!(demo.camera().is_none());
+        assert_eq!((steps(&mut DemoFight::new(Some(path)), false), steps(&mut DemoFight::new(None), false)), (3603, 3601));
     }
 
     /// Online VS BATTLE: the select is the same on every computer whatever its save (all unlocked, the start slots,

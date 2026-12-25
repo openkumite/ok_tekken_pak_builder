@@ -231,6 +231,25 @@ pub struct EndingScene {
     pub done: bool,
 }
 
+fn u32_at(d: &[u8], o: usize) -> Option<u32> {
+    d.get(o..o.checked_add(4)?).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+}
+
+/// The camera path at `o` of `d`: u32 frames, then 7 floats a frame (eye, target, H; game units, y down).
+pub fn camera_path(d: &[u8], o: usize) -> Vec<[f32; 7]> {
+    let n = u32_at(d, o).unwrap_or(0) as usize;
+    let frames = o.checked_add(4).and_then(|o| d.get(o..)).unwrap_or_default().as_chunks::<28>().0;
+    frames.iter().take(n).map(|f| std::array::from_fn(|k| f32::from_le_bytes([f[4 * k], f[4 * k + 1], f[4 * k + 2], f[4 * k + 3]]))).collect()
+}
+
+/// A path's frame as a camera: eye, target (metres), field of view.
+pub fn film(f: &[f32; 7]) -> (Vec3, Vec3, f32) {
+    let to_m = |x: f32, y: f32, z: f32| Vec3::new(x, -y, -z) / UNITS;
+    // H on Tekken Tag's 512-pixel-wide screen, as its fight camera's (crate::rules::view_camera takes Tekken 3's 368)
+    let h = (f[6] * 368.0 / 512.0) as i64;
+    (to_m(f[0], f[1], f[2]), to_m(f[3], f[4], f[5]), tekken::view_camera(&tekken::View { h: h.max(1), ..Default::default() }).2)
+}
+
 /// The longest scene (0x3AAFF4's cap).
 const MAX_FRAMES: i32 = 7200;
 
@@ -272,13 +291,9 @@ impl EndingScene {
             scales.push(entry.and_then(|e| e.motion_scale).unwrap_or(4096) as f32 / 4096.0);
         }
         let cam = file(&d.camera)?;
-        let u32_at = |o: usize| cam.get(o..o.checked_add(4)?).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
-        // a path: u32 frames, then 7 floats a frame; the EMBU's file: u32 paths, their offsets, the paths
-        let path = |o: usize| -> Vec<[f32; 7]> {
-            let n = u32_at(o).unwrap_or(0) as usize;
-            let frames = cam.get(o + 4..).unwrap_or_default().as_chunks::<28>().0;
-            frames.iter().take(n).map(|f| std::array::from_fn(|k| f32::from_le_bytes([f[4 * k], f[4 * k + 1], f[4 * k + 2], f[4 * k + 3]]))).collect()
-        };
+        // (the EMBU's file: u32 paths, their offsets, the paths)
+        let u32_at = |o: usize| u32_at(&cam, o);
+        let path = |o: usize| camera_path(&cam, o);
         let cameras = match ending {
             Some(_) => vec![path(0)],
             None => (0..u32_at(0).unwrap_or(0).min(64) as usize).map(|k| path(u32_at(4 + 4 * k).unwrap_or(u32::MAX) as usize)).collect(),
@@ -591,11 +606,8 @@ impl EndingScene {
             f[4] -= 8.0;
             (f[0], f[1], f[2], f[6]) = (f[3] + d[0] * 1.2, f[4] + d[1] * 1.2, f[5] + d[2] * 1.2, f[6] * 0.8);
         }
-        let to_m = |x: f32, y: f32, z: f32| Vec3::new(x, -y, -z) / UNITS;
-        // H on Tekken Tag's 512-pixel-wide screen, as its fight camera's (crate::rules::view_camera takes Tekken 3's 368)
-        let h = (f[6] * 368.0 / 512.0) as i64;
-        let turn = self.turn();
-        (turn.transform_point3(to_m(f[0], f[1], f[2])), turn.transform_point3(to_m(f[3], f[4], f[5])), tekken::view_camera(&tekken::View { h: h.max(1), ..Default::default() }).2)
+        let (turn, (eye, target, fov_y)) = (self.turn(), film(&f));
+        (turn.transform_point3(eye), turn.transform_point3(target), fov_y)
     }
 }
 
