@@ -617,6 +617,11 @@ impl T4Fight {
             }
         }
         let next = self.brawl_flow(&mut b, pads.iter().any(|p| p.start));
+        if !replay {
+            let m = &b.melee;
+            let hit = |v: usize| m.hits.iter().filter(|h| h.1 == v).map(|h| h.2 as i32).sum::<i32>();
+            self.roar.step(self.phase, m.hits.iter().map(|h| h.2), m.actors.iter().zip(&m.taken).enumerate().map(|(v, (a, t))| (a.mv, t - hit(v))));
+        }
         if let (Phase::Replay(_, n), Some(pair)) = (self.phase, b.finisher) {
             b.mates.phase = Phase::Replay(None, n);
             b.melee.hits.clear();
