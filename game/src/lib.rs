@@ -3452,11 +3452,17 @@ impl App {
             let two = self.t4front.as_ref().is_some_and(|f| f.two_players());
             // (the run's player: P2 once a challenger has taken ARCADE over)
             let side = self.t4front.as_ref().map_or(0, |f| f.side);
-            let pads = self.player_pads(two || side == 1, true);
+            // (P2's pad as the left player's)
+            let second = self.t4front.as_ref().is_some_and(|f| f.second);
+            let mut pads = self.player_pads(two || side == 1 || second, true);
             self.tapped.clear();
             // (the scripts run on through the fights as through the front end: a pad a step)
-            let sp1 = (!self.script.is_empty()).then(|| self.script.remove(0));
-            let sp2 = (!self.p2_script.is_empty()).then(|| self.p2_script.remove(0));
+            let mut sp1 = (!self.script.is_empty()).then(|| self.script.remove(0));
+            let mut sp2 = (!self.p2_script.is_empty()).then(|| self.p2_script.remove(0));
+            if second {
+                pads.swap(0, 1);
+                std::mem::swap(&mut sp1, &mut sp2);
+            }
             // TRAINING's drill done: RESULTS 3 s later (PCSX2 t4eng28: the fighters standing, the HUD's counts gone)
             let drill = self.t4.as_ref().and_then(|r| Some((r.fight.drill.as_ref()?.time?, r.fight.lists[0].roster?, r.won)));
             if let (Some((time, roster, _)), Some(f)) = (drill.filter(|d| d.2 >= 180), self.t4front.as_mut()) {
@@ -3507,7 +3513,7 @@ impl App {
             // the attract demo: over after its time or its match, a button or START to MODE SELECT (PCSX2)
             let demo = self.t4.as_ref().and_then(|r| r.choice.as_ref()).is_some_and(|c| c.mode == t4front::Mode::Demo);
             if demo {
-                let p = sp1.unwrap_or(pads[0]);
+                let p = controls::merge(sp1.unwrap_or(pads[0]), sp2.unwrap_or(pads[1]));
                 let pressed = p.start || p.buttons != 0;
                 if pressed || self.t4.as_ref().is_some_and(|r| r.frame >= t4front::DEMO as usize) {
                     self.t4 = None;
@@ -6168,7 +6174,12 @@ impl App {
         let Some(run) = self.t4.as_ref() else { return };
         let players = run.fight.force.as_ref().map_or(1, |f| f.players.len());
         let seats = run.force_seats;
-        let mut pads = self.player_pads(seats[..players].contains(&1), true);
+        let second = self.t4front.as_ref().is_some_and(|f| f.second);
+        let mut pads = self.player_pads(second || seats[..players].contains(&1), true);
+        if second {
+            pads.swap(0, 1);
+            std::mem::swap(&mut self.script, &mut self.p2_script);
+        }
         // (the scripts: `--p1` .. `--p4`, a pad a step, each written as the player on the left: mirrored for one on the
         // screen's right, so "f" walks on toward its foe whichever side the camera shows it)
         let mut right = [false; 4];
@@ -6185,6 +6196,9 @@ impl App {
                     (pad.left, pad.right) = (pad.right, pad.left);
                 }
             }
+        }
+        if second {
+            std::mem::swap(&mut self.script, &mut self.p2_script);
         }
         self.tapped.clear();
         // a player's START: the pause menu over the stage frozen (not over the helicopter's scene, which it skips, nor
@@ -9237,22 +9251,23 @@ impl App {
                 // SURVIVAL's wins (this fight's from its result on) and whether the round is between its K.O. and the next fight
                 let t4_survival = self.t4front.as_ref().and_then(|f| f.survival()).zip(self.t4.as_ref()).map(|(n, r)| {
                     use crate::rules::t4::Phase;
-                    // (PCSX2 t4eng27: through the next fight too; gone once P1 is K.O.'d)
+                    let me = r.fight.player;
+                    // (PCSX2 t4eng27: through the next fight too; gone once the player is K.O.'d)
                     let after = match r.fight.phase {
-                        Phase::Over(w, ..) | Phase::Result(w, _) => w == Some(0) || n > 0 && w.is_none(),
-                        Phase::Won(w) => w == 0,
+                        Phase::Over(w, ..) | Phase::Result(w, _) => w == Some(me) || n > 0 && w.is_none(),
+                        Phase::Won(w) => w == me,
                         Phase::Start(_) | Phase::Fight => n > 0,
                         _ => false,
                     };
                     // (PCSX2: the count goes up by the replay (t4eng27: WIN:1 over it), the K.O. still shows the old one)
                     let won = matches!(r.fight.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_));
-                    let n = n + if won { r.fight.wins[0] as usize } else { 0 };
+                    let n = n + if won { r.fight.wins[me] as usize } else { 0 };
                     (n, after, matches!(r.fight.phase, Phase::Replay(..)), self.t4front.as_ref().and_then(|f| f.survival_rank(n)))
                 });
                 // The winner's count (0x1EB378), its side and wins: SURVIVAL's, and two players' VS session's (+0x27), this match's
                 // from its win pose on; none in the replay
                 let t4_streak = match t4_survival {
-                    Some((n, after, replay, _)) => (after && !replay).then_some((0, n as u32)),
+                    Some((n, after, replay, _)) => (after && !replay).then_some((1 - t4_other, n as u32)),
                     None => self.t4front.as_ref().zip(self.t4.as_ref()).filter(|(_, r)| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Vs)).and_then(|(f, r)| {
                         use crate::rules::t4::Phase;
                         let t = &r.fight;
@@ -9401,12 +9416,13 @@ impl App {
                         // replay)
                         if let Some((n, _, _, rank)) = t4_survival.filter(|s| *labels || s.1) {
                             let v = art::Screen::fit(ctx.content_rect());
-                            t4front::label(&painter, &v, art, t4_root, doc, &t4front::wins_label(n), 124.0, 2);
+                            let x = 340.0 * (1 - t4_other) as f32;
+                            t4front::label(&painter, &v, art, t4_root, doc, &t4front::wins_label(n), 124.0 + x, 2);
                             // (0x1EB4C0: the run's place in the records, +0x4C, " 1ST" .. "20TH", 0x40 left of WINS)
                             if let Some(r) = rank {
-                                t4front::label(&painter, &v, art, t4_root, doc, &t4front::rank_label(r), 60.0, 6);
+                                t4front::label(&painter, &v, art, t4_root, doc, &t4front::rank_label(r), 60.0 + x, 6);
                             }
-                            t4front::label_mid(&painter, &v, art, t4_root, doc, "SURVIVAL", 480.0);
+                            t4front::label_mid(&painter, &v, art, t4_root, doc, "SURVIVAL", [140.0, 480.0][t4_other]);
                         }
                         // (P1's at the left, P2's so far from the right as its digits need)
                         if let Some((side, n)) = t4_streak.filter(|_| t4pause.is_none()) {
