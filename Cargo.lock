@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "ok_tekken_pak_builder"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -4823,7 +4823,7 @@ dependencies = [
 
 [[package]]
 name = "tekken_pak"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "claxon",
@@ -4853,7 +4853,7 @@ dependencies = [
 
 [[package]]
 name = "tekken_sim"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "glam",
