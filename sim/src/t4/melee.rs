@@ -236,6 +236,8 @@ impl Melee {
             [at[0] + d * s, at[1] + h, at[2] + d * c]
         };
         let fits = |b: f32| self.fight.camera_events.floor.as_deref().filter(|fl| !fl.cam.is_empty()).is_none_or(|fl| eye_fits(fl, eye(b), at));
+        // (none that would leave them: out and back in, frame by frame, shook the picture)
+        let turn = if self.group.is_some() && !fits(b + turn) && fits(b) { 0.0 } else { turn };
         let (was, mut b) = (b, b + turn);
         // (an eye off the arena's camera polygons turns toward the nearest bearing that fits, by 5 degrees; one past a
         // quarter turn away is cut to)
@@ -244,7 +246,23 @@ impl Melee {
         {
             // (the frame's one turn: not on top of the one above)
             let off = wrap(to - was);
-            b = if off.abs() > FRAC_PI_2 || self.group.is_none() { to } else { was + off.abs().min(TURN[1]).copysign(off) };
+            b = if off.abs() > FRAC_PI_2 || self.group.is_none() {
+                to
+            } else {
+                // (only as far as it must: a whole turn each time the eye slid over the edge jolted it)
+                let (mut lo, mut hi) = (0.0, off.abs().min(TURN[1]).copysign(off));
+                if fits(was + hi) {
+                    for _ in 0..8 {
+                        let m = (lo + hi) / 2.0;
+                        if fits(was + m) {
+                            hi = m
+                        } else {
+                            lo = m
+                        }
+                    }
+                }
+                was + hi
+            };
         }
         let place = eye(b);
         self.group = Some((place, at));

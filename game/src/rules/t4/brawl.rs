@@ -1314,7 +1314,7 @@ mod tests {
                 let start = apart(&f.brawl.as_ref().unwrap().melee);
                 let (frame, second, cuts, jolt, out) = camera_turns(&mut f);
                 eprintln!("arena {k} teams {teams:?}: most {frame:.2} deg a frame, {second:.1} a second, {cuts} cuts, jolts {jolt:.1} mm, {:.1}% out, {start:.3} apart at the start", out * 100.0);
-                assert!(frame <= 1.0 && second <= 50.0 && cuts <= 2 && jolt <= 5.0 && out <= 0.03 && start >= 0.08, "arena {k} teams {teams:?}");
+                assert!(frame <= 1.0 && second <= 50.0 && cuts <= 2 && jolt <= 2.5 && out <= 0.03 && start >= 0.08, "arena {k} teams {teams:?}");
             }
         }
     }
