@@ -261,6 +261,12 @@ pub fn begin(app: &mut App, args: &[String]) -> Result<Steps> {
         }
         // Tekken Tag's title loop; its main menu (--keys go on from it)
         Some("ttt-title") => app.screen = Some(Screen::Ttt(Box::new(ttt::Front { page: ttt::Page::Title, frame: 0 }))),
+        // (that arena's demo fight: --stage N, --frames N its flight's frame)
+        Some("ttt-demo") => {
+            let d = app.roster.ttt.clone().context("no Tekken Tag")?;
+            let run = ttt::Run::demo(&d, &app.roster, &ttt::progress(), &mut app.seed).context("too few fighters")?;
+            app.load(&r, Some(FightSetup { stage: app.stage, ..run.setup(&d) }), Vec::new())?;
+        }
         Some("ttt-menu") => app.screen = Some(Screen::Ttt(Box::new(ttt::Front::menu()))),
         // Tekken Tag's ending (--variant E, --costume N; --roll: the staff roll first), or its EMBU (--variant: the
         // cast), N frames in
