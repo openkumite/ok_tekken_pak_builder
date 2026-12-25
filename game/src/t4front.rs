@@ -297,11 +297,26 @@ pub fn label_mid(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Pat
 /// Text in one of 0x22C478's big fonts, whose colour is a palette: `font` 2 (30 high, 27 a letter) or 4 (48, 41), its
 /// pen from the top left (`x`, `y`) on.
 #[allow(clippy::too_many_arguments)]
-pub fn big_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, font: u8, (x, y): (f32, f32), palette: usize) {
+pub fn big_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, font: u8, (x, y): (f32, f32), palette: usize, alpha: f32) {
     let (adv, size) = if font == 4 { (41.0, 48.0) } else { (27.0, 30.0) };
     for (i, c) in text.chars().enumerate() {
-        glyphs(painter, v, art, root, hud, c.encode_utf8(&mut [0; 4]), palette, (Some(x + adv * i as f32 + size / 2.0), y + size / 2.0), size / 30.0, Color32::WHITE);
+        glyphs(painter, v, art, root, hud, c.encode_utf8(&mut [0; 4]), palette, (Some(x + adv * i as f32 + size / 2.0), y + size / 2.0), size / 30.0, Color32::from_white_alpha((alpha * 255.0) as u8));
     }
+}
+
+/// The attract demo's page over its fight (0x1FB078's table at 0x311190, the title's pictures of file 1388 added to the
+/// scene): each its middle, the frames it waits and its palette's teal over its mask.
+/// shortcut: the masks are cut at half brightness, the logo's highlights lost (its colour a mean, PCSX2 t4eng7); upgrade
+/// when the converter writes the pictures in their own colours
+const DEMO_PAGE: [([f32; 2], u32, [u8; 3]); 5] =
+    [([320.0, 72.0], 0, [115, 143, 145]), ([480.0, 360.0], 60, [69, 125, 128]), ([160.0, 360.0], 60, [89, 128, 126]), ([320.0, 224.0], 30, [90, 128, 126]), ([320.0, 400.0], 90, [98, 128, 128])];
+
+/// `fought` frames into the demo's fight: how far GAME OVER (gone over 60 frames from the 300th, 0x1FB200) and each of
+/// [`DEMO_PAGE`]'s pictures (in over 45) show.
+fn demo_page(fought: u32) -> (f32, [f32; 5]) {
+    let t = fought.saturating_sub(300);
+    let ease = |n: u32, of: u32| (1.0 - (std::f32::consts::PI * n.min(of) as f32 / of as f32).cos()) / 2.0;
+    (1.0 - ease(t, 60), DEMO_PAGE.map(|(_, wait, _)| ease(t.saturating_sub(wait), 45)))
 }
 
 /// The middle of the big win count's WIN: picture (0x1EB378): P1's at the left, P2's so far from the right as its digits
@@ -1378,7 +1393,7 @@ const BOSS: usize = 5;
 /// The continue's count (0x1E0220 / 0x1E8878): 990 down, the digit counter / 110 + 1; GAME OVER for 180 frames.
 const CONTINUE: u32 = 990;
 /// The title as PCSX2 shows it (Europe, PAL60): MODE SELECT left alone this long fades out over [`IDLE_FADE`]; the
-/// title fades in over [`TITLE_IN`], holds, fades out over [`TITLE_OUT`] and the attract demo plays [`DEMO`] frames.
+/// title fades in over [`TITLE_IN`], holds, fades out over [`TITLE_OUT`] and the attract demo plays.
 /// shortcut: timed from a PCSX2 recording (t4eng7's), not traced in the code; upgrade from the scene's counters
 const IDLE: u32 = 580;
 const IDLE_FADE: u32 = 72;
@@ -1390,7 +1405,6 @@ const TITLE_OUT: u32 = 70;
 /// shortcut: how long a page stays after the button is not in the recording; upgrade from one with the pad's log
 const PAGE_BLACK: u32 = 18;
 const SELECT_BLACK: u32 = 33;
-pub const DEMO: u32 = 1200;
 /// The title's IPU movie (file 235: the logo in its lightning).
 const TITLE_MOVIE: usize = 235;
 /// The 3D select's sky (file 246).
@@ -5883,7 +5897,10 @@ impl Front {
         if let Some(m) = &self.bg {
             m.draw(painter.ctx(), painter, v.rect);
         }
-        glyphs(painter, v, art, &self.a.root, &self.hud, "PRESS P1 START BUTTON", 23, (None, 327.0), 14.0 / 27.0, art::additive(text_colour(6)));
+        // (48 frames of 64, PCSX2 t4eng7)
+        if frame & 0x30 != 0 {
+            glyphs(painter, v, art, &self.a.root, &self.hud, "PRESS P1 START BUTTON", 23, (None, 327.0), 14.0 / 27.0, art::additive(text_colour(6)));
+        }
         // (namco's 216 x 29 and the copyright's 544 x 13 where PCSX2 shows their letters)
         for (k, rgb, q) in [(1, [182, 11, 14], [240.0, 355.6, 416.7, 375.9]), (4, [255, 255, 255], [48.0, 400.0, 592.0, 413.0])] {
             let Some((tex, _)) = self.a.title.get(k).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
@@ -5892,6 +5909,24 @@ impl Front {
         }
         let shade = if frame < TITLE_IN { 1.0 - frame as f32 / TITLE_IN as f32 } else { (frame + TITLE_OUT).saturating_sub(TITLE) as f32 / TITLE_OUT as f32 };
         fill(painter, v, [0, 0, 0], shade);
+    }
+
+    /// The attract demo's lines, `frame` frames in: the sides' prompts (0x1E3470), GAME OVER and the page over it.
+    pub fn draw_demo(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, frame: u32, fought: u32) {
+        for (k, x) in JOIN_X.into_iter().enumerate() {
+            if let Some(text) = join_prompt(frame, k == 0 || self.p2_pad, k) {
+                label_mid(painter, v, art, &self.a.root, &self.hud, text, x);
+            }
+        }
+        let (over, page) = demo_page(fought);
+        big_text(painter, v, art, &self.a.root, &self.hud, "GAME OVER", 2, (198.0, 209.0), 16, over / 2.0);
+        for (k, (([x, y], _, rgb), a)) in DEMO_PAGE.into_iter().zip(page).enumerate().filter(|p| p.1 .1 > 0.0) {
+            let Some((tex, [w, h])) = self.a.title.get(k).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
+            let (w, h) = (w as f32 / 2.0, h as f32 / 2.0);
+            let [r, g, b] = rgb.map(|c| (f32::from(c) * a) as u8);
+            let place = egui::Rect::from_min_max(at(v, x - w, y - h), at(v, x + w, y + h));
+            painter.image(tex.id(), place, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), art::additive(Color32::from_rgb(r, g, b)));
+        }
     }
 
     /// The replay notice (message 16 on a navy box from (32, 100) to (608, 420), lines 23 apart from (71, 116), the ones
@@ -7695,8 +7730,8 @@ impl Front {
         let line = |text: String, palette: usize, kind: u32, y: f32| tekken::t4::Banner { text, palette, kind, x: None, y, s0: 1.0, hold: 1000, age: 8 };
         match self.screen {
             Screen::Vs { .. } => match (self.picked.as_ref().map(|c| c.mode), self.ladder.as_ref()) {
-                // (TEKKEN FORCE's card: no title, 0x1DF688)
-                (Some(Mode::Force), _) => Vec::new(),
+                // (TEKKEN FORCE's card and the attract demo's: no title, 0x1DF688, PCSX2 t4eng7)
+                (Some(Mode::Force | Mode::Demo), _) => Vec::new(),
                 // (PCSX2: SURVIVAL's FIGHT n where ARCADE has its stage; TEAM BATTLE's BATTLE and its number as VS BATTLE's)
                 (Some(Mode::Survival), Some(l)) => vec![line(format!("FIGHT {}", l.at + 1), 6, 2, 44.0)],
                 // (PCSX2 t4eng28: TRAINING)
@@ -9077,6 +9112,15 @@ mod tests {
         assert_eq!([0, 1, 2].map(|k| team_row(k, 300, 5, (-2, 0))), [144, 72, 0]);
         assert_eq!([0, 1].map(|k| team_row(k, 400, 2, (0, 0))), [108, 36]);
         assert_eq!(team_row(0, 400, 1, (0, 0)), 72);
+    }
+
+    #[test]
+    fn the_demos_page_comes_in_as_game_over_goes() {
+        assert_eq!(demo_page(0), (1.0, [0.0; 5]));
+        assert_eq!(demo_page(300), (1.0, [0.0; 5]));
+        let (over, page) = demo_page(345);
+        assert!(over < 0.2 && page[0] == 1.0 && (0.2..0.3).contains(&page[3]) && page[1] == 0.0);
+        assert_eq!(demo_page(300 + 90 + 45), (0.0, [1.0; 5]));
     }
 
     #[test]

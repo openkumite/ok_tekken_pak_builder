@@ -3510,12 +3510,12 @@ impl App {
                 }
                 return;
             }
-            // the attract demo: over after its time or its match, a button or START to MODE SELECT (PCSX2)
+            // the attract demo: over after its time or its round, a button or START to MODE SELECT (PCSX2)
             let demo = self.t4.as_ref().and_then(|r| r.choice.as_ref()).is_some_and(|c| c.mode == t4front::Mode::Demo);
             if demo {
                 let p = controls::merge(sp1.unwrap_or(pads[0]), sp2.unwrap_or(pads[1]));
                 let pressed = p.start || p.buttons != 0;
-                if pressed || self.t4.as_ref().is_some_and(|r| r.frame >= t4front::DEMO as usize) {
+                if pressed || self.t4.as_ref().is_some_and(|r| r.fight.attract_black() > 1.0) {
                     self.t4 = None;
                     self.scene = None;
                     if let Some(f) = self.t4front.as_mut() {
@@ -5951,6 +5951,7 @@ impl App {
             let demo = choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
             let front = self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front));
             let track = front.and_then(|f| f.fight_song(stage, demo)).or_else(|| ttt::t4_music(&self.assets.root, stage));
+            fight.attract = demo;
             fight.survival = choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Survival);
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
             if choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Training) {
@@ -9230,7 +9231,6 @@ impl App {
                         }),
                     ))
                 });
-                // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
                 let t4_ta = self
                     .t4front
@@ -9238,7 +9238,9 @@ impl App {
                     .and_then(|f| f.time_attack())
                     .zip(self.t4.as_ref())
                     .map(|((st, t, label), r)| (t4front::stage_label(st, r.frame as u32), t + r.rounds.iter().sum::<u32>(), label));
-                let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo)).map(|r| r.frame as u32);
+                // (the attract demo: its frames, and the fight's own)
+                let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo));
+                let t4_demo = t4_demo.map(|r| (r.frame as u32, r.fight.round_frames.saturating_sub(r.fight.clock)));
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
                 // (a second pad plugged: PCSX2 t4eng28's TEAM BATTLE shows PRESS P2 START on its side)
                 let t4_p2_pad = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
@@ -9316,9 +9318,11 @@ impl App {
                 // (a fight from the front end comes out of black over 16 frames, 0x1E017C)
                 let t4_black = self.t4.as_ref().and_then(|r| match &r.demo {
                     Some(d) => Some(d.black()),
-                    None => (r.choice.is_some() && r.frame < 16).then_some(1.0 - r.frame as f32 / 16.0),
+                    None if r.choice.is_some() && r.frame < 16 => Some(1.0 - r.frame as f32 / 16.0),
+                    None => Some(r.fight.attract_black().min(1.0)).filter(|&a| a > 0.0),
                 });
                 let t4_root = &self.assets.root;
+                let t4_lines = self.t4front.as_ref();
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
                 let points = r.size;
@@ -9403,8 +9407,6 @@ impl App {
                             Some(_) => ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("t4_labels"))),
                             None => painter,
                         };
-                        // shortcut: the labels' turns (40 frames each, 20 between) and GAME OVER's look are by eye on a
-                        // PCSX2 recording; upgrade from the attract scene's draw
                         // (PCSX2: "STAGE  n" and the total as mm:ss:cc in cyan, TIME ATTACK in white over the other side)
                         // (the stage and total go with the bars, 0x1EB2A0 under 0x35A458 / 0x35A48C; the mode's name stays: PCSX2
                         // t4eng31's ARCADE replay and YOU WIN)
@@ -9449,9 +9451,9 @@ impl App {
                             // (its pause hides all but TRAINING: PCSX2 t4eng27 r10)
                             if let (Some((k, n, clock, name, cmd)), None) = (todo, t4pause) {
                                 // (0x1D4768, 0x1D45CC: the row's number in font 4, the rest in font 2, palette 16)
-                                t4front::big_text(&painter, &v, art, t4_root, doc, &format!("{k:2}"), 4, (32.0, 24.0), 16);
-                                t4front::big_text(&painter, &v, art, t4_root, doc, &format!("/{n}"), 2, (120.0, 26.0), 16);
-                                t4front::big_text(&painter, &v, art, t4_root, doc, clock, 2, (376.0, 26.0), 16);
+                                t4front::big_text(&painter, &v, art, t4_root, doc, &format!("{k:2}"), 4, (32.0, 24.0), 16, 1.0);
+                                t4front::big_text(&painter, &v, art, t4_root, doc, &format!("/{n}"), 2, (120.0, 26.0), 16, 1.0);
+                                t4front::big_text(&painter, &v, art, t4_root, doc, clock, 2, (376.0, 26.0), 16, 1.0);
                                 if let Some(f) = self.t4front.as_ref() {
                                     f.draw_drill(&painter, &v, art, name, cmd);
                                 }
@@ -9480,18 +9482,8 @@ impl App {
                             let v = art::Screen::fit(ctx.content_rect());
                             t4front::label_mid(&painter, &v, art, t4_root, doc, text, [140.0, 480.0][t4_other]);
                         }
-                        if let Some(t) = t4_demo {
-                            let v = art::Screen::fit(ctx.content_rect());
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, "GAME OVER", 23, (None, 224.0), 1.0, egui::Color32::from_white_alpha(90));
-                            // (PCSX2 t4eng11, a shot a second: PRESS P1 START / INSERT COIN and FREE PLAY / CREDIT 0 in turn)
-                            let labels = match t % 120 {
-                                0..40 => Some(("PRESS P1 START", "INSERT COIN")),
-                                60..100 => Some(("FREE PLAY", "CREDIT 0")),
-                                _ => None,
-                            };
-                            for (text, x) in labels.into_iter().flat_map(|(a, b)| [(a, 140.0), (b, 482.0)]) {
-                                t4front::label_mid(&painter, &v, art, t4_root, doc, text, x);
-                            }
+                        if let Some((f, (t, fought))) = t4_lines.zip(t4_demo) {
+                            f.draw_demo(&painter, &art::Screen::fit(ctx.content_rect()), art, t, fought);
                         }
                     }
                     if bars {
