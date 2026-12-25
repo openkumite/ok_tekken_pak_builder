@@ -734,6 +734,8 @@ struct ReplayRec {
 /// The fight being played.
 struct Fight {
     bout: Bout,
+    /// Tekken Tag's title loop: its demo fight's camera flight and end.
+    demo: Option<ttt::DemoFight>,
     setup: Option<FightSetup>,
     /// Arcade: the ladder of opponent character ids.
     ladder: Vec<usize>,
@@ -1889,7 +1891,7 @@ impl App {
             let track = sound.arena_music(stage).or(arcade).or(t4.as_ref()).or_else(|| bgm.and_then(|b| sound.music(b))).or_else(|| sound.music_for(&names[k])).or_else(|| sound.arena_music(arena));
             audio.music(track);
         }
-        if watch {
+        if watch && self.roster.ttt.is_none() {
             // the attract demo's fighters have 125 health (0x800516CC)
             for f in &mut bout.game.fight.fighters {
                 f.max_health = 125 * tekken_sim::ONE;
@@ -1909,8 +1911,10 @@ impl App {
             costumes: models.map(|m| self.roster.costume_of.get(&m).copied().unwrap_or(0)),
             names: names.clone(),
             humans: [bout.cpu[0].is_none() && mode != Some(Mode::Watch), bout.cpu[1].is_none() && mode != Some(Mode::Practice)],
-            demo: mode == Some(Mode::Watch),
-            hidden: mode == Some(Mode::Practice),
+            demo: mode == Some(Mode::Watch) && self.roster.ttt.is_none(),
+            // (Tekken Tag's demo shows nothing over the fight, PCSX2)
+            hidden: mode == Some(Mode::Practice) || (mode == Some(Mode::Watch) && self.roster.ttt.is_some()),
+            quiet: mode == Some(Mode::Watch) && self.roster.ttt.is_some(),
             stage: (mode == Some(Mode::Arcade)).then(|| setup.as_ref().map_or(1, |s| s.level as u32 + 1)),
             partners: self.tag_models.filter(|_| setup.is_none()).map(|p| p.map(|m| self.roster.characters.iter().find(|c| c.costumes.contains(&m)).map_or("?".into(), |c| c.name.clone()))),
             ..Default::default()
@@ -1961,6 +1965,7 @@ impl App {
         bout.game.sound = self.sound.clone().map(|d| Box::new(tekken::sound::FightSound::new(d, banks, voices, state)));
         self.fight = Some(Fight {
             bout,
+            demo: (watch && self.roster.ttt.is_some()).then(|| ttt::DemoFight::new(kumite_fs::read(&self.assets.root.join(format!("stages/demo_{stage:02}.bin"))).ok())),
             setup,
             ladder,
             names,
@@ -4100,6 +4105,18 @@ impl App {
             let (a, fr) = f.fighters[0].animation(&f.data);
             log::info!("{status}; P1 {a}@{fr} at {:.0}", f.fighters[0].root().x);
         }
+        // Tekken Tag's: over its arena, the round's ranking
+        let decided = fight.bout.decided();
+        let shown = matches!(fight.bout.phase, Phase::Replay { .. } | Phase::Result { .. } | Phase::MatchOver { .. });
+        if fight.demo.as_mut().is_some_and(|d| d.step(decided) || shown) {
+            if let Some(a) = self.audio.as_mut() {
+                a.music(None);
+            }
+            self.ttt_run = None;
+            let page = ttt::Page::Records { page: usize::from(self.attract.step % 3), scroll: 0, attract: true };
+            self.screen = Some(Screen::Ttt(Box::new(ttt::Front { page, frame: 0 })));
+            return;
+        }
         // the attract demo ends 90 frames after round 1's K.O. or time-up: no replay, no win pose (0x80050924);
         // the records screens are not done, so the attract loop goes on
         let demo_over = fight.setup.as_ref().is_some_and(|s| s.mode == Mode::Watch) && matches!(fight.bout.phase, Phase::Replay { .. } | Phase::Result { .. } | Phase::MatchOver { .. });
@@ -5633,6 +5650,22 @@ impl App {
                 }
             }
             Outcome::TttEmbu(cast, cursor) => self.start_ttt_embu(cast, ttt::Page::Theater { cursor }),
+            Outcome::TttDemo => {
+                let Some(d) = self.roster.ttt.clone() else { return };
+                let run = ttt::Run::demo(&d, &self.roster, &ttt::progress(), &mut self.seed);
+                // (too few fighters for one: the title again)
+                self.outcome(run.map_or(Outcome::TttAttract, |r| Outcome::TttFight(Box::new(r))));
+            }
+            Outcome::TttAttract => {
+                self.attract.step = (self.attract.step + 1) % 3;
+                let Some(d) = self.roster.ttt.clone() else { return };
+                self.screen = Some(Screen::Ttt(Box::new(ttt::Front { page: ttt::Page::Title, frame: 0 })));
+                match ttt::opening(&d, self.attract.step) {
+                    Some(ttt::Opening::Movie(m)) => self.start_ttt_movie(m, menu::AfterMovie::Ttt(Box::new(ttt::Page::Title))),
+                    Some(ttt::Opening::Embu) => self.start_ttt_embu(0, ttt::Page::Title),
+                    None => {}
+                }
+            }
             Outcome::TttSaved => {
                 self.records.ttt = ttt::progress();
                 self.records.save();
@@ -6658,7 +6691,9 @@ impl App {
             if let Some(a) = self.audio.as_mut() {
                 a.music(None);
             }
-            self.screen = Some(Screen::Ttt(Box::new(ttt::Front { page: run.back, frame: 0 })));
+            // (START in the title loop's EMBU: MODE SELECT)
+            let front = if skip && matches!(run.back, ttt::Page::Title) { ttt::Front::menu_from_loop(&self.roster) } else { ttt::Front { page: run.back, frame: 0 } };
+            self.screen = Some(Screen::Ttt(Box::new(front)));
         }
     }
 
@@ -7054,6 +7089,7 @@ impl App {
         bout.game.sound = self.sound.clone().map(|d| Box::new(tekken::sound::FightSound::new(d, banks, voices, Default::default())));
         self.fight = Some(Fight {
             bout,
+            demo: None,
             setup: Some(setup),
             ladder: Vec::new(),
             names,
@@ -7928,6 +7964,17 @@ impl App {
             return true;
         }
         // the attract demo: START (only) goes to the main menu, without a sound (0x800510D4)
+        if fight.demo.is_some() {
+            // (Tekken Tag's: its START sound, 0x3B1198)
+            if key == Key::Start {
+                (self.fight, self.scene, self.ttt_run) = (None, None, None);
+                if let Some(a) = self.audio.as_mut() {
+                    a.music(None);
+                }
+                self.screen = Some(Screen::Ttt(Box::new(ttt::Front::menu_from_loop(&self.roster))));
+            }
+            return key != Key::Back;
+        }
         if fight.setup.as_ref().is_some_and(|s| s.mode == Mode::Watch) {
             if key == Key::Start {
                 self.fight = None;
@@ -8354,6 +8401,11 @@ impl App {
                         let dir = glam::Vec3::new(fc.yaw.sin() * fc.pitch.cos(), fc.pitch.sin(), fc.yaw.cos() * fc.pitch.cos());
                         Camera::new(target + dir * fc.distance, target, fov_y)
                     }
+                    None if ranking.is_none()
+                        && let Some((e, t, fov_y)) = fight.demo.as_ref().and_then(ttt::DemoFight::camera) =>
+                    {
+                        Camera::new(e, t, fov_y)
+                    }
                     None => match cutscene {
                         // the scene's scripted camera
                         Some(cs) => {
@@ -8363,7 +8415,8 @@ impl App {
                         None => Camera { roll: view.roll as f32 * std::f32::consts::TAU / 4096.0, ..Camera::new(eye, eye + forward, fov_y) },
                     },
                 };
-                if game.fight.floor.is_some() && matches!(game.camera_mode, tekken::CameraMode::Fight) && self.debug.free_cam.is_none() && cutscene.is_none() && ranking.is_none() {
+                let flying = ranking.is_none() && fight.demo.as_ref().is_some_and(|d| d.camera().is_some());
+                if game.fight.floor.is_some() && matches!(game.camera_mode, tekken::CameraMode::Fight) && self.debug.free_cam.is_none() && cutscene.is_none() && ranking.is_none() && !flying {
                     let feet = [0, 1].map(|i| {
                         let p = game.fight.fighters[i].root() / tekken::UNITS;
                         glam::Vec3::new(p.x, game.shown_floor(i), p.z)
@@ -8429,7 +8482,7 @@ impl App {
                     gpu::FloorShades { centre: [centre[0] as f32 / u, -centre[1] as f32 / u], tile: l.tile as f32 / u, shades }
                 });
                 // Tekken Tag's fight: nothing of the arena's scenery stands before the fighters (its z guard)
-                if scene.z_guard && cutscene.is_none() {
+                if scene.z_guard && cutscene.is_none() && !flying {
                     cam.scenery_cut = tekken::scenery_cut(cam.eye, cam.target - cam.eye, [shown(0), shown(1)].map(|p| p / tekken::UNITS));
                 }
                 // ... nor of its people (gp-0x6128: every arena)
@@ -8641,6 +8694,8 @@ impl App {
         // (Tekken 4's projection has its own: 686.24 across, 640.49 down, already 4:3)
         if self.roster.ttt.is_some() && self.t4.is_none() {
             cam.y_stretch = 480.0 / 448.0;
+            // (King's sky stands up to 3 km off)
+            cam.clip = Some((0.05, 4000.0));
         }
         // the HUD's depth: 1 m behind the farther fighter (0x3C0098)
         let forward = (cam.target - cam.eye).normalize_or_zero();

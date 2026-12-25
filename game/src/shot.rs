@@ -259,7 +259,8 @@ pub fn begin(app: &mut App, args: &[String]) -> Result<Steps> {
             }
             return Ok(Steps::T4);
         }
-        // Tekken Tag's main menu (--keys go on from it)
+        // Tekken Tag's title loop; its main menu (--keys go on from it)
+        Some("ttt-title") => app.screen = Some(Screen::Ttt(Box::new(ttt::Front { page: ttt::Page::Title, frame: 0 }))),
         Some("ttt-menu") => app.screen = Some(Screen::Ttt(Box::new(ttt::Front::menu()))),
         // Tekken Tag's ending (--variant E, --costume N; --roll: the staff roll first), or its EMBU (--variant: the
         // cast), N frames in
