@@ -1227,6 +1227,15 @@ pub fn join_prompt(t: u32, pad: bool, side: usize) -> Option<&'static str> {
     }
 }
 
+/// The stage over the player's bar (0x1EB2A0), by the frame count: the last one's turns to FINAL 64 frames of every 128.
+pub fn stage_label((stage, last): (usize, bool), t: u32) -> String {
+    if last && t & 0x40 != 0 {
+        " FINAL  ".into()
+    } else {
+        format!("STAGE {stage:2}")
+    }
+}
+
 /// The prompt's middle over each side.
 pub const JOIN_X: [f32; 2] = [146.0, 486.0];
 
@@ -4231,9 +4240,9 @@ impl Front {
         l.level = Some((d, st.min(7)));
     }
 
-    /// TIME ATTACK's line over the fight (PCSX2): the stage and the total so far.
+    /// TIME ATTACK's line over the fight (PCSX2): the stage, whether it is the last, and the total so far.
     /// STORY BATTLE's too (PCSX2 t4eng11: its stage, the total and STORY BATTLE), and ARCADE's (PCSX2 t4eng31).
-    pub fn time_attack(&self) -> Option<(usize, u32, Option<&'static str>)> {
+    pub fn time_attack(&self) -> Option<((usize, bool), u32, Option<&'static str>)> {
         let label = |m: Mode| match m {
             Mode::TimeAttack => Some(Some("TIME ATTACK")),
             Mode::Story => Some(Some("STORY BATTLE")),
@@ -4242,7 +4251,7 @@ impl Front {
             _ => None,
         };
         // (0x1EB6B8: with two players neither side's)
-        self.ladder.as_ref().filter(|l| l.rival.is_none()).and_then(|l| Some((l.at + 1, l.time + l.lost, label(l.mode)?)))
+        self.ladder.as_ref().filter(|l| l.rival.is_none()).and_then(|l| Some(((l.at + 1, l.at + 1 == l.fights.len()), l.time + l.lost, label(l.mode)?)))
     }
 
     /// The line over P2's side during CONTINUE? (PCSX2: PLEASE WAIT in ARCADE, the mode's name in STORY BATTLE).
@@ -9068,6 +9077,12 @@ mod tests {
         assert_eq!([0, 1, 2].map(|k| team_row(k, 300, 5, (-2, 0))), [144, 72, 0]);
         assert_eq!([0, 1].map(|k| team_row(k, 400, 2, (0, 0))), [108, 36]);
         assert_eq!(team_row(0, 400, 1, (0, 0)), 72);
+    }
+
+    #[test]
+    fn the_last_stages_label_turns_to_final() {
+        assert_eq!([0, 63, 64, 127, 128].map(|t| stage_label((8, true), t)), ["STAGE  8", "STAGE  8", " FINAL  ", " FINAL  ", "STAGE  8"]);
+        assert_eq!(stage_label((7, false), 64), "STAGE  7");
     }
 
     #[test]

@@ -9232,7 +9232,12 @@ impl App {
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
-                let t4_ta = self.t4front.as_ref().and_then(|f| f.time_attack()).zip(self.t4.as_ref()).map(|((st, t, label), r)| (st, t + r.rounds.iter().sum::<u32>(), label));
+                let t4_ta = self
+                    .t4front
+                    .as_ref()
+                    .and_then(|f| f.time_attack())
+                    .zip(self.t4.as_ref())
+                    .map(|((st, t, label), r)| (t4front::stage_label(st, r.frame as u32), t + r.rounds.iter().sum::<u32>(), label));
                 let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo)).map(|r| r.frame as u32);
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
                 // (a second pad plugged: PCSX2 t4eng28's TEAM BATTLE shows PRESS P2 START on its side)
@@ -9403,12 +9408,12 @@ impl App {
                         // (PCSX2: "STAGE  n" and the total as mm:ss:cc in cyan, TIME ATTACK in white over the other side)
                         // (the stage and total go with the bars, 0x1EB2A0 under 0x35A458 / 0x35A48C; the mode's name stays: PCSX2
                         // t4eng31's ARCADE replay and YOU WIN)
-                        if let Some((st, t, label)) = t4_ta.filter(|_| *labels) {
+                        if let Some((stage, t, label)) = t4_ta.as_ref().filter(|_| *labels) {
                             let v = art::Screen::fit(ctx.content_rect());
                             // (0x1EB2A0: over the player's side, 340 a side)
                             let x = 340.0 * (1 - t4_other) as f32;
                             if *shown {
-                                let line = format!("STAGE {st:2}  {:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60);
+                                let line = format!("{stage}  {:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60);
                                 t4front::label(&painter, &v, art, t4_root, doc, &line, 21.0 + x, 4);
                             }
                             if let Some(l) = label {
