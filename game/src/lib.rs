@@ -487,13 +487,13 @@ impl T4Demo {
     }
 }
 
-/// Row `now`'s command as TRAINING and the demonstrations show it: a chain's rows' first (+0x2C's list).
-fn t4_row_command(l: &tekken_sim::t4::MoveList, now: u16) -> String {
-    let row = |i: u16| l.rows.get(usize::from(i)).map(|w| if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() });
+/// Row `now` as TRAINING and the demonstrations show it, its name and command: a chain's rows first (+0x2C's list).
+fn t4_panel_rows(l: &tekken_sim::t4::MoveList, now: u16) -> Vec<(String, String)> {
+    let row = |i: u16| l.rows.get(usize::from(i)).map(|w| (w.name.clone(), if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() }));
     let t = &l.training;
     let chain = t.rows.get(usize::from(now)).map(|c| c[0]).filter(|&c| c >= 0 && l.rows.get(usize::from(now)).is_some_and(|w| w.kind != 9));
     let first = chain.into_iter().flat_map(|c| (c as usize..).map(|k| t.at(k)).take_while(|&i| i != 0));
-    first.chain([now]).filter_map(row).collect::<Vec<_>>().join(" ")
+    first.chain([now]).filter_map(row).collect()
 }
 
 /// A controller can join only once. Keep the occupied prefix in join order, and the
@@ -9296,24 +9296,24 @@ impl App {
                     // (PCSX2: TRAINING alone through the intros)
                     let intro = matches!(r.fight.phase, tekken::t4::Phase::Intro(..));
 
-                    l.rows.get(usize::from(now)).filter(|_| d.time.is_none() && now != 0 && !intro).map(|w| {
-                        let cmd = t4_row_command(l, now);
+                    l.rows.get(usize::from(now)).filter(|_| d.time.is_none() && now != 0 && !intro).map(|_| {
                         let n = (d.start..).take_while(|&k| t.at(k) != 0).count();
                         let f = d.frames.saturating_sub(tekken::t4::DRILL_LEAD);
                         let clock = if f / 3600 >= 100 { "99:59:99".to_string() } else { format!("{:02}:{:02}:{:02}", f / 3600, f / 60 % 60, f % 60 * 100 / 60) };
-                        (d.at - d.start + 1, n, clock, w.name.clone(), cmd)
+                        (d.at - d.start + 1, n, clock, t4_panel_rows(l, now))
                     })
                 });
                 if let Some(f) = self.t4front.as_mut() {
                     f.wide = wide_hud;
                 }
                 let t4_state = self.t4.as_ref().map(|t| &t.fight);
-                // (a demonstration's row, its name and command in TRAINING's box: a recorded combo's not)
+                // (a demonstration's rows in TRAINING's box, their inputs and the script's frame: a recorded combo's not)
                 let t4_shown = self.t4.as_ref().and_then(|r| {
                     let d = r.demo.as_ref().filter(|d| d.shown())?;
                     let t4front::PauseAction::Demo(row) = d.shows else { return None };
                     let l = &r.fight.lists[0];
-                    Some((l.rows.get(row)?.name.clone(), t4_row_command(l, row as u16)))
+                    let done = l.rows.get(row)?.inputs.clone();
+                    Some((t4_panel_rows(l, row as u16), done, d.script.as_ref().map_or(0, |s| s.at())))
                 });
                 // (a fight from the front end comes out of black over 16 frames, 0x1E017C)
                 let t4_black = self.t4.as_ref().and_then(|r| match &r.demo {
@@ -9442,20 +9442,22 @@ impl App {
                         }
                         // (PCSX2 t4eng28: TRAINING where SURVIVAL is; the row's number big and its drill's rows top left, the clock
                         // top right, the row's box at the bottom; only TRAINING once the drill is done)
-                        if let (Some((name, cmd)), Some(f)) = (&t4_shown, self.t4front.as_ref()) {
-                            f.draw_drill(&painter, &art::Screen::fit(ctx.content_rect()), art, name, cmd);
+                        if let (Some((rows, done, at)), Some(f)) = (&t4_shown, self.t4front.as_ref()) {
+                            // (an older pack has no inputs: all lit)
+                            let played = (!done.is_empty()).then_some((&done[..], *at));
+                            f.draw_drill(&painter, &art::Screen::fit(ctx.content_rect()), art, rows, played);
                         }
                         if let Some(todo) = &t4_drill {
                             let v = art::Screen::fit(ctx.content_rect());
                             t4front::label_mid(&painter, &v, art, t4_root, doc, "TRAINING", 480.0);
                             // (its pause hides all but TRAINING: PCSX2 t4eng27 r10)
-                            if let (Some((k, n, clock, name, cmd)), None) = (todo, t4pause) {
+                            if let (Some((k, n, clock, rows)), None) = (todo, t4pause) {
                                 // (0x1D4768, 0x1D45CC: the row's number in font 4, the rest in font 2, palette 16)
                                 t4front::big_text(&painter, &v, art, t4_root, doc, &format!("{k:2}"), 4, (32.0, 24.0), 16, 1.0);
                                 t4front::big_text(&painter, &v, art, t4_root, doc, &format!("/{n}"), 2, (120.0, 26.0), 16, 1.0);
                                 t4front::big_text(&painter, &v, art, t4_root, doc, clock, 2, (376.0, 26.0), 16, 1.0);
                                 if let Some(f) = self.t4front.as_ref() {
-                                    f.draw_drill(&painter, &v, art, name, cmd);
+                                    f.draw_drill(&painter, &v, art, rows, None);
                                 }
                             }
                         }

@@ -77,7 +77,12 @@ impl Script {
     /// The next frame's pad; None: over.
     pub fn pad(&mut self) -> Option<u16> {
         self.count += 1;
-        self.pads.get(self.count.saturating_sub(DEMO_LEAD as usize)).copied()
+        self.pads.get(self.at()).copied()
+    }
+
+    /// The frame of the script last played.
+    pub fn at(&self) -> usize {
+        self.count.saturating_sub(DEMO_LEAD as usize)
     }
 }
 

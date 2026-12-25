@@ -181,6 +181,74 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
     }
 }
 
+/// The icons' light (0x30DE90, 128 = 1.0) by style (0 an input just done, 1 done or no demonstration's, 2 in brackets, 3 to
+/// do) and [`icon_kind`].
+const ICON_LIGHT: [[f32; 5]; 4] = [[255.0, 128.0, 255.0, 255.0, 255.0], [128.0; 5], [64.0, 90.0, 90.0, 90.0, 64.0], [38.0, 60.0, 60.0, 60.0, 38.0]];
+
+/// An icon's kind, its row in the size and light tables.
+fn icon_kind(code: u32) -> Option<usize> {
+    Some(match code {
+        0x54..=0x63 => 0,
+        0x40..=0x4F | 0x74 | 0x75 => 1,
+        0x64..=0x67 => 2,
+        0x76 => 3,
+        0x77 => 4,
+        _ => return None,
+    })
+}
+
+/// The icons of `command`: each its code and whether it is in brackets.
+fn icons(command: &str) -> impl Iterator<Item = (u32, bool)> + '_ {
+    let (mut it, mut inside) = (command.chars(), false);
+    std::iter::from_fn(move || loop {
+        match it.next()? {
+            '(' => inside = true,
+            ')' => inside = false,
+            '\u{F0}' => return Some((it.next().map_or(0, u32::from), inside)),
+            _ => {}
+        }
+    })
+}
+
+/// Whether an icon is an input a demonstration counts (0x24B354: a direction or buttons, not in brackets).
+fn is_input((code, inside): (u32, bool)) -> bool {
+    !inside && matches!(code, 0x40..=0x4F | 0x55..=0x63)
+}
+
+fn inputs(command: &str) -> usize {
+    icons(command).filter(|&i| is_input(i)).count()
+}
+
+/// The inputs of `done` (their frames) done at frame `at`, three frames before and now (+0x276, +0x273).
+fn done_by(done: &[u16], at: usize) -> [usize; 2] {
+    [at.checked_sub(3), Some(at)].map(|t| done.iter().filter(|&&f| t.is_some_and(|t| usize::from(f) <= t)).count())
+}
+
+/// The styles of `command`'s icons, `before` inputs in the rows before it (0x24B2F0-0x24B400, 0x24BB9C).
+fn input_styles(command: &str, before: usize, [old, new]: [usize; 2]) -> Vec<usize> {
+    let mut n = before;
+    let style = |i: (u32, bool)| {
+        n += usize::from(is_input(i));
+        // (another icon goes with the input before it)
+        match () {
+            () if i.1 => 2,
+            () if n <= old => 1,
+            () if n <= new => 0,
+            () => 3,
+        }
+    };
+    icons(command).map(style).collect()
+}
+
+/// The panel's top row at frame `at`: the one before the row under way, a row further in 4 frames (0x24B470-0x24B794).
+fn panel_top(counts: &[usize], done: &[u16], at: usize) -> f32 {
+    let row = |f: usize| {
+        let mut sum = 0;
+        counts.iter().position(|n| (sum += n, sum > done_by(done, f)[0]).1).unwrap_or(counts.len().saturating_sub(1))
+    };
+    (0..=at).fold(0.0f32, |top, f| (top + 0.25).min((row(f).saturating_sub(1) as f32).max(top)))
+}
+
 /// A quad of picture `file` (`size` texels) at the corners `q` (top left, top right, bottom left, bottom right, 640 x 448),
 /// texels `uv`, the GS's colour (128 = 1.0), alpha and blend.
 #[allow(clippy::too_many_arguments)]
@@ -4073,7 +4141,7 @@ impl Front {
             // (DEFENCE: a move not picked in grey, 0x24C214)
             let dim = defence && !picked(k);
             let write = |msg: &str, x: f32, y: f32, colour: usize| {
-                font_text(painter, v, art, &a.root, &a.font, msg, (x, y), 1.0, if dim { colour } else { 7 }, |code, x, y| self.icon(painter, v, art, code, x, y));
+                font_text(painter, v, art, &a.root, &a.font, msg, (x, y), 1.0, if dim { colour } else { 7 }, |code, x, y| self.icon(painter, v, art, code, x, y, 1));
             };
             write(name, 196.0, y + 2.0, 11);
             write(cmd, 596.0 - self.command_width(cmd), y + 54.5, 10);
@@ -4131,13 +4199,36 @@ impl Front {
         self.text(painter, v, art, back, 428.0, 403.0);
     }
 
-    /// TRAINING's row to do (0x1D45F8 -> 0x24B208, PCSX2 t4eng28): a red box at the bottom, the row's name at its top left,
-    /// its command's pictures at its bottom right (a chain's rows' commands first, each then an arrow).
-    /// shortcut: 0x24B208's line breaks and the chain's arrow picture are by eye; upgrade from its layout code.
-    pub fn draw_drill(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, name: &str, command: &str) {
-        painter.rect_filled(egui::Rect::from_min_max(at(v, 100.0, 346.0), at(v, 540.0, 424.0)), 0.0, Color32::from_rgba_unmultiplied(150, 30, 30, 110));
-        self.text(painter, v, art, name, 122.0, 350.0);
-        self.text(painter, v, art, command, 522.0 - self.command_width(command), 398.0);
+    /// TRAINING's row to do and a demonstration's (0x24B208, PCSX2): a red box at the bottom with two of `rows` at most, a
+    /// chain's first, a line between them; each its name at its top left, its command's pictures at its bottom right. A
+    /// demonstration's `played` (its inputs' frames, the frame it is at) lights the pictures done and scrolls the rows.
+    pub fn draw_drill(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, rows: &[(String, String)], played: Option<(&[u16], usize)>) {
+        let shown = rows.len().min(2) as f32;
+        let y0 = 424.0 - 78.0 * shown;
+        let area = egui::Rect::from_min_max(at(v, 100.0, y0), at(v, 540.0, 424.0));
+        // (measured on PCSX2: 0.75 of the picture behind, 56, 20 and 22 added)
+        painter.rect_filled(area, 0.0, Color32::from_rgba_unmultiplied(224, 80, 88, 64));
+        if shown > 1.0 {
+            let line = egui::Rect::from_min_max(at(v, 108.0, 344.5), at(v, 532.0, 346.5));
+            painter.rect_filled(line, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 90));
+        }
+        let painter = &painter.with_clip_rect(area.intersect(painter.clip_rect()));
+        let counts: Vec<usize> = rows.iter().map(|r| inputs(&r.1)).collect();
+        let top = played.map_or(0.0, |(done, at)| panel_top(&counts, done, at));
+        for (k, (name, command)) in rows.iter().enumerate() {
+            let y = y0 + 78.0 * (k as f32 - top);
+            if y <= y0 - 78.0 || y >= 424.0 {
+                continue;
+            }
+            self.text(painter, v, art, name, 122.0, y + 4.0);
+            let before = counts[..k].iter().sum::<usize>();
+            let styles = played.map(|(done, at)| input_styles(command, before, done_by(done, at)));
+            let mut styles = styles.iter().flatten();
+            let a = &self.a;
+            font_text(painter, v, art, &a.root, &a.font, command, (522.0 - self.command_width(command), y + 52.0), 1.0, 7, |code, x, y| {
+                self.icon(painter, v, art, code, x, y, styles.next().copied().unwrap_or(1))
+            });
+        }
     }
 
     /// A command's width: its pictures' advances (0xF0 xx) and its glyphs'.
@@ -4148,14 +4239,7 @@ impl Front {
         while let Some(c) = it.next() {
             w += if u32::from(c) == 0xF0 {
                 let code = it.next().map_or(0, u32::from);
-                let t = match code {
-                    0x54..=0x63 => 0,
-                    0x40..=0x4F | 0x74 | 0x75 => 1,
-                    0x64..=0x67 => 2,
-                    0x76 => 3,
-                    0x77 => 4,
-                    _ => continue,
-                };
+                let Some(t) = icon_kind(code) else { continue };
                 f["icon_sizes"][t][0].as_f64().unwrap_or(0.0) as f32
             } else if c == ' ' {
                 8.0
@@ -6511,21 +6595,15 @@ impl Front {
     /// [`Self::text`] at `alpha`.
     #[allow(clippy::too_many_arguments)]
     fn text_at(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, msg: &str, x0: f32, y0: f32, alpha: f32) {
-        font_text(painter, v, art, &self.a.root, &self.a.font, msg, (x0, y0), alpha, 7, |code, x, y| self.icon(painter, v, art, code, x, y));
+        font_text(painter, v, art, &self.a.root, &self.a.font, msg, (x0, y0), alpha, 7, |code, x, y| self.icon(painter, v, art, code, x, y, 1));
     }
 
     /// Icon `code` (0xF0 xx: a pad's buttons and directions, 0x1DC7E8) at the pen (x, y) from file 7's pictures by the
-    /// size tables 0x30DE30 (advance, height, u / v size, u / v offset in 1/16); its advance.
-    fn icon(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, code: u32, x: f32, y: f32) -> f32 {
+    /// size tables 0x30DE30 (advance, height, u / v size, u / v offset in 1/16) in [`ICON_LIGHT`]'s `style`; its advance.
+    #[allow(clippy::too_many_arguments)]
+    fn icon(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, code: u32, x: f32, y: f32, style: usize) -> f32 {
         let f = &self.a.font;
-        let t = match code {
-            0x54..=0x63 => 0,
-            0x40..=0x4F | 0x74 | 0x75 => 1,
-            0x64..=0x67 => 2,
-            0x76 => 3,
-            0x77 => 4,
-            _ => return 0.0,
-        };
+        let Some(t) = icon_kind(code) else { return 0.0 };
         let sz: Vec<f32> = (0..6).map(|k| f["icon_sizes"][t][k].as_f64().unwrap_or(0.0) as f32).collect();
         let [adv, h, uw, vh, uo, vo] = [sz[0], sz[1], sz[2], sz[3], sz[4], sz[5]];
         let cut = |pic: usize, sub: u32| (pic, if uo != 0.0 { uo / 16.0 } else { (sub & 3) as f32 * uw }, if vo != 0.0 { vo / 16.0 } else { (sub >> 2) as f32 * vh });
@@ -6541,7 +6619,18 @@ impl Front {
             let p = &f["icons"][pic];
             let (Some(file), Some(pw), Some(ph)) = (p["file"].as_str(), p["size"][0].as_f64(), p["size"][1].as_f64()) else { continue };
             let (x0, y0) = (x + dx, y + dy);
-            quad(painter, v, art, &self.a.root, Some((file, [pw as f32, ph as f32])), [[x0, y0], [x0 + uw, y0], [x0, y0 + vh], [x0 + uw, y0 + vh]], [u, w, u + uw, w + vh], [128.0; 3], 1.0, "alpha");
+            quad(
+                painter,
+                v,
+                art,
+                &self.a.root,
+                Some((file, [pw as f32, ph as f32])),
+                [[x0, y0], [x0 + uw, y0], [x0, y0 + vh], [x0 + uw, y0 + vh]],
+                [u, w, u + uw, w + vh],
+                [ICON_LIGHT[style][t]; 3],
+                1.0,
+                "alpha",
+            );
         }
         adv
     }
@@ -6876,7 +6965,7 @@ impl Front {
         if ask.msg.asks() {
             // (0x1ED5D4: YES, an arrow to the chosen one, NO; the chosen one's colour 6, the other's 11)
             let part = |text: &str, x: f32, colour: usize| {
-                font_text(painter, v, art, &a.root, &a.font, text, (x, y), 1.0, colour, |code, x, y| self.icon(painter, v, art, code, x, y));
+                font_text(painter, v, art, &a.root, &a.font, text, (x, y), 1.0, colour, |code, x, y| self.icon(painter, v, art, code, x, y, 1));
             };
             let arrow = a.font["icon_sizes"][1][0].as_f64().unwrap_or(0.0) as f32 + 8.0;
             let (yes, no) = (self.text_width("YES"), self.text_width("NO"));
@@ -9042,6 +9131,25 @@ mod tests {
         f.mode_select_at(2);
         f.brawl_again(setup);
         assert_eq!(file(&f), vs, "TAG BRAWL's setup again");
+    }
+
+    /// PCSX2: Steve's Spitfire Combo after the Flicker Stance, his demonstration's counts 0, 2, 4, 6; King's chains scroll.
+    #[test]
+    fn a_demonstration_lights_its_inputs_and_scrolls_its_rows() {
+        let (stance, combo) = ("\u{F0}C\u{F0}W", "During Flicker Stance \u{F0}U\u{F0}U\u{F0}U\u{F0}V");
+        let counts = [inputs(stance), inputs(combo)];
+        assert_eq!(counts, [2, 4]);
+        let done = [30, 30, 50, 60, 80, 100];
+        let styles = |at| [input_styles(stance, 0, done_by(&done, at)), input_styles(combo, 2, done_by(&done, at))];
+        assert_eq!(styles(0), [vec![3; 2], vec![3; 4]]);
+        assert_eq!(styles(32), [vec![0; 2], vec![3; 4]]);
+        assert_eq!(styles(61), [vec![1, 1], vec![1, 0, 3, 3]]);
+        assert_eq!(styles(200), [vec![1; 2], vec![1; 4]]);
+        // (brackets are never lit, a neutral pad goes with the input before it)
+        assert_eq!(input_styles("(\u{F0}D)\u{F0}U\u{F0}T\u{F0}V", 0, [1, 1]), [2, 1, 1, 3]);
+        assert_eq!(panel_top(&counts, &done, 200), 0.0);
+        let top = |at| panel_top(&[1, 1, 1, 1], &[10, 20, 30, 40], at);
+        assert_eq!([top(0), top(22), top(23), top(26), top(32), top(33), top(36), top(99)], [0.0, 0.0, 0.25, 1.0, 1.0, 1.25, 2.0, 2.0]);
     }
 
     /// RESULTS, A NEW CHALLENGER!!, the attract demo's two songs in turn and STATUE's pool; a pack without them keeps
