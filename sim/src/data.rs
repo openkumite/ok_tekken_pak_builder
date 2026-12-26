@@ -157,6 +157,9 @@ pub struct Move {
     /// (0x18 and 0x1A: the two characters the data names).
     #[serde(default)]
     pub desc0: Option<u32>,
+    /// Tekken 2's timers this move starts (its +0x12 bits 0x20 / 0x40: +0xBA, +0xBC), in frames, 0 none.
+    #[serde(default)]
+    pub timers: [u32; 2],
 }
 
 /// One sound-list entry: `type << 12 | index`.

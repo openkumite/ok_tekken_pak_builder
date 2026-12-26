@@ -91,37 +91,27 @@ impl InputState {
         buttons & self.pressed != 0 && self.held & buttons == buttons
     }
 
-    /// Motion input (EXE 0x8002CA84): the last step must happen now; earlier steps are found going back
-    /// through the history, all within `window` frames. Frames without a new button may sit between steps.
-    pub fn matches_sequence(&self, seq: &Sequence) -> bool {
+    /// Motion input (Tekken 3's 0x8002CA84, Tekken 2's 0x80065F60, Tekken Tag's 0x36CDD8): a last step with buttons is
+    /// pressed now, a last step of a direction alone is looked for in the window too; scanning back over at most
+    /// `window` frames, each step on its own frame with exactly its new presses (0x36CD78), and a frame with other new
+    /// presses ends the search. `held`: the last step's buttons are held, one of them new (Tekken 3's), else all new.
+    pub fn matches_sequence(&self, seq: &Sequence, held: bool) -> bool {
         let Some((last, rest)) = seq.steps.split_last() else { return false };
-        if !self.step_now(last, 0) {
-            return false;
-        }
-        let mut ago = 1;
-        for step in rest.iter().rev() {
-            loop {
-                if ago as u32 > seq.window || ago >= HISTORY {
-                    return false;
-                }
-                let found = self.step_now(step, ago);
-                ago += 1;
-                if found {
-                    break;
-                }
-            }
-        }
-        true
-    }
-
-    /// Tekken Tag's motion input (0x36CDD8): a last step with buttons is pressed now, a last step of a direction alone
-    /// is looked for in the window too; scanning back over at most `window` frames, each step on its own frame with
-    /// exactly its new presses (0x36CD78), and a frame with other new presses ends the search.
-    pub fn matches_tag_sequence(&self, seq: &Sequence) -> bool {
-        let Some((last, rest)) = seq.steps.split_last() else { return false };
-        let (steps, mut ago) = if last.raw & !0xF == 0 {
+        let want = |step: &Step| -> u32 { step.buttons.iter().filter(|b| (1..=4).contains(*b)).map(|b| 1 << (b - 1)).sum() };
+        let now = || {
+            let want = want(last);
+            let pressed = if last.any_of {
+                want == 0 || self.pressed & want != 0
+            } else if held {
+                self.pressed & want != 0 && self.held & want == want
+            } else {
+                self.pressed & want == want
+            };
+            (last.dir == 0 || last.dir == self.dir) && pressed
+        };
+        let (steps, mut ago) = if want(last) == 0 && !last.any_of {
             (&seq.steps[..], 0)
-        } else if self.step_now(last, 0) {
+        } else if now() {
             (rest, 1)
         } else {
             return false;
@@ -130,7 +120,7 @@ impl InputState {
         for _ in 0..seq.window.min(HISTORY as u32 - 1) {
             let Some(step) = left.checked_sub(1).and_then(|k| steps.get(k)) else { return true };
             let (new, dir) = self.past(ago);
-            let want: u32 = step.buttons.iter().filter(|b| (1..=4).contains(*b)).map(|b| 1 << (b - 1)).sum();
+            let want = want(step);
             let pressed = if step.any_of { want == 0 || new & want != 0 } else { new & 15 == want };
             if dir == step.dir && pressed {
                 left -= 1;
@@ -142,43 +132,11 @@ impl InputState {
         left == 0
     }
 
-    fn step_now(&self, step: &Step, ago: usize) -> bool {
-        let (new, dir) = self.past(ago);
-        if step.dir != 0 && step.dir != dir {
-            return false;
-        }
-        let want: u32 = step.buttons.iter().filter(|b| (1..=4).contains(*b)).map(|b| 1 << (b - 1)).sum();
-        if want == 0 {
-            return true;
-        }
-        if step.any_of {
-            new & want != 0
-        } else {
-            new & want == want
-        }
-    }
-
-    /// Dash (f, n, f) or backdash (b, n, b) within a short window (EXE 0x8002C8B4 / 0x8002C99C; the exact
-    /// window is not yet traced — 12 frames is a placeholder).
-    pub fn matches_dash(&self, forward: bool) -> bool {
-        let d = if forward { 6 } else { 4 };
-        if self.dir != d || self.past(1).1 == d {
-            return false; // the second tap must start this frame
-        }
-        let mut ago = 1;
-        while ago < 12 && self.past(ago).1 != d {
-            if self.past(ago).1 != 5 {
-                return false;
-            }
-            ago += 1;
-        }
-        ago < 12 && self.past(ago).1 == d
-    }
-
-    /// Tekken Tag's dash / backdash (0x36CAF8, window 20): the second tap starts this frame after neutral, and the
+    /// Dash (f, n, f) or backdash (b, n, b) (Tekken 3's 0x8002C8B4 / 0x8002C99C, Tekken 2's 0x80065DA0 / 0x80065E80,
+    /// Tekken Tag's 0x36CAF8, window 20): the second tap starts this frame after neutral, and the
     /// gap and the first tap, all but its first frame, last under 20 frames together (a long walk then a tap is not
     /// a dash).
-    pub fn matches_tag_dash(&self, forward: bool) -> bool {
+    pub fn matches_dash(&self, forward: bool) -> bool {
         let d = if forward { 6 } else { 4 };
         if self.dir != d || self.past(1).1 != 5 {
             return false;
@@ -227,9 +185,9 @@ mod tests {
         assert!(!s.matches_command(TAG_COMMAND) && s.pressed == 2);
     }
 
-    /// Tekken Tag's dash: a tap, a gap, a tap within 20 frames; a long walk then a tap is not one (PCSX2).
+    /// The dash: a tap, a gap, a tap within 20 frames; a long walk then a tap is not one (PCSX2).
     #[test]
-    fn tag_dash_takes_a_tap_not_a_walk() {
+    fn dash_takes_a_tap_not_a_walk() {
         let dash = |first: usize, gap: usize| {
             let mut s = InputState::default();
             let (f, n) = (Pad { right: true, ..Default::default() }, Pad::default());
@@ -237,7 +195,7 @@ mod tests {
             feed(&mut s, &vec![f; first]);
             feed(&mut s, &vec![n; gap]);
             feed(&mut s, &[f]);
-            s.matches_tag_dash(true)
+            s.matches_dash(true)
         };
         assert!(dash(2, 3) && dash(1, 19) && dash(11, 9));
         assert!(!dash(40, 4) && !dash(1, 20) && !dash(12, 9));
@@ -258,6 +216,22 @@ mod tests {
         let mut s = InputState::default();
         let p = |d: bool, f: bool, b: u8| Pad { down: d, right: f, buttons: b, ..Default::default() };
         feed(&mut s, &[p(false, false, 0), p(true, false, 0), p(true, true, 0), p(false, true, 0b11)]);
-        assert!(s.matches_sequence(&seq));
+        assert!(s.matches_sequence(&seq, true));
+        // 1 held from before, 2 new: Tekken 3's takes it, Tekken Tag's not
+        let inputs = |frames: &[Pad]| {
+            let mut s = InputState::default();
+            feed(&mut s, frames);
+            [s.matches_sequence(&seq, true), s.matches_sequence(&seq, false)]
+        };
+        assert_eq!(inputs(&[p(false, false, 1), p(false, false, 1), p(true, false, 1), p(true, true, 1), p(false, true, 3)]), [true, false]);
+        // a press between the steps ends it; frames without one do not, inside the window
+        assert_eq!(inputs(&[p(false, false, 0), p(true, false, 0), p(true, false, 4), p(true, true, 0), p(false, true, 3)]), [false; 2]);
+        let slow = |n: usize| {
+            let mut v = vec![p(false, false, 0), p(true, false, 0)];
+            v.extend(vec![p(true, true, 0); n]);
+            v.push(p(false, true, 3));
+            inputs(&v)
+        };
+        assert_eq!((slow(23), slow(24)), ([true; 2], [false; 2]));
     }
 }
