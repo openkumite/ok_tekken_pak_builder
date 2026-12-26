@@ -61,8 +61,9 @@ pub struct CharSpark {
     pub sheet: usize,
     /// Its aura's particles while it is drawn (Unknown's, 0x3A5FA0).
     pub aura: Vec<Aura>,
-    /// Tekken 2's beam (Devil's and Angel's win pose): its cell of the sheet and its moves (index, active frames).
-    pub beam: Option<(u32, Vec<(usize, i32, i32)>)>,
+    /// Tekken 2's beam (Devil's and Angel's two attacks and win pose): its cell of the sheet and its moves (index,
+    /// active frames, kind).
+    pub beam: Option<(u32, Vec<(usize, i32, i32, i32)>)>,
 }
 
 /// An aura particle (effects.json `aura`): its special slot, the points it lies at the mean of ([node, metres along
@@ -220,7 +221,9 @@ impl EffectsData {
                         beam: c["beam"]["cell"].as_u64().map(|cell| {
                             let n = |m: &serde_json::Value, k: usize| m[k].as_i64().unwrap_or(0);
                             let moves = c["beam"]["moves"].as_array().into_iter().flatten();
-                            (cell as u32, moves.map(|m| (n(m, 0) as usize, n(m, 1) as i32, n(m, 2) as i32)).collect())
+                            // (older packs have the win poses alone, without a kind)
+                            let kind = |m: &serde_json::Value| m[3].as_i64().unwrap_or(3) as i32;
+                            (cell as u32, moves.map(|m| (n(m, 0) as usize, n(m, 1) as i32, n(m, 2) as i32, kind(m))).collect())
                         }),
                     },
                 ))
@@ -696,28 +699,39 @@ impl Vfx {
                 }
                 None => {
                     self.laser_off(i);
-                    self.t2_beam(models[i], f, v.slots[0].w_axis.truncate());
+                    self.t2_beam(models[i], f, &fight.data, v.slots[0].w_axis.truncate());
                 }
             }
         }
     }
 
-    /// Tekken 2's beam (0x8007570C: a move of +0x12 bit 0x10 striking with bone 0x14, slot 0x19B's: Devil's and
-    /// Angel's win pose) from the head `head` (units) of a fighter of model record `model`: on its active window's
-    /// frames after the first (0x80075D38) Tekken Tag's sweep from 100 over the head, 200 a frame up (0x80076598),
-    /// drawn as a strip of its picture (0x800750A0: 16 texels across, added) w / 4 wide, w = 130 t + 70, its colour
-    /// (255, 255, 0) x t, t its frames left of the window + 30 over those.
-    fn t2_beam(&mut self, model: usize, f: &tekken_sim::Fighter, head: Vec3) {
+    /// Tekken 2's beam (0x8007570C: a move of +0x12 bit 0x10 striking with slot 0x14: Devil's and Angel's two attacks,
+    /// kinds 1 and 2, and win pose, 3) from the head `head` (units) of a fighter of model record `model`: on its active
+    /// window's frames after the first (0x80075D38) the attack's own line (0x80075AAC), or Tekken Tag's sweep from 100
+    /// over the head, 200 a frame up (0x80076598), drawn as a strip of its picture (0x800750A0: 16 texels across,
+    /// added) w / 4 wide, w = 130 t + 70 (kind 1: 100 t + 50), its colour (255, 255, 0) x t, t its frames left of the
+    /// window + 30 over those.
+    /// Where its end lies on the floor, smoke every 8 frames (0x800769C4).
+    /// shortcut: that smoke (its effect 5) is Tekken 3's ground dust; upgrade: Tekken 2's own picture
+    fn t2_beam(&mut self, model: usize, f: &tekken_sim::Fighter, data: &tekken_sim::GameData, head: Vec3) {
         let Some(c) = self.data.as_ref().and_then(|d| d.characters.get(&model)) else { return };
         let Some((cell, moves)) = &c.beam else { return };
-        let Some(&(_, a0, a1)) = moves.iter().find(|m| f.current.bank == tekken_sim::data::Bank::Own && m.0 == f.current.index) else { return };
+        let Some(&(_, a0, a1, kind)) = moves.iter().find(|m| f.current.bank == tekken_sim::data::Bank::Own && m.0 == f.current.index) else { return };
         let k = f.frame as i32 - a0;
         if !(1..=a1 - a0).contains(&k) {
             return;
         }
         let t = (a1 - a0 + 30 - k) as f32 / (a1 - a0 + 30) as f32;
-        let (p, q) = tekken_sim::laser_sweep(head, f.yaw, k, 100, 200);
-        self.ribbons.push(Ribbon { from: p / UNITS, to: q / UNITS, half: (130.0 * t + 70.0) / 8.0 / UNITS, sheet: c.sheet, cell: *cell, level: t });
+        let line = match kind {
+            3 => Some(tekken_sim::laser_sweep(head, f.yaw, k, 100, 200)),
+            _ => f.strike_path(data).first().copied(),
+        };
+        let Some((p, q)) = line else { return };
+        let width = if kind == 1 { 100.0 * t + 50.0 } else { 130.0 * t + 70.0 };
+        self.ribbons.push(Ribbon { from: p / UNITS, to: q / UNITS, half: width / 8.0 / UNITS, sheet: c.sheet, cell: *cell, level: t });
+        if kind != 3 && q.y <= 0.0 && k & 7 == 0 {
+            self.ground(q / UNITS);
+        }
     }
 
     /// Logs what the frame the game just recorded spawned (a new round starts the record again).

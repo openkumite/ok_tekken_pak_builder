@@ -43,6 +43,10 @@ pub const COND_OFF_SCREEN: u32 = 0x101;
 /// The engine's numbers for Tekken Tag's 0x54-0x5B (which way I face on the screen, on its left / right: the tag-out
 /// runs' variants): 0x102-0x109.
 pub const COND_SCREEN: u32 = 0x102;
+/// The engine's numbers for Tekken 2's conditions Tekken 3 has not: 0x2A (the opponent lying and my back turned), and
+/// from 0x10B its 0x2D / 0x2E and 0x35 / 0x36 (a move's timer, [`crate::data::Move::timers`], at 0 / running).
+pub const COND_LYING_BACK: u32 = 0x10A;
+pub const COND_TIMER: u32 = 0x10B;
 pub const TRANSITION_SWAP: u32 = 0x100;
 /// Tekken Tag's swap bit with a parameter (bits 7-12): Unknown takes another fighter's moves (0x36A70C).
 pub const TRANSITION_MORPH: u32 = 0x200;

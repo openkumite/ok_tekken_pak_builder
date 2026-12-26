@@ -734,7 +734,7 @@ impl Hud {
         under(&painter, &scene);
         // everything above is drawn behind the fighters (the game's 2D list B); the round texts are in front
         kumite_sdk::egui::behind(&painter);
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("hud_front"))).with_clip_rect(v.rect);
+        let painter = front(ctx, &v);
         if info.demo {
             d.demo.draw(&painter, &v, art);
             // (Tekken 3's attract demo shows no ROUND, FIGHT or K.O.: PCSX-Redux)
@@ -812,6 +812,11 @@ impl Hud {
         t.x = centre - (per_char * name.len() as f32 + offset);
         t.draw(painter, v, art);
     }
+}
+
+/// The layer before the fighters (the round's texts), as wide as the HUD: REPLAY, WINNER and LOSER are at its sides.
+fn front(ctx: &egui::Context, v: &View) -> egui::Painter {
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("hud_front"))).with_clip_rect(v.clip())
 }
 
 /// The HUD of a game without its tables (Tekken Tag): plain health bars with the rounds won under them, the names,
@@ -1493,6 +1498,16 @@ mod tests {
         assert_eq!(go(87, false, 0, 1), (vec![([0, 1], 100, 30)], false, true));
         assert_eq!(go(88, false, 165, 1), (vec![], false, true));
         assert_eq!(go(117, false, 165, 1), (vec![], false, false));
+    }
+
+    /// The front layer's side texts (REPLAY, WINNER, LOSER) are inside its clip, not cut at the 4:3 picture's edge.
+    #[test]
+    fn a_wide_screen_shows_the_replay_label() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 1080.0));
+        let v = View::fit_wide(window);
+        // (REPLAY of screens.json: x 244, y 30, six characters)
+        let label = v.rect(244.0, 30.0, 60.0, 16.0);
+        assert!(front(&egui::Context::default(), &v).clip_rect().contains_rect(label));
     }
 
     #[test]

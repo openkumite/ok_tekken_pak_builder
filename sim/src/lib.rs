@@ -661,6 +661,8 @@ pub struct Fighter {
     pub stun_timer: u32,
     /// Ki charge timer (+0x122): no guard, counter hits and chip while it runs (cond 0x43 / 0x44).
     pub ki: u32,
+    /// Tekken 2's timers a move started ([`data::Move::timers`]), counted down each frame.
+    pub timers: [u32; 2],
     /// A reversal's damage (+0xEA: the reversed attack's / 2 + 25): it replaces the next move's damage at the
     /// commit (`damage_override`, used by its timed damage).
     reversal_damage: Option<i32>,
@@ -864,6 +866,7 @@ impl Fighter {
             stun: 0,
             stun_timer: 0,
             ki: 0,
+            timers: [0; 2],
             reversal_damage: None,
             damage_override: None,
             hit_flash: 0,
@@ -1325,6 +1328,11 @@ impl Fighter {
         }
         if to_mv.as_ref().is_some_and(|m| m.flags24.raw & 0x800 != 0) {
             self.evasive = 9;
+        }
+        for (t, &n) in self.timers.iter_mut().zip(to_mv.iter().flat_map(|m| &m.timers)) {
+            if n != 0 {
+                *t = n;
+            }
         }
         self.damage_override = self.reversal_damage.take();
         if old_flags & 0x10000 != 0 {
@@ -2117,12 +2125,8 @@ impl Fighter {
         let ok = match c.kind {
             CancelKind::Command => !(morphs && c.cmd & input::TAG_COMMAND != 0) && self.input.matches_command(c.cmd),
             CancelKind::Morph => self.morph || morphs && self.input.tag,
-            CancelKind::Sequence => {
-                gd.shared.sequences.entries.iter().find(|s| s.cmd == c.cmd).is_some_and(|s| if self.tag_rules(gd) { self.input.matches_tag_sequence(s) } else { self.input.matches_sequence(s) })
-            }
-            CancelKind::Dash | CancelKind::Backdash if self.tag_rules(gd) => self.input.matches_tag_dash(c.kind == CancelKind::Dash),
-            CancelKind::Dash => self.input.matches_dash(true),
-            CancelKind::Backdash => self.input.matches_dash(false),
+            CancelKind::Sequence => gd.shared.sequences.entries.iter().find(|s| s.cmd == c.cmd).is_some_and(|s| self.input.matches_sequence(s, !self.tag_rules(gd))),
+            CancelKind::Dash | CancelKind::Backdash => self.input.matches_dash(c.kind == CancelKind::Dash),
             _ => false,
         };
         ok.then_some((c.dest, c.exec))
@@ -2329,6 +2333,11 @@ impl Fighter {
             dialect::COND_OFF_SCREEN => self.screen_points.iter().all(|&x| x >= 0x215) || self.screen_points.iter().all(|&x| x < -0x14),
             // Tekken Tag's 0x54-0x5B (0x3693E0): my facing's quadrant off the screen's right (+0x54, 0x371130: 0 facing
             // right, PCSX2) is 1, 2, 0, 3, on the left of the screen, then the same on its right
+            dialect::COND_LYING_BACK => back && o.posture & posture::LYING != 0,
+            c @ dialect::COND_TIMER..=0x10E => {
+                let k = c - dialect::COND_TIMER;
+                (self.timers[k as usize / 2] != 0) == (k & 1 == 1)
+            }
             c @ dialect::COND_SCREEN..=0x109 => {
                 let k = c - dialect::COND_SCREEN;
                 quadrant_of(wrap_pi(self.screen_right - self.yaw) / ANGLE) == [1, 2, 0, 3][k as usize & 3] && c6 == (k >= 4)
@@ -2470,6 +2479,7 @@ impl Fighter {
             );
         }
         self.ki = self.ki.saturating_sub(1);
+        self.timers = self.timers.map(|t| t.saturating_sub(1));
         self.invulnerable = self.invulnerable.saturating_sub(1);
         if let Some(g) = self.guard_posture(gd) {
             self.held_guard = Some(g);
@@ -2894,9 +2904,17 @@ impl Fighter {
     /// turned 180° (Tekken 3 reference, `attack-paths.md` §9); with the original hardware → glTF axis change
     /// that makes glTF = (−x, −y, +z). Then the fighter's facing and position.
     pub fn attack_segments(&self, gd: &GameData) -> Vec<(Vec3, Vec3)> {
+        if self.connected {
+            return vec![];
+        }
+        self.strike_path(gd)
+    }
+
+    /// The baked strike path's segments this frame of the active window, a contact or not (Tekken 2's beam is drawn on).
+    pub fn strike_path(&self, gd: &GameData) -> Vec<(Vec3, Vec3)> {
         let mv = self.current_move(gd);
         let Some(a) = &mv.attack else { return vec![] };
-        if self.connected || self.frame < mv.active[0] || self.frame > mv.active[1] {
+        if self.frame < mv.active[0] || self.frame > mv.active[1] {
             return vec![];
         }
         let turn = |v: Vec3, yaw: f32| {
