@@ -101,6 +101,10 @@ impl Fight {
             self.crossover_stand_in(1, lo, other);
         }
         self.crossover_actor(0, [l, lo], pad, other, axis);
+        // (the arena's walls move the root too, when the match gave it some: [`Fight::set_walls`])
+        let f = &mut self.p[0];
+        let o = std::mem::take(&mut f.wall_off);
+        f.crossover_shift(o);
     }
 
     /// TTT fighters in Tekken 4 (EXTRA FIGHTERS, OpenKumite's own): the sides `native` play their own lists against
@@ -304,6 +308,36 @@ impl Fighter {
             p[0] += d[0];
             p[2] += d[1];
         }
+    }
+
+    /// Turned by `turn` (u16 angle units) about its root, with all it is doing.
+    pub fn crossover_turn(&mut self, turn: u16) {
+        let (sin, cos) = (f32::from(turn as i16) * std::f32::consts::TAU / 65536.0).sin_cos();
+        let root = self.root;
+        let at = |x: f32, z: f32| {
+            let (x, z) = (x - root[0], z - root[1]);
+            [root[0] + x * cos + z * sin, root[1] + z * cos - x * sin]
+        };
+        self.anchor = at(self.anchor[0], self.anchor[1]);
+        [self.hips[0], self.hips[2]] = at(self.hips[0], self.hips[2]);
+        self.bones.iter_mut().for_each(|b| [b[0], b[2]] = at(b[0], b[2]));
+        self.spheres.iter_mut().for_each(|p| [p[0], p[2]] = at(p[0], p[2]));
+        self.hurt.iter_mut().for_each(|p| [p[0], p[2]] = at(p[0] as f32, p[2] as f32).map(|v| v as i32));
+        for m in &mut self.mats {
+            [m[3][0], m[3][2]] = at(m[3][0], m[3][2]);
+            for r in &mut m[..3] {
+                (r[0], r[2]) = (r[0] * cos + r[2] * sin, r[2] * cos - r[0] * sin);
+            }
+        }
+        for a in [&mut self.facing, &mut self.yaw, &mut self.seen, &mut self.to, &mut self.push_dir, &mut self.pushed_to] {
+            *a = a.wrapping_add(turn);
+        }
+        if !self.slide.2 {
+            self.slide.1 = self.slide.1.wrapping_add(turn);
+        }
+        self.turn20 = super::wrap_pi(self.turn20 + f32::from(turn as i16) * std::f32::consts::TAU / 65536.0);
+        // (no wall was here a frame ago)
+        self.wall_last.clear();
     }
 
     pub fn crossover_body(&self, floor: f32) -> Vec<Sweep> {

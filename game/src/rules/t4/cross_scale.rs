@@ -46,14 +46,19 @@ impl T4Fight {
     /// Match the same fighter's standing head-to-ankle span in the metre-based
     /// TTT roster. Hair, footwear and animated crouching never affect this ratio.
     pub fn crossover_calibrate(&mut self) {
-        let previous = self.crossover_scale;
         let target = tag_span(self.lists[0].character, self.costume[0]);
         let source = stature(&self.characters[0], ["bone_003", "bone_015", "bone_019"]);
-        self.crossover_scale = target.zip(source).map_or(1.0, |(a, b)| a / (b / tekken::UNITS));
-        if !self.crossover_scale.is_finite() || !(0.75..=1.25).contains(&self.crossover_scale) {
+        let mut scale = target.zip(source).map_or(1.0, |(a, b)| a / (b / tekken::UNITS));
+        if !scale.is_finite() || !(0.75..=1.25).contains(&scale) {
             log::warn!("Invalid crossover body calibration; retaining native T4 units");
-            self.crossover_scale = 1.0;
+            scale = 1.0;
         }
+        self.crossover_resize(scale);
+    }
+
+    /// Show every fighter `scale` times as large as Tekken 4 does.
+    pub fn crossover_resize(&mut self, scale: f32) {
+        let previous = std::mem::replace(&mut self.crossover_scale, scale);
         // T4/TTT's diffuse pass deliberately keeps the authored normal length.
         // Compensate the placement scale so stature does not dim the fighter.
         if previous != self.crossover_scale {
