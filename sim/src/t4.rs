@@ -2954,7 +2954,7 @@ impl Fighter {
         // the facing by the option's bits 6-9 (0x1A3308), before the root
         let off = self.yaw.wrapping_sub(self.to) as i16;
         let (flags, o_facing, o_pair) = (l.word(to, 10).unwrap_or(0), self.opp_place.2, self.opp_place.3);
-        let off = if off < 0 { -off - 1 } else { off };
+        let off = if off < 0 { !off } else { off };
         match opt & 0x3C0 {
             0x40 => self.facing = self.yaw,
             0x80 => (self.facing, self.yaw) = (self.to, self.to),
@@ -3307,7 +3307,7 @@ impl Fighter {
         // (0x1A568C) +0x80 = +0x20 in [0, 2 pi) as whole units less +0x7C
         let t = if self.turn20 < 0.0 { self.turn20 + std::f32::consts::TAU } else { self.turn20 };
         self.off = ((t * 10430.378) as i32 as u16).wrapping_sub(self.to) as i16;
-        let off = if self.off < 0 { -self.off - 1 } else { self.off };
+        let off = if self.off < 0 { !self.off } else { self.off };
         if self.dist > 512.0 {
             self.seen = if off < 0x4000 { self.to } else { self.to.wrapping_add(0x8000) };
         }
@@ -3327,7 +3327,7 @@ impl Fighter {
     /// plus 0, 2, 3, 1 for its +0x88 = 0, 1, 3, 2.
     fn class(&self) -> Option<u16> {
         let off = self.facing.wrapping_sub(self.to) as i16;
-        let off = if off < 0 { -off - 1 } else { off };
+        let off = if off < 0 { !off } else { off };
         let st = self.opp_state;
         let base = if off < 0x2AAA {
             match () {
@@ -4013,13 +4013,13 @@ impl Fighter {
             // takes 983 as the PS2, 984 on the left), with the back not turned
             // (0x1B64E0..) and with my back to the opponent (+0x82 > 0x4000) or not
             0x60..=0x65 => {
-                let back = (if self.off < 0 { -self.off - 1 } else { self.off }) > 0x4000;
+                let back = (if self.off < 0 { !self.off } else { self.off }) > 0x4000;
                 self.right == (c & 1 != 0) && (c < 0x62 || back == (c < 0x64))
             }
             // my body's turn off the opponent (0x1B6098..: +0x80 signed, +0x82 its size): my back to it, not, one side,
             // the other, at least / under p, the sides beyond 90 and 110 degrees
             0x2D..=0x36 => {
-                let (o, size) = (self.off, if self.off < 0 { -self.off - 1 } else { self.off });
+                let (o, size) = (self.off, if self.off < 0 { !self.off } else { self.off });
                 match c {
                     0x2D => size > 0x4000,
                     0x2E => size <= 0x4000,
@@ -5806,7 +5806,7 @@ impl EventCamera {
             _ => e,
         };
         let (flags, id) = if s.right { (e[0], e[3]) } else { (e[0] & 0xFCFF, e[2]) };
-        let script = (id >= 30).then_some((id - 30, 0.0));
+        let script = id.checked_sub(30).map(|k| (k, 0.0));
         if script.is_some_and(|(k, _)| !f.camera_events.scripts.contains_key(&k)) {
             return None;
         }
@@ -7148,6 +7148,24 @@ mod tests {
             fight.shake = s.next();
         }
         assert_eq!(seen, [0, 1, 2, 1, 0, -1, 0]);
+    }
+
+    /// What stood a metre ahead of a fighter is still ahead after the turn, and behind him nothing else moved.
+    #[test]
+    fn a_crossover_turn_takes_the_body_and_its_ways_along() {
+        let ahead = |f: &Fighter| {
+            let (sin, cos) = (f32::from(f.facing as i16) * std::f32::consts::TAU / 65536.0).sin_cos();
+            [f.root[0] + sin * 1000.0, f.root[1] + cos * 1000.0]
+        };
+        let mut f = Fighter { root: [300.0, -200.0], facing: 0x1000, ..Default::default() };
+        let [x, z] = ahead(&f);
+        f.hips = [x, 900.0, z];
+        for turn in [0x2345, 0xC000, 0x7FFF] {
+            f.crossover_turn(turn);
+            let [x, z] = ahead(&f);
+            assert!((f.hips[0] - x).abs() < 1.0 && (f.hips[2] - z).abs() < 1.0, "{:?} against {x} {z}", f.hips);
+            assert_eq!((f.root, f.hips[1]), ([300.0, -200.0], 900.0));
+        }
     }
 
     #[test]

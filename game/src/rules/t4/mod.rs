@@ -1273,6 +1273,15 @@ impl T4Fight {
         self.crossover_floor = floor * tekken::UNITS / self.crossover_scale;
     }
 
+    /// Fighter 0 turned by `turn` radians about the height, hair and cloth hanging anew.
+    pub fn crossover_turn(&mut self, turn: f32) {
+        self.fight.p[0].crossover_turn((turn * 65536.0 / std::f32::consts::TAU) as i32 as u16);
+        self.swing[0].reset();
+        for c in self.cloth[0].iter_mut() {
+            c.reset();
+        }
+    }
+
     pub fn crossover_snapshot(&self) -> CrossoverSnapshot {
         CrossoverSnapshot { fighter: self.fight.p[0].clone(), swing: self.swing[0].clone(), cloth: self.cloth[0].clone(), swung: self.swung, floor: self.crossover_floor }
     }
