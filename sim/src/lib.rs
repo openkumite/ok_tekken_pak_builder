@@ -786,6 +786,8 @@ pub struct Fighter {
     /// (+0xB390, +0xB5D2); struck, until a move starts on a frame it is not (+0xF3: 0x371F58, 0x36A8F8).
     ease: Ease,
     ease_last: Option<Current>,
+    /// The facing the pose of the frame before was shown at (a Tekken 2 move's ease in, [`on_hips`]).
+    ease_yaw: f32,
     /// Tekken 3's ease skip count (0x800A8D6C) held at 2: round state 6 sets it each step (0x8003D290), so the win pose
     /// plays with no ease at all (PCSX-Redux: +0x181C stays 0 through it). Set by the bout for the steps it holds.
     pub ease_off: bool,
@@ -925,6 +927,7 @@ impl Fighter {
             jump_window: false,
             ease: Ease::default(),
             ease_last: None,
+            ease_yaw: 0.0,
             ease_off: false,
             new_motion: false,
             again: false,
@@ -1183,7 +1186,9 @@ impl Fighter {
             TRANSITION_LINK if self.tag_rules(gd) => false,
             _ => self.commits_root,
         };
-        let rebase = matches!(t, 1 | 2 | 3 | 8 | 0x14 | 0x15 | 0x16 | 0x19);
+        // (a Tekken 2 throw's next part in the same motion goes on with it: P.Jack's)
+        let part = t == TRANSITION_LINK && transplanted(&old_anim) && to_mv.as_ref().is_some_and(|m| m.anim == old_anim);
+        let rebase = part || matches!(t, 1 | 2 | 3 | 8 | 0x14 | 0x15 | 0x16 | 0x19);
         match t {
             TRANSITION_CONTINUE | TRANSITION_CONTINUE_2 => {
                 // 0x80030424: the new move goes on at the next frame, root kept (hit reactions point these at
@@ -1203,6 +1208,11 @@ impl Fighter {
                 self.start_facing(to, commit_origin);
                 self.frame = f;
             }
+            _ if part => {
+                let f = (self.frame + 1).min(len);
+                self.start_facing(to, commit_origin);
+                self.frame = f;
+            }
             0x1E => {
                 self.start_facing(to, commit_origin);
                 self.frame = queued.map_or(1, |q| q.1).clamp(1, len);
@@ -1219,7 +1229,10 @@ impl Fighter {
         if t == TRANSITION_GETUP {
             self.getup_lock = 24;
         }
-        self.jump_home = matches!(t, 0x10 | 0x12 | 0x13).then_some(None);
+        // (Tekken 2's moves come in with 0x10 too, for its turn to the opponent (its 0x0F, 0x10, 0x15, 0x16): it has no
+        // such jump, and those have no jump window)
+        let window = self.tag_rules(gd) || self.current_move(gd).bytes_18.jump_end > 0;
+        self.jump_home = (window && matches!(t, 0x10 | 0x12 | 0x13)).then_some(None);
         // facing: bit 7 turns around first; END and buffered links add the old animation's net turn (+0x12)
         if t != 0x11 {
             self.turn = turn;
@@ -1285,7 +1298,9 @@ impl Fighter {
             0xC..=0xE => (self.mode, self.turn) = (if near { [4, 3, 2][t as usize - 0xC] } else { 6 }, None),
             0xF => (self.mode, self.turn) = (1, None),
             0x10 | 0x12 | 0x13 => {
-                (self.mode, self.turn) = (0xB, auto(a2a, n_att));
+                // (Tekken 2's back turned comes round over 16 frames without an active one: 0x80069AE0)
+                let round = transition == 0x90 && !window && a0 == 0;
+                (self.mode, self.turn) = (0xB, auto(a2a, if round { 16 } else { n_att }));
                 if t == 0x13 {
                     self.yaw += PI;
                 }
@@ -2703,10 +2718,14 @@ impl Fighter {
         let (fl, frames, active, next) = (if tag { m.flags24.tag } else { m.flags24.raw >> 8 }, m.frames as i32, m.active.map(|a| a as i32), m.next.alias);
         let (j0, j1) = (m.bytes_18.jump_start as i32, m.bytes_18.jump_end as i32);
         let last_move = last.and_then(|c| self.moves(gd, c.bank).moves.get(c.index));
+        // (Tekken 2's clips hold their hips otherwise than Tekken 3's and than each other)
+        let (foreign, end_turn) = (!tag && transplanted(&m.anim), m.next.hi.cast_signed());
+        let (last_foreign, turned) = last_move.map_or((false, false), |l| (!tag && transplanted(&l.anim), l.next.hi != 0));
         // +0x134: a new motion started (0x36A9A0; Tekken 3's +0xDA, 0x8002F900)
         let new_motion = if tag { self.new_motion || self.started_with.is_some_and(|t| matches!(t & 0x3F, 1 | 3) || last_move.is_some_and(|l| l.anim != m.anim)) } else { self.new_motion };
         let last_fl = last_move.map_or(0, |l| l.flags24.tag);
         self.ease_last = Some(self.current);
+        let last_yaw = std::mem::replace(&mut self.ease_yaw, self.yaw);
         // (+0x131: down for the round)
         let ko = self.health <= 0;
         // no ease from the pose shown (a3), none toward the next move (s2). shortcut: player +0x17E (transition bit
@@ -2774,12 +2793,23 @@ impl Fighter {
             // 0x373930: the deltas, from the pose shown to this frame's (1), from this move's frame to the next move's
             // first (2, 3)
             Some((mode, n)) => {
+                let mut rebase = foreign;
+                // (the turn the move ends with comes with its next one)
+                let mut turn = end_turn;
                 let [a, b] = match mode {
-                    1 => [Some((self.shown_turns, self.shown_height)), Some((raw, self.anim_root_y.round() as i32))],
+                    1 => {
+                        rebase |= last_foreign;
+                        let by = d16(a16(self.yaw - last_yaw));
+                        turn = if turned || by.abs() > 0x4000 { by } else { 0 };
+                        [Some((self.shown_turns, self.shown_height)), Some((raw, self.anim_root_y.round() as i32))]
+                    }
                     2 => {
                         let (to, exec, t) = self.queued.unwrap_or((self.current, 0, 0));
+                        turn = if exec == 255 { turn } else { 0 } + if t & 0x80 != 0 { 0x8000 } else { 0 };
+                        // (a Tekken 2 move's part that takes over with the frame kept)
+                        let kept = foreign && t & 0x3F == 0x11;
                         let exec = if exec == 255 { frames as u32 } else { exec };
-                        let first = if matches!(t & 0x3F, 2 | 18..=22 | 25 | 26 | 0x1D | 0x2C) { exec } else { 0 };
+                        let first = if kept || matches!(t & 0x3F, 2 | 18..=22 | 25 | 26 | 0x1D | 0x2C) { exec } else { 0 };
                         [self.pose_at(gd, anims, to, first), self.pose_at(gd, anims, self.current, exec)]
                     }
                     _ => {
@@ -2787,10 +2817,17 @@ impl Fighter {
                         [self.pose_at(gd, anims, next, 0), self.pose_at(gd, anims, self.current, if self.frame_step > 0 { frames as u32 } else { 0 })]
                     }
                 };
-                let (Some(a), Some(b)) = (a, b) else { return };
+                let (Some(mut a), Some(b)) = (a, b) else { return };
+                let mut over = false;
+                if rebase {
+                    on_hips(&mut a.0, &b.0[0], turn);
+                    // (from kneeling to face down the trunk would turn over through the floor: such a pose is left for
+                    // the next move's short ease)
+                    over = mode != 1 && [1, 11].iter().any(|&s| over_120_degrees(&a.0[s], &b.0[s]));
+                }
                 self.ease = Ease {
-                    mode,
-                    frames: n,
+                    mode: if over { 0 } else { mode },
+                    frames: if over { 0 } else { n },
                     count: if mode == 1 { n - 1 } else { 0 },
                     height: (a.1 - b.1) as i16 as i32,
                     turns: std::array::from_fn(|j| std::array::from_fn(|k| a.0[j][k].wrapping_sub(b.0[j][k]))),
@@ -3433,6 +3470,37 @@ fn orthonormal(m: [i16; 9]) -> [i16; 9] {
     [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]].map(|v| v as i16)
 }
 
+/// Whether a clip is another game's, brought to a Tekken 3 fighter (ok_tekken2_converter's names: `t2m_`, `t2c_`).
+fn transplanted(anim: &str) -> bool {
+    anim.starts_with("t2")
+}
+
+/// Whether one turn is more than 120 degrees from another (the trace of the turn between them below 0).
+fn over_120_degrees(a: &[i16; 9], b: &[i16; 9]) -> bool {
+    a != &[0; 9] && a.iter().zip(b).map(|(a, b)| i32::from(*a) * i32::from(*b)).sum::<i32>() < 0
+}
+
+/// The same pose from other hips: slot 0 turned as `hips`, the two slots hanging on it (the chest and the pelvis)
+/// turned back by the difference. The ease leaves the hips to the move played, as every Tekken 3 clip hands them
+/// over; a Tekken 2 clip may lie with a quarter turn in its hips or in the slots on them. `turn` (65536 a turn): the
+/// pose's facing past the one the hips stand in.
+fn on_hips(turns: &mut Turns, hips: &[i16; 9], turn: i32) {
+    if turns[0] == [0; 9] || turns[0] == *hips && turn == 0 {
+        return;
+    }
+    let y = euler([0, (turn + 8) >> 4 & 0xFFF, 0]);
+    let own = turns[0];
+    turns[0] = std::array::from_fn(|k| ((0..3).map(|i| y[k / 3][i] * i32::from(own[3 * i + k % 3])).sum::<i32>() >> 12) as i16);
+    let at = |m: &[i16; 9], r: usize, c: usize| i32::from(m[3 * r + c]);
+    // hips^T x the pose's own hips
+    let by: [i32; 9] = std::array::from_fn(|k| (0..3).map(|i| at(hips, i, k / 3) * at(&turns[0], i, k % 3)).sum::<i32>() >> 12);
+    for s in [1, 11] {
+        let own = turns[s];
+        turns[s] = std::array::from_fn(|k| ((0..3).map(|i| by[3 * (k / 3) + i] * at(&own, i, k % 3)).sum::<i32>() >> 12) as i16);
+    }
+    turns[0] = *hips;
+}
+
 /// Tekken 3's turn made orthonormal again (0x80075FC8): its first column to unit length (VectorNormalS 0x8003A618:
 /// times the table's 1 / sqrt at the square's top bits, 0x8001A194, then down by half its shift), the second square to
 /// it and to unit length, the third their cross product (the GTE's OP, 0x8003A6D8); 4096 = 1.
@@ -4035,7 +4103,7 @@ impl Fight {
             f.early_end = if ball { gd.ball.end(f.alias) } else { None };
         }
         // (Tekken 3's link victim eases after the link, from the pose shown last frame)
-        let eased = self.fighters.each_ref().map(|f| (f.ease, f.ease_last, f.shown_turns, f.shown_height));
+        let eased = self.fighters.each_ref().map(|f| (f.ease, f.ease_last, f.shown_turns, f.shown_height, f.ease_yaw));
         for i in 0..2 {
             if self.fighters[i].inactive {
                 continue;
@@ -4117,7 +4185,7 @@ impl Fight {
                 if linked && f.chain < 0 {
                     // (the victim's move starts in the link, before its root update and ease: Tekken 3's 0x800307DC and
                     // 0x8003C270, Tekken Tag's 0x36B638 and 0x373428, which PCSX2 shows easing on the link's frame)
-                    (f.ease, f.ease_last, f.shown_turns, f.shown_height) = eased[i];
+                    (f.ease, f.ease_last, f.shown_turns, f.shown_height, f.ease_yaw) = eased[i];
                     f.new_motion = true;
                     f.ease(&gd, anims[i]);
                 } else if !f.tag_rules(&gd) && !linked {
@@ -5383,6 +5451,27 @@ mod tests {
         walls.free(&[[1, 0]]);
         assert!(!walls.crosses_wall(a, b));
         assert!(walls.crosses_wall(a, b + Vec3::X * 100.));
+    }
+
+    /// A pose brought to other hips lies as it did: the chest's and the pelvis's own turns stay, seen from above.
+    #[test]
+    fn a_pose_on_other_hips_lies_as_before() {
+        let rows = |t: &[i16; 9]| -> Turn { std::array::from_fn(|r| std::array::from_fn(|c| i32::from(t[3 * r + c]))) };
+        let flat = |t: Turn| -> [i16; 9] { std::array::from_fn(|k| t[k / 3][k % 3] as i16) };
+        let mut turns: Turns = [flat(euler([0, 0, 0])); 18];
+        (turns[0], turns[1], turns[11]) = (flat(euler([0x400, 0, 0])), flat(euler([0x100, 0x80, 0])), flat(euler([0, 0x400, 0x40])));
+        let hips = flat(euler([0, 0x300, 0x400]));
+        for turn in [0, 0x4000, 0x8000, 0xC000] {
+            let mut on = turns;
+            on_hips(&mut on, &hips, turn);
+            assert_eq!(on[0], hips);
+            for s in [1, 11] {
+                let was = turn_mul(&euler([0, turn >> 4, 0]), &turn_mul(&rows(&turns[0]), &rows(&turns[s])));
+                let is = turn_mul(&rows(&on[0]), &rows(&on[s]));
+                assert!(was.iter().flatten().zip(is.iter().flatten()).all(|(a, b)| (a - b).abs() < 24), "{turn:#x} slot {s}: {was:?} {is:?}");
+            }
+            assert_eq!(on[2], turns[2]);
+        }
     }
 
     #[test]
