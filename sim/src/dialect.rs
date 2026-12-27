@@ -75,6 +75,8 @@ pub struct Dialect {
 
 /// Tekken Tag's timed hand op v (its 0x0F + v: v >> 5 the hands, 0 both; v & 31 the kind) is this + v (no Tekken 3 op).
 pub const HAND_OPS: u32 = 0x100;
+/// The engine's number for Tekken Tag's timed op 0x0B: the guard's spark at a bone (0x372D14).
+pub const GUARD_SPARK_OP: u32 = 0x1FF;
 
 /// Tekken Tag Tournament (FIGHT_DATA.md sections 1, 2, 5, 7, 8).
 pub static TTT: Dialect = Dialect {
@@ -90,7 +92,7 @@ pub static TTT: Dialect = Dialect {
     bit6: 0x4000,
     swap_bit: 0x2000,
     flag_bits: &[(0, 8), (2, 10), (3, 11), (4, 12), (5, 13), (6, 14), (9, 16), (11, 18), (19, 28), (20, 29), (22, 30)],
-    ops: &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8), (9, 9), (10, 10), (0x0C, 0x0B), (0x0D, 0x0C)],
+    ops: &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8), (9, 9), (10, 10), (0x0B, GUARD_SPARK_OP), (0x0C, 0x0B), (0x0D, 0x0C), (0x0E, 0x0D)],
     reaction_none: 0x592,
     // the round's start motions (0x368398, rounds.json `start_motions`): round 1 aliases 4 / 6, later rounds 5
     fixed: Aliases { neutral: 58, crouch: 80, ko_collapse: 4769, missing: usize::MAX, air_late: usize::MAX, air_side: [usize::MAX; 2], air_recovery: usize::MAX, round_start: [4, 6, 5] },
@@ -101,12 +103,18 @@ fn range(t: &[(u32, u32, u32)], x: u32) -> Option<u32> {
 }
 
 impl Dialect {
+    /// A `req` gate in the engine's numbers.
+    fn gate(&self, req: u32) -> u32 {
+        if req == 0 {
+            return 0;
+        }
+        self.req.iter().find(|r| (r.0..=r.1).contains(&req)).map_or(REQ_NEVER << 8, |r| r.2 << 8 | (req - r.0))
+    }
+
     /// A cancel entry in the engine's numbers. `offsets`: where each reversal family starts (the family
     /// condition's parameter is one). (The tag button's commands keep their bit 14: [`crate::input::TAG_COMMAND`].)
     fn cancel(&self, mut c: Cancel, offsets: &[u32]) -> Cancel {
-        if c.req != 0 {
-            c.req = self.req.iter().find(|r| (r.0..=r.1).contains(&c.req)).map_or(REQ_NEVER << 8, |r| r.2 << 8 | (c.req - r.0));
-        }
+        c.req = self.gate(c.req);
         c.cond = range(self.cond, c.cond).unwrap_or(COND_NEVER);
         if c.cond == COND_FAMILY {
             c.param = offsets.iter().position(|&o| o == c.param).map_or(u32::MAX, |k| k as u32);
@@ -154,6 +162,10 @@ struct Hits {
 #[derive(Deserialize)]
 struct Hit {
     gate: Option<u32>,
+    #[serde(default)]
+    damage: i32,
+    #[serde(default)]
+    damage_type: u32,
     reaction: usize,
     close_reaction: usize,
     close_distance: i32,
@@ -177,6 +189,9 @@ struct TttAirs {
 struct TttAir {
     alias: usize,
     target_height: i32,
+    /// The frame the fall starts from, then its pushback's frames of constant speed and that speed.
+    #[serde(default)]
+    words: [i32; 3],
     pushback: Vec<i32>,
 }
 
@@ -224,9 +239,8 @@ pub fn load(gamedata: &Path, rules: &serde_json::Value) -> Result<GameData> {
     let norm = |l: Vec<Cancel>| l.into_iter().map(|c| d.cancel(c, offsets)).collect::<Vec<_>>();
     let (cancels, shared) = (norm(file.cancels.entries), norm(file.shared_cancels.entries));
     let hits: Hits = data::load(&gamedata.join("hits.json"))?;
-    // the move record's hit chain: the first record whose gate passes; taken here is the one without a gate
-    // shortcut: the gates (by the opponent's moveset) are not tried; walk the chain in the hit pass if one matters
-    let ungated = |first: usize| hits.records.get(first..).and_then(|r| r.iter().find(|h| h.gate.is_none()));
+    // the move record's hit chain: the first record whose gate passes, at last the one without a gate
+    let ungated = |first: usize| hits.records.iter().enumerate().skip(first).find(|h| h.1.gate.is_none());
     #[derive(Deserialize)]
     struct Moves {
         moves: Vec<data::Move>,
@@ -234,8 +248,17 @@ pub fn load(gamedata: &Path, rules: &serde_json::Value) -> Result<GameData> {
     let mut moves = data::load::<Moves>(&gamedata.join("moves.json"))?.moves;
     for m in &mut moves {
         let h = ungated(m.hit);
-        m.reaction.index = h.map_or(usize::MAX, |h| d.reaction(h.reaction));
-        m.close_range = h.filter(|h| h.close_distance != 0).map_or(0, |_| m.hit);
+        m.reaction.index = h.map_or(usize::MAX, |h| d.reaction(h.1.reaction));
+        m.close_range = h.filter(|h| h.1.close_distance != 0).map_or(0, |h| h.0);
+        let gated = hits.records.iter().enumerate().skip(m.hit).map_while(|(k, h)| Some((k, h, h.gate?)));
+        m.hit_gates = (gated.map(|(k, h, req)| data::HitGate {
+            req: d.gate(req),
+            damage: h.damage,
+            damage_type: h.damage_type,
+            reaction: d.reaction(h.reaction),
+            close_range: if h.close_distance != 0 { k } else { 0 },
+        }))
+        .collect();
         // the reversal families hold motion numbers
         m.motion_tag = m.motion;
         if let Some(a) = m.attack.as_mut() {
@@ -285,10 +308,8 @@ pub fn load(gamedata: &Path, rules: &serde_json::Value) -> Result<GameData> {
                 .map(|c| PushbackCurve { index: c.index, constant_frames: c.constant_frames, velocity: c.velocity, impulses: std::array::from_fn(|k| c.impulses.get(k).copied().unwrap_or(0)) })
                 .collect(),
         },
-        // shortcut: every air hit takes entry 0's pushback (Tekken 3's one curve); the moves' own entries (8-43) have
-        // others: give AirReaction its samples if those juggles drift wrong
         air_pushback_curve: AirPushback { samples: air.first().map_or_else(Vec::new, |a| a.pushback.clone()) },
-        air_reactions: AirReactions { entries: air.into_iter().map(|a| AirReaction { target_height: a.target_height, alias: a.alias }).collect() },
+        air_reactions: AirReactions { entries: air.into_iter().map(air_reaction).collect() },
         close_range: CloseRange { entries: hits.records.iter().map(|h| CloseRangeEntry { reaction_id: d.reaction(h.close_reaction), max_distance: h.close_distance }).collect() },
     };
     let health = &rules["health"];
@@ -318,6 +339,14 @@ pub fn load(gamedata: &Path, rules: &serde_json::Value) -> Result<GameData> {
 }
 
 /// The tag rules (rules.json `tag` from the converter's tag export on; an older pack: the defaults, no relations).
+/// An air entry (28 bytes, 0x374148): victim, height, the fixed rise (the engine's spike speed), the start frame and a
+/// pushback curve.
+fn air_reaction(a: TttAir) -> AirReaction {
+    let [start, constant_frames, velocity] = a.words;
+    let impulses = std::array::from_fn(|k| a.pushback.get(k).copied().unwrap_or(0));
+    AirReaction { target_height: a.target_height, alias: a.alias, start, curve: Some(PushbackCurve { index: 0, constant_frames, velocity, impulses }) }
+}
+
 fn tag_rules(rules: &serde_json::Value) -> TagRules {
     let d = TagRules::default();
     let (t, a) = (&rules["tag"], &rules["tag"]["anger"]);
@@ -408,11 +437,12 @@ mod tests {
         // 0x6021: type 33, the swap bit, 0x4000; Unknown's 0x3186 (a parameter in bits 7-12) is no swap
         assert_eq!(TTT.cancel(cancel(0x6021), &[]).transition, TRANSITION_FACE | TRANSITION_SWAP | 0x40);
         assert_eq!(TTT.cancel(cancel(0x3186), &[]).transition, 6 | TRANSITION_MORPH);
-        let r = TagRules { relations: vec![[1, 31, 0, 31, 1], [0, 31, 11, 21, 1], [5, 31, 18, 31, -9], [0x22, 31, 4, 31, -1]], ..TagRules::default() };
-        assert_eq!(r.anger(Some(1), Some(0), 5), 5, "Paul hit, Law angrier");
-        assert_eq!(r.anger(Some(5), Some(18), 5), 0, "none");
-        assert_eq!(r.anger(Some(9), Some(4), 5), 3, "any partner");
-        assert_eq!((r.anger(Some(9), Some(9), 5), r.anger(Some(9), Some(9), 0)), (4, 6));
+        let r = TagRules { relations: vec![[1, 31, 0, 31, 1], [0, 31, 11, 21, -1], [5, 31, 18, 31, -9], [0x22, 31, 4, 31, -1]], ..TagRules::default() };
+        assert_eq!(r.anger((Some(1), 1), (Some(0), 1), 5), 5, "Paul hit, Law angrier");
+        assert_eq!(r.anger((Some(5), 1), (Some(18), 1), 5), 0, "none");
+        assert_eq!((r.anger((Some(0), 1), (Some(11), 4), 5), r.anger((Some(0), 1), (Some(11), 2), 5)), (3, 4), "Kuma, not Panda");
+        assert_eq!(r.anger((Some(9), 1), (Some(4), 1), 5), 3, "any partner");
+        assert_eq!((r.anger((Some(9), 1), (Some(9), 1), 5), r.anger((Some(9), 1), (Some(9), 1), 0)), (4, 6));
         let set = std::sync::Arc::new(Moveset { moveset_id: None, moves: Vec::new(), cancels: Vec::new(), aliases: None, camera_motions: Default::default(), fixed: TTT.fixed.clone() });
         let m = |health: i32| crate::TagMember { health: health * crate::ONE, ..crate::TagMember::new(set.clone(), None, 100 * crate::ONE, &r) };
         let t = crate::TagTeam { members: [m(100), m(50)], active: 0, solo: false };

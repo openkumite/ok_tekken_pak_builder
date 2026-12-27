@@ -48,6 +48,8 @@ struct Pop {
     spike: bool,
     extra_drift: i32,
     kind: usize,
+    /// The frame the fall starts from (Tekken Tag's air entries' own; 0: found from the flight).
+    start: i32,
 }
 
 struct AirHit {
@@ -212,12 +214,11 @@ impl Default for TagRules {
 
 impl TagRules {
     /// The anger a hit on `active` adds to `partner` (bodies): the hit's, one less (effect -1) or more (1), or none
-    /// (-9) by the first relation that names both. shortcut: every fighter counts as variant 0 (Kuma, not Panda),
-    /// give the team members their variant if a pair of variants matters
-    pub fn anger(&self, partner: Option<i64>, active: Option<i64>, damage: i32) -> i32 {
-        let is = |b: i64, x: Option<i64>| b == self.any_body || Some(b) == x;
+    /// (-9) by the first relation that names both, each a body and its costume's bit (Kuma or Panda, Devil or Angel).
+    pub fn anger(&self, partner: (Option<i64>, i64), active: (Option<i64>, i64), damage: i32) -> i32 {
+        let is = |b: i64, mask: i64, x: (Option<i64>, i64)| (b == self.any_body || Some(b) == x.0) && mask & x.1 != 0;
         let base = self.anger_hit[usize::from(damage == 0)];
-        match self.relations.iter().find(|e| is(e[0], partner) && e[1] & 1 != 0 && is(e[2], active) && e[3] & 1 != 0).map(|e| e[4]) {
+        match self.relations.iter().find(|e| is(e[0], e[1], partner) && is(e[2], e[3], active)).map(|e| e[4]) {
             Some(-9) => 0,
             Some(e) => base + e.signum() as i32,
             None => base,
@@ -231,6 +232,8 @@ impl TagRules {
 pub struct TagMember {
     pub moveset: Arc<Moveset>,
     pub character: Option<i64>,
+    /// Its costume's bit (+0x4: 1 << costume; the relations tell Kuma from Panda by it).
+    pub variant: i64,
     /// Full health, health and the recoverable cap (16.16; +0x14, +0xC, +0x10), anger (+0x28).
     pub max_health: i32,
     pub health: i32,
@@ -240,7 +243,7 @@ pub struct TagMember {
 
 impl TagMember {
     pub fn new(moveset: Arc<Moveset>, character: Option<i64>, max_health: i32, rules: &TagRules) -> Self {
-        Self { moveset, character, max_health, health: max_health, cap: max_health, anger: rules.anger_start }
+        Self { moveset, character, variant: 1, max_health, health: max_health, cap: max_health, anger: rules.anger_start }
     }
 }
 
@@ -703,6 +706,8 @@ pub struct Fighter {
     pub started_with: Option<u32>,
     /// Root height of the current animation frame (game units), for juggles.
     pub anim_root_y: f32,
+    /// Tekken Tag: the height of each air reaction's fall at its hold frame, found once.
+    fall_heights: Option<Arc<[f32]>>,
     /// A Tekken 4 arena's floor under the root (game units, [`Floor`]): the fight's heights stand on it.
     pub floor: f32,
     /// The root's height last frame and its downward speed (0x80040A0C, +0x3C8): a pop is cut by it.
@@ -770,6 +775,8 @@ pub struct Fighter {
     /// Tekken Tag: the screen x of its head and both feet (+0x628-0x62C, 0x34FD90: 256 + x * H / z on the 512 pixels,
     /// z at least 1000) under the last view, set by the game layer.
     pub screen_points: [i32; 3],
+    /// Its screen side (`on_right`) when its move started; none: it starts this frame.
+    pub tag_side: Option<bool>,
     /// Tekken Tag: the screen's right in the ground plane, as an angle (the axis of +0x54, set by the game layer).
     pub screen_right: f32,
     pub juggle_bias: u32,
@@ -888,6 +895,7 @@ impl Fighter {
             escape: None,
             started_with: None,
             anim_root_y: 0.0,
+            fall_heights: None,
             floor: 0.0,
             last_height: 0.0,
             root_fall: 0.0,
@@ -920,6 +928,7 @@ impl Fighter {
             morph: false,
             mimic: None,
             screen_points: [0; 3],
+            tag_side: None,
             screen_right: 0.0,
             juggle_bias: 0,
             push_prev: None,
@@ -1362,7 +1371,7 @@ impl Fighter {
             let setup = if gd.tag_juggles { 4 } else { 5 };
             let target = gd.reactions.air_reactions.entries.get(setup).map_or(1357.0, |a| a.target_height as f32);
             self.stun = if old_flags & 0x1000 != 0 { 0 } else { (self.stun / 2).min(0x42) };
-            let pop = Pop { damage: 0, strike_down: 0.0, target, prev: (old_anim.clone(), old_len, old_frame), y0: old_height, falling: old_falling, spike: false, extra_drift: 10, kind: 5 };
+            let pop = Pop { damage: 0, strike_down: 0.0, target, prev: (old_anim.clone(), old_len, old_frame), y0: old_height, falling: old_falling, spike: false, extra_drift: 10, kind: 5, start: 0 };
             self.air_pop(gd, pop);
             self.air_recovered = true;
         } else {
@@ -1765,6 +1774,7 @@ impl Fighter {
         // any move switch ends a jump toward the opponent, a reaction's too (Tekken 3's +0x82 at 0x8002F5F4, Tekken
         // Tag's +0xF0 at 0x36A808); a jump's link sets it again
         self.jump_home = None;
+        self.tag_side = None;
     }
 
     /// Jumps and hops drift (0x8003F3A8): from the frame before the jump window to its end, the move's +0x16
@@ -1845,7 +1855,7 @@ impl Fighter {
     /// straight into the floor from frame 6).
     fn air_pop(&mut self, gd: &GameData, pop: Pop) {
         let f = self;
-        let Pop { damage, strike_down, target, prev: (old_motion, old_frames, old_frame), y0, falling, spike, extra_drift, kind } = pop;
+        let Pop { damage, strike_down, target, prev: (old_motion, old_frames, old_frame), y0, falling, spike, extra_drift, kind, start: own_start } = pop;
         let n = f.juggle as i32 - f.juggle_bias as i32;
         let mv = f.current_move(gd);
         let (hold, lying, same_clip) = (mv.bytes_18.hold_frame as i32, mv.posture.raw & 4 != 0, mv.anim == old_motion);
@@ -1865,7 +1875,11 @@ impl Fighter {
             }
             start = (hold - t + 1).max(1);
             let frame = old_frame as i32;
-            if !lying && start != 1 {
+            if own_start > 0 {
+                // (Tekken Tag's entry's own, 0x37434C)
+                t += start - own_start + 1;
+                start = own_start;
+            } else if !lying && start != 1 {
                 t = t - 1 + start + 1;
                 start = 1;
             } else if n == 0 {
@@ -1889,6 +1903,11 @@ impl Fighter {
             }
             if y0 + ((vy * t - 3 * t * t) as f32) < target {
                 vy = ((target - y0) as i32 + 3 * t * t) / t;
+            }
+            // (Tekken Tag: no flight longer than the fall has frames for, 0x3744B4)
+            let most = hold - start + 4;
+            if gd.tag_juggles && most > 0 && most < t - 1 {
+                vy = ((target - y0) as i32 + 3 * most * most) / most;
             }
         }
         // drift away from the attacker for the whole flight (0x8002F074)
@@ -2441,6 +2460,8 @@ impl Fighter {
         self.self_damage = 0;
         self.effects.clear();
         self.input.update(pad, facing_right);
+        // (the side a tag-state move started on: not yet this frame's)
+        self.tag_side = self.tag_side.or(Some(self.on_right));
         self.on_right = !facing_right;
         if self.t4_wall_step(&|n, f| anims.root(n, f, false, false)) {
             return;
@@ -2607,7 +2628,7 @@ impl Fighter {
             .filter_map(|p| match p.op {
                 1..=3 => Some(MoveEffect::Shake(p.op as u8 - 1)),
                 4 => Some(MoveEffect::GroundImpact),
-                6..=0x0A => Some(MoveEffect::AtBone { op: p.op, slot: p.arg }),
+                6..=0x0A | dialect::GUARD_SPARK_OP => Some(MoveEffect::AtBone { op: p.op, slot: p.arg }),
                 _ => None,
             })
             .collect();
@@ -2702,6 +2723,17 @@ impl Fighter {
             self.root_x = [self.root_x[1], r.x];
             // Tekken Tag's height is scaled as the distance (0x363AB8)
             self.anim_root_y = scale.map_or(r.y, |s| (r.y.round() as i32 * s / 4096) as f32);
+        }
+        if gd.tag_juggles && self.fall_heights.is_none() {
+            // (Tekken Tag's air entries without a height: their fall's root at its hold frame, 0x3741D0)
+            let scale = if self.tag_rules(gd) { anims.root_scale(false) } else { 4096 };
+            let height = |a: &data::AirReaction| {
+                let to = self.resolve(a.alias)?;
+                let m = self.moves(gd, to.bank).moves.get(to.index)?;
+                let r = anims.root(&m.anim, m.bytes_18.hold_frame.checked_sub(1).unwrap_or(m.frames), false, false)?;
+                Some((r.y.round() as i32 * scale / 4096) as f32)
+            };
+            self.fall_heights = Some(gd.reactions.air_reactions.entries.iter().map(|a| height(a).unwrap_or(0.0)).collect());
         }
     }
 
@@ -3686,8 +3718,8 @@ fn sight_of(o: &Fighter, gd: &GameData) -> Opponent {
         airborne,
         moveset_id: o.moveset.moveset_id,
         character: o.character,
-        // shortcut: the side now, not the one when the tag move started (+0x129 is set at its start, 0x36AA70)
-        tagging: if m.posture.raw & 1 << 24 != 0 { 1 + u32::from(o.on_right) } else { 0 },
+        // (the side the tag move started on, 0x36AA70)
+        tagging: if m.posture.raw & 1 << 24 != 0 { 1 + u32::from(o.tag_side.unwrap_or(o.on_right)) } else { 0 },
     }
 }
 
@@ -4557,25 +4589,56 @@ impl Fight {
     fn throw_damage(&mut self, gd: &GameData) {
         // the moves' own damage to themselves and heals (timed ops 0x0C / 0x0D)
         if !self.ball_court() {
-            for f in &mut self.fighters {
-                if f.self_damage != 0 {
-                    f.health = (f.health - f.self_damage * ONE).clamp(0, f.max_health);
+            for i in 0..2 {
+                let own = self.fighters[i].self_damage;
+                if own != 0 {
+                    // (Tekken Tag: x1.3 from an angry opponent, 0x37226C; a heal is not)
+                    let own = if own > 0 { self.angered(1 - i, own) } else { own };
+                    let f = &mut self.fighters[i];
+                    f.health = (f.health - own * ONE).clamp(0, f.max_health);
+                    self.unrecoverable(i, own.max(0));
                 }
             }
         }
         self.throw_hits(gd);
     }
 
+    /// Damage `d` of a throw or a move of fighter `i`'s: x1.3 when it is angry and no ki charge runs (0x3721A8).
+    fn angered(&self, i: usize, d: i32) -> i32 {
+        if self.angry(i) && self.fighters.iter().all(|f| f.ki == 0) {
+            d * self.data.tag.angry_tenths / 10
+        } else {
+            d
+        }
+    }
+
+    /// Fighter `v` lost `damage` to a throw or its own move: its recoverable cap loses 6 / 10 of it (0x3721FC,
+    /// 0x3722C0), and its health is never over the cap (0x3728FC: a heal ends there).
+    fn unrecoverable(&mut self, v: usize, damage: i32) {
+        let tenths = self.data.tag.cap_tenths[0];
+        if let Some(t) = self.teams.as_deref_mut() {
+            let active = t[v].active;
+            let cap = &mut t[v].members[active].cap;
+            *cap = (*cap - damage * ONE * tenths / 10).max(0);
+            self.fighters[v].health = self.fighters[v].health.min(*cap);
+        }
+    }
+
     /// The locked partners' throw damage (timed property 0x0B) of the pair in the slots.
     fn throw_hits(&mut self, gd: &GameData) {
         for i in 0..2 {
             let Some(damage) = self.fighters[i].deal_damage.filter(|_| self.fighters[i].locked) else { continue };
+            let damage = self.angered(i, damage);
             let anim = self.fighters[i].current_move(gd).anim.clone();
             let ball = self.ball_court();
             let v = &mut self.fighters[1 - i];
             if !ball {
                 v.health = (v.health - damage * ONE).clamp(0, v.max_health);
             }
+            if !ball {
+                self.unrecoverable(1 - i, damage);
+            }
+            let v = &mut self.fighters[1 - i];
             v.hit_flash = 8;
             (v.struck_in_move, v.struck_last) = (v.struck_in_move || gd.tag_moves, gd.tag_moves);
             log::info!("P{} takes {damage} from P{} {anim} (throw) -> health {}", 2 - i, i + 1, v.health / ONE);
@@ -5000,7 +5063,16 @@ impl Fight {
         let ki = [self.fighters[0].ki > 0, self.fighters[1].ki > 0];
         // every hit is judged on the moves as they were before any of this frame's reactions (0x8004439C runs
         // before 0x800451B8 queues them): in a trade both take their damage and play their own reactions
-        let moves = [self.fighters[0].current_move(gd).clone(), self.fighters[1].current_move(gd).clone()];
+        let moves = std::array::from_fn(|k| {
+            let f = &self.fighters[k];
+            let mut m = f.current_move(gd).clone();
+            // (Tekken Tag: the first record of the hit chain made for this opponent)
+            if let Some(h) = m.hit_gates.iter().find(|h| f.passes_gate(h.req)).cloned() {
+                (m.damage, m.damage_type, m.reaction.index, m.close_range) = (h.damage, h.damage_type, h.reaction, h.close_range);
+            }
+            m
+        });
+        let moves: [Move; 2] = moves;
         // victims in the frame's actor order (P1 first on odd frames, 0x800451B8): one that dies this frame leaves the
         // other's reaction out (0x80045330, +0xB7)
         hits.sort_by_key(|h| order.iter().position(|&o| o == 1 - h.0));
@@ -5043,7 +5115,9 @@ impl Fight {
             // chip (0x80044BD8): with GUARD DAMAGE on, or from a charging attacker; a chip KO becomes a clean hit
             // but keeps the chip's damage (0x80044730)
             let chip = blocked && (self.guard_damage || ki[a]);
-            let chip_ko = chip && self.fighters[v].health <= (mv.damage / 10 + gd.chip_add) * ONE;
+            // (Tekken Tag's keeps the tenth's fraction, 0x3723A4)
+            let chip_health = if gd.tag_moves { mv.damage * ONE / 10 } else { (mv.damage / 10 + gd.chip_add) * ONE };
+            let chip_ko = chip && self.fighters[v].health <= chip_health;
             let mut damage = if blocked {
                 if chip {
                     mv.damage / 10 + gd.chip_add
@@ -5058,12 +5132,16 @@ impl Fight {
             if counter {
                 // D * 12/10 + (3 * (3 * |victim's move damage| / 10) / 10) * f / max(startup, f), truncating each
                 // step (0x80044C94; Tekken Tag's bonus has one 3 / 10, 0x3720C8: `counter_bonus`); during a ki charge
-                // the bonus is 0.3 * |victim's move damage|
+                // the bonus is 0.3 * |victim's move damage| (Tekken Tag's: of the hit's own, 0x3724E8)
                 let vm = &moves[v];
                 let f = self.fighters[v].frame as i32;
                 let dv = vm.damage.abs();
                 let startup = vm.active[0] as i32;
-                let bonus = if ki[0] || ki[1] { dv * 3 / 10 } else { gd.counter_bonus.iter().fold(dv, |x, k| x * k / 10) * f / if startup == 0 || startup < f { f.max(1) } else { startup } };
+                let bonus = if ki[0] || ki[1] {
+                    (if gd.tag_moves { damage } else { dv }) * 3 / 10
+                } else {
+                    gd.counter_bonus.iter().fold(dv, |x, k| x * k / 10) * f / if startup == 0 || startup < f { f.max(1) } else { startup }
+                };
                 damage = damage * 12 / 10 + bonus;
             }
             if chip_ko {
@@ -5076,25 +5154,27 @@ impl Fight {
                 let fv = &self.fighters[v];
                 damage = damage * if fv.juggle <= fv.juggle_bias { gd.juggle_percent[0] } else { gd.juggle_percent[1] } / 100;
             }
-            // a tag partner's anger: x1.3 without a ki charge (0x3720C8)
-            if !blocked && !ki[a] && self.angry(a) {
+            // a tag partner's anger: x1.3 without a ki charge of either's (0x372628)
+            if !blocked && !chip_ko && !ki[a] && !ki[v] && self.angry(a) {
                 damage = damage * gd.tag.angry_tenths / 10;
             }
             // Ball: the hit plays but takes no health (0x800446C0 gives it back); health stays within 0..max
             if !self.ball_court() {
                 let fv = &mut self.fighters[v];
-                fv.health = (fv.health - damage * ONE).clamp(0, fv.max_health);
+                let taken = if chip { chip_health } else { damage * ONE };
+                fv.health = (fv.health - taken).clamp(0, fv.max_health);
             }
             if let Some(t) = self.teams.as_deref_mut().map(|t| &mut t[v]) {
-                // the recoverable cap loses 6 / 10 of the damage, a first air hit's 14 / 10 down to the health; a clean
-                // hit angers the partner (0x3720C8, 0x3C1B38)
+                // the recoverable cap loses 6 / 10 of the damage, a first air hit's 14 / 10 down to the health, none of a
+                // guarded hit's (0x3723E8); a clean hit angers the partner (0x3720C8, 0x3C1B38)
                 let (fv, r) = (&self.fighters[v], &gd.tag);
                 let first_air = airborne && fv.juggle <= fv.juggle_bias;
+                let damage = if chip { 0 } else { damage };
                 let (active, partner) = (t.active, 1 - t.active);
                 let m = &mut t.members[active];
                 m.cap = if first_air { (m.cap - damage * ONE * r.cap_tenths[1] / 10).max(fv.health) } else { m.cap - damage * ONE * r.cap_tenths[0] / 10 };
                 if !blocked {
-                    let add = r.anger(t.members[partner].character, t.members[active].character, damage);
+                    let add = r.anger((t.members[partner].character, t.members[partner].variant), (t.members[active].character, t.members[active].variant), damage);
                     t.members[partner].anger += add;
                 }
             }
@@ -5146,6 +5226,8 @@ impl Fight {
                 });
                 self.fighters[v].set_pushback(gd, Some(Pushback { curve, frame: 0, direction: away, tag }));
             } else {
+                // (Tekken Tag's counter slots are for hits from the front alone, 0x36A050)
+                let counter = counter && (quadrant == 0 || !gd.tag_juggles);
                 let (slot, curve, angle) = if blocked {
                     (10 + st, param(6), param(0))
                 } else if lying {
@@ -5280,7 +5362,8 @@ impl Fight {
     /// A hit on a fighter in the air (0x8002EE94, 0x8002F074): the common air reaction (side hits use their
     /// own), popped up again: vy = clamp(4·dmg + 40 − 7·n + falling speed / 8, ±100), at least up to the
     /// reaction's target height; the fall animation is phased so its hold frame comes at the landing.
-    /// Returns whether it was a spike (straight into the floor, its own slide instead of the air pushback).
+    /// Returns whether it slides on its own instead of by the air pushback: a spike (straight into the floor), and
+    /// every one of Tekken Tag's.
     fn juggle_hit(&mut self, gd: &GameData, hit: AirHit) -> bool {
         let AirHit { victim: v, attacker: a, damage, quadrant, strike_down, angle } = hit;
         let table = &gd.reactions.air_reactions.entries;
@@ -5354,7 +5437,8 @@ impl Fight {
         let y0 = f.position.y + f.anim_root_y;
         // the root's falling speed (in a flight its speed, else the animation's) and the strike's push down
         let falling = f.air.map_or(f.root_fall, |a| a.down);
-        let target = air.target_height as f32;
+        let own_height = f.fall_heights.as_ref().and_then(|h| h.get(index)).filter(|_| air.target_height == 0);
+        let target = own_height.copied().unwrap_or(air.target_height as f32);
         let Some(to) = f.resolve(air.alias) else { return false };
         let left_1000 = f.current_move(gd).flags24.raw & 0x1000 != 0;
         // (Tekken 3's +0x34 from the attacker's root as it struck, 0x80030B88)
@@ -5365,7 +5449,14 @@ impl Fight {
         let mv_frames = f.current_move(gd).frames;
         // (kind 5 is the air setup's; Tekken Tag's entry 5 a face-down fall)
         let kind = if gd.tag_juggles { 0 } else { index };
-        f.air_pop(gd, Pop { damage, strike_down, target, prev: (old_motion, old_frames, old_frame), y0, falling, spike, extra_drift: 0, kind });
+        f.air_pop(gd, Pop { damage, strike_down, target, prev: (old_motion, old_frames, old_frame), y0, falling, spike, extra_drift: 0, kind, start: air.start });
+        if let Some(curve) = &air.curve {
+            // Tekken Tag: the entry's own slide and impulses, straight away from the attacker (0x374414)
+            let away = f.root() - from;
+            let direction = glam::Vec2::new(away.x, away.z).normalize_or_zero();
+            f.pushback = Some(Pushback { curve: curve.clone(), frame: 0, direction, tag: None });
+            return true;
+        }
         if spike {
             // it slides 40 units a frame away from the attacker for the rest of the animation
             let away = f.root() - from;

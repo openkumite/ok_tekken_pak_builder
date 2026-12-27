@@ -1008,6 +1008,7 @@ impl Vfx {
                             }
                             8 => self.effect("spark", &data.spark, p, None, Blend::Add, eye),
                             9 => self.effect("zero", &data.zero, p, None, Blend::Add, eye),
+                            tekken_sim::dialect::GUARD_SPARK_OP => self.effect("block", &data.block, p, None, Blend::Add, eye),
                             _ if !tag_dust => self.effect("dust", &data.dust, p, None, Blend::Half, eye),
                             _ => {}
                         }

@@ -1432,7 +1432,8 @@ impl Game {
         let members = std::array::from_fn(|i| {
             let p = &partners[i];
             let max = self.max_health[i].map_or_else(|| gd.max_health_of(p.character, self.handicap[i]), |h| h * tekken_sim::ONE);
-            tekken_sim::TagMember::new(p.moveset.clone(), p.character, max, &gd.tag)
+            let member = tekken_sim::TagMember::new(p.moveset.clone(), p.character, max, &gd.tag);
+            tekken_sim::TagMember { variant: self.variant(p.body.model_record), ..member }
         });
         // (a solo Unknown's life from the first round on)
         for i in 0..2 {
@@ -1443,6 +1444,10 @@ impl Game {
             }
         }
         self.fight.start_tag(members);
+        let leads = [0, 1].map(|i| self.variant(self.bodies[i].model_record));
+        for (t, lead) in self.fight.teams.as_deref_mut().into_iter().flatten().zip(leads) {
+            t.members[0].variant = lead;
+        }
         // (a solo Unknown has no partner to tag nor to require)
         if let Some(t) = self.fight.teams.as_deref_mut() {
             for ((t, f), solo) in t.iter_mut().zip(self.fight.fighters.iter_mut()).zip(self.solo) {
@@ -1575,6 +1580,11 @@ impl Game {
             f.yaw = ((0x10000 - at[i][2] - turn).rem_euclid(0x10000) - 0x8000) as f32 * std::f32::consts::TAU / 65536.0;
             f.root_yaw = f.yaw;
         }
+    }
+
+    /// The costume's bit of model `record` (a team member's +0x4 in the anger relations' masks).
+    fn variant(&self, record: usize) -> i64 {
+        1 << self.costume_of.iter().find(|c| c.0 == record).map_or(0, |c| c.1.clamp(0, 7))
     }
 
     /// The row of pair table `pairs` the slots' fighters make, by slot: its first member in player 0's slot or in

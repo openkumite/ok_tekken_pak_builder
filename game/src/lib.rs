@@ -163,6 +163,8 @@ pub struct Scene {
     /// A Tekken Tag arena's floor meshes' cells, and its still scenery's boxes: what a picture leaves out ([`floorcells`]).
     floor_parts: Vec<floorcells::Part>,
     sky_parts: Vec<Option<floorcells::Part>>,
+    /// ... and the view its moving ones are moved in (none: all of them).
+    sight: Option<floorcells::Crowd>,
     pub models: Vec<SkinnedModel>,
     /// Force: the actors' GPU models by (actor, model record), made as bodies come in.
     pub force_models: Option<std::collections::HashMap<(usize, usize), SkinnedModel>>,
@@ -1222,14 +1224,18 @@ pub enum MovingKind {
     Frames { textures: Vec<Arc<gpu::Texture>>, step: u32 },
     /// Placed by its chain of joints (from its own axes, `vertices`), then by `place` (the stage's placement).
     /// Its texture coordinates slid `scroll` a frame (a Tekken 4 arena's water).
+    /// `sent`: how it was when its vertices were sent last (none: hidden since).
     /// `fade`: a fading node's fades and layer (the mesh's: 1 its opaque one, 2 that one's blended copy, 0 a blended one).
-    Track { vertices: Vec<StaticVertex>, chain: Vec<ok_pak_assets::Joint>, place: glam::Mat4, scroll: [f32; 2], fade: Option<(ok_pak_assets::Fade, u8)> },
+    Track { vertices: Vec<StaticVertex>, chain: Vec<ok_pak_assets::Joint>, place: glam::Mat4, scroll: [f32; 2], fade: Option<(ok_pak_assets::Fade, u8)>, sent: Option<Sent>, bounds: [glam::Vec3; 2] },
     /// A still Tekken 4 node's layer faded by the eye and the fighters (`ok_pak_assets::Mesh::fade`: its part, 0
     /// blended, 1 opaque, 2 the opaque one's blended copy), its vertices sent again only when its fade changes
     /// (`shown`); `eased`: the node's +0x74 as of the last step before this one and as of this one, with their steps
     /// (none yet: taken at once, as the round's first camera cut does).
     Fade { vertices: Vec<StaticVertex>, fade: ok_pak_assets::Fade, part: u8, shown: Option<f32>, eased: (Option<(f32, u64)>, Option<(f32, u64)>) },
 }
+
+/// A moving mesh's place, brightness, shear and slide.
+type Sent = (glam::Mat4, f32, glam::Vec3, [f32; 2]);
 
 /// The wider co-op view can still see the wall behind the camera at the
 /// picture's edge. Keep its inside face when looking into the room. A wall
@@ -1285,6 +1291,7 @@ impl Scene {
             statics: vec![],
             floor_parts: vec![],
             sky_parts: vec![],
+            sight: None,
             models: vec![],
             force_models: None,
             bench: vec![],
@@ -1483,7 +1490,7 @@ impl Scene {
                         mesh.set_texture(t.clone());
                     }
                 }
-                MovingKind::Track { vertices, chain, place, scroll, fade } => {
+                MovingKind::Track { vertices, chain, place, scroll, fade, sent, bounds } => {
                     let part = fade.map(|f| f.1);
                     // (an arcade stage's helicopter, `ko_flight_K`: neither drawn nor moved until the round is over
                     // (0x801E2A2C), then the way K picked when the round started, from its first key, held on its last)
@@ -1493,6 +1500,7 @@ impl Scene {
                         (Some(k), Some(ko)) if Some(k) == self.way => (frame - ko).min(chain[0].translations.len().saturating_sub(2) as u64),
                         _ => {
                             mesh.set_hidden(true);
+                            *sent = None;
                             continue;
                         }
                     };
@@ -1516,11 +1524,23 @@ impl Scene {
                     // copy, as a still node's: TEKKEN FORCE stage 2's far trees turned to the eye, 0x180EF0)
                     if node == 0.0 || matches!((part, node < 1.0), (Some(1), true) | (Some(2), false)) {
                         mesh.set_hidden(true);
+                        *sent = None;
                         continue;
                     }
                     let k = k * node;
                     // (a swaying lantern: sheared in its own axes by its height)
                     let shear = chain.last().and_then(|j| shears.get(&j.name)).copied().unwrap_or(glam::Vec3::ZERO);
+                    // (one out of the picture is not moved: King's helicopters are 20,000 vertices)
+                    if self.sight.as_ref().is_some_and(|s| !s.shows_box(*bounds, m)) {
+                        mesh.set_hidden(true);
+                        *sent = None;
+                        continue;
+                    }
+                    // (one that stands still is as it was sent last)
+                    let now = (m, k, shear, slid);
+                    if sent.replace(now) == Some(now) {
+                        continue;
+                    }
                     let moved: Vec<StaticVertex> = (vertices.iter())
                         .map(|v| {
                             let p = glam::Vec3::from(v.pos);
@@ -2526,8 +2546,8 @@ impl SceneSource<'_> {
                             // (the placement as an affine map: its origin and axes)
                             let o = place(glam::Vec3::ZERO);
                             let place = glam::Mat4::from_cols((place(glam::Vec3::X) - o).extend(0.0), (place(glam::Vec3::Y) - o).extend(0.0), (place(glam::Vec3::Z) - o).extend(0.0), o.extend(1.0));
-                            let vertices = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
-                            MovingKind::Track { vertices, chain, place, scroll: m.scroll, fade: m.fade }
+                            let vertices: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+                            MovingKind::Track { bounds: floorcells::bounds(&vertices), vertices, chain, place, scroll: m.scroll, fade: m.fade, sent: None }
                         }
                     };
                     Some(Moving { mesh, kind })
@@ -8328,7 +8348,9 @@ impl App {
         // Force's door positions and room visibility need this draw's camera,
         // especially on the first frame after jumping straight to a boss.
         let force_stage = self.t4.as_ref().is_some_and(|run| run.fight.force.is_some());
-        if let Some(s) = self.scene.as_mut().filter(|_| !force_stage) {
+        // (and a Tekken Tag arena's, those the camera sees: once it is known)
+        let tag_stage = self.roster.ttt.is_some() && self.t4.is_none();
+        if let Some(s) = self.scene.as_mut().filter(|_| !force_stage && !tag_stage) {
             s.animate(r);
         }
         // Tekken Bowl: the ball and the pins where they are (gone: folded away under the floor)
@@ -8883,6 +8905,9 @@ impl App {
             if force_stage {
                 let coop = self.t4.as_ref().and_then(|run| run.fight.force.as_ref()).is_some_and(|f| f.players.len() > 1);
                 s.animate_for_view(r, coop);
+            } else if tag_stage {
+                s.sight = Some(floorcells::Crowd::scenery(&cam, before.as_ref(), r.aspect()));
+                s.animate(r);
             }
             // (our ghosts look from the feet: `ghosted` lifts them)
             let feet: Vec<_> = s.fighters.iter().map(|h| glam::Vec3::new(h.x, h.y - 1.0, h.z)).collect();

@@ -171,6 +171,62 @@ fn a_launcher_then_juggle_hits() {
     assert_eq!(seen, [([LAUNCHER, 3432], 13, 13), ([JAB, 4727], 4, 5), ([JAB, 4727], 2, 5)]);
 }
 
+/// d/f+2 lifts Jin, but not a heavy opponent (movesets 11 Kuma, 14 the Ogres, 16 / 19 / 20 the Jacks, 25 Ganryu), whom
+/// the hit chain's own records give reaction 338 (his alias 3461) for the same damage.
+#[test]
+fn a_launcher_does_not_lift_the_heavy() {
+    let Some((gd, dir)) = data() else { return };
+    let p = Pad::default();
+    for heavy in [11, 14, 16, 19, 20, 25] {
+        let mut fight = new_fight(&gd, &dir);
+        fight.fighters[1].moveset = Arc::new(dialect::moveset(gd.common.moves.len(), &dir.join(format!("movesets/moveset_{heavy}.json"))).unwrap());
+        reset(&mut fight);
+        let mut hit = None;
+        for s in 0..40 {
+            advance(&mut fight, [if (3..=5).contains(&s) { Pad { down: true, right: true, buttons: if s == 5 { 2 } else { 0 }, ..p } } else { p }, p]);
+            hit = hit.or(fight.hits.first().map(|h| (fight.fighters[1].alias, h.damage)));
+        }
+        assert_eq!(hit, Some((3461, 13)), "moveset {heavy}");
+    }
+}
+
+/// Paul's Death Fist on a launched Jin takes its own air entry (26: +0x2F; 0x374414): his fall from its frame 8, 35
+/// frames of 30 units away and eight impulses (790 in all), where a jab's entry 0 has impulses of 160.
+#[test]
+fn a_finisher_in_a_juggle_throws_the_victim_back() {
+    let Some((gd, dir)) = data() else { return };
+    let finisher = gd.common.moves.iter().position(|m| m.air_reaction == 26).unwrap();
+    let slid = |alias: usize| {
+        let mut fight = new_fight(&gd, &dir);
+        reset(&mut fight);
+        let (mut from, mut start) = (None, 0);
+        for s in 0..150 {
+            let p = Pad::default();
+            let p1 = if (3..=5).contains(&s) { Pad { down: true, right: true, buttons: if s == 5 { 2 } else { 0 }, ..p } } else { p };
+            if s == 30 {
+                assert!(fight.fighters[0].play_alias(alias));
+            }
+            advance(&mut fight, [p1, p]);
+            let jin = &fight.fighters[1];
+            if s > 30 && from.is_none() && jin.alias == 4727 {
+                (from, start) = (Some(jin.root().x), jin.frame);
+            }
+        }
+        (fight.fighters[1].root().x - from.expect("the hit juggles"), start)
+    };
+    let alias = fighter_alias(&dir, finisher);
+    let ((far, start), (near, _)) = (slid(alias), slid(JAB));
+    eprintln!("the finisher {far}, the jab {near}, from frame {start}");
+    assert!((8..=9).contains(&start), "{start}");
+    assert!(far > 1840.0 && near < 1000.0, "{far} {near}");
+}
+
+/// Paul's alias of move `index`.
+fn fighter_alias(dir: &Path, index: usize) -> usize {
+    let set: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("movesets").join(PAUL.1)).unwrap()).unwrap();
+    set["aliases"].as_array().unwrap().iter().position(|a| a.as_u64() == Some(index as u64)).unwrap()
+}
+
 /// Paul's 2 (12) on a standing Jin, and on Jin starting his 3: a counter hit, 12 x 12 / 10 and a bonus from Jin's
 /// move.
 #[test]
