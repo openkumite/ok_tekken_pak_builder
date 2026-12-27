@@ -89,6 +89,37 @@ pub struct Body {
     /// Bind-pose geometry, shared by the live, wall and replay poses.
     soles: feet::Soles,
     contacts: feet::Contacts,
+    posed: Posed,
+}
+
+/// The poses a body was last asked for ([`shown_pose`]): a step asks for the same one a dozen times (the strikes, the
+/// camera, the head, the effects, the picture). A body cloned to be changed starts without.
+#[derive(Default)]
+struct Posed(std::sync::Mutex<Vec<(PoseKey, Vec<Mat4>)>>);
+
+/// What a pose of its own clip comes of: the clip, its frame, the ease.
+type PoseKey = (Option<(usize, usize)>, Option<(Turns, u32)>);
+
+impl Posed {
+    /// A step asks about its own frame, the next and the one before.
+    const KEPT: usize = 3;
+
+    fn of(&self, key: PoseKey, make: impl FnOnce() -> Vec<Mat4>) -> Vec<Mat4> {
+        let mut kept = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(k) = kept.iter().position(|p| p.0 == key) {
+            return kept[k].1.clone();
+        }
+        let pose = make();
+        kept.truncate(Self::KEPT - 1);
+        kept.insert(0, (key, pose.clone()));
+        pose
+    }
+}
+
+impl Clone for Posed {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// The joints of the bone slots, slot by slot (the arcade engine's matrix slots; Tekken Tag's converter names them so).
@@ -890,7 +921,7 @@ fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &
     // moves too), the motions are files of their own
     let tag = rules["dialect"] == "ttt";
     // the radii are per character id (0x8003F048: 0x80096FF0[+0x18]); the roster gives the model's character
-    let roster: serde_json::Value = tekken_sim::data::load(&gd.join("roster.json")).unwrap_or_default();
+    let roster = tekken_sim::data::json(&gd.join("roster.json")).unwrap_or_default();
     let id = roster["selections"]["entries"].as_array().into_iter().flatten().find(|e| e["model_record"].as_u64() == Some(record as u64)).and_then(|e| e["character"].as_u64()).unwrap_or(0);
     // (Tekken Tag's copying character has no moves of its own: it never plays them)
     let moveset = if tag && id == COPIER as u64 {
@@ -904,9 +935,7 @@ fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &
     };
     let mut character = assets.character(record)?;
     if tag {
-        for file in tag_motions(assets, entry.moveset_id)? {
-            character.add_motions(&kumite_fs::read(&file).with_context(|| format!("reading {}", file.display()))?).with_context(|| format!("{}", file.display()))?;
-        }
+        character.add_motion_files(tag_motions(assets, entry.moveset_id)?)?;
     }
     // Tekken Tag's hand poses (an older pack has none: the fingers stay as bound)
     if let Some(bytes) = entry.hands.as_ref().and_then(|h| kumite_fs::read(&assets.root.join("characters").join(&h.file)).ok()) {
@@ -965,6 +994,7 @@ fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &
         twins,
         soles: Default::default(),
         contacts: Default::default(),
+        posed: Default::default(),
     };
     // the copying character: its own moveset is never played; outside a bout's rounds it stays the setup's fighter
     // shortcut: Force's bosses and the tag brawl's draw their fighter too (0x800B2770), here they keep this one,
@@ -997,9 +1027,10 @@ impl Actor {
         let rules: serde_json::Value = tekken_sim::data::load(&gd.join("rules.json"))?;
         let index: MovesetIndex = tekken_sim::data::load(&gd.join("movesets/index.json"))?;
         // (Tekken Tag: the whole move table is the common set)
-        let common = tekken_sim::data::move_count(&gd.join(if rules["dialect"] == "ttt" { "moves.json" } else { "movesets/common.json" }))?;
+        let common = gd.join(if rules["dialect"] == "ttt" { "moves.json" } else { "movesets/common.json" });
+        let common = *tekken_sim::data::kept(&common, || tekken_sim::data::move_count(&common))?;
         let (body, moveset) = load_body(assets, record, &rules, &index, common)?;
-        let roster: serde_json::Value = tekken_sim::data::load(&gd.join("roster.json")).unwrap_or_default();
+        let roster = tekken_sim::data::json(&gd.join("roster.json")).unwrap_or_default();
         let character = roster["selections"]["entries"].as_array().into_iter().flatten().find(|e| e["model_record"].as_u64() == Some(record as u64)).and_then(|e| e["character"].as_i64());
         Ok(Self { body: Arc::new(body), moveset, character })
     }
@@ -1124,6 +1155,7 @@ fn copy_body(own: &Body, donor: &Character, id: i64) -> Body {
         twins: own.twins.clone(),
         soles: own.soles.clone(),
         contacts: own.contacts.clone(),
+        posed: Default::default(),
     }
 }
 
@@ -1298,7 +1330,7 @@ impl Game {
         let gd = assets.root.join("gamedata");
         let rules: serde_json::Value = tekken_sim::data::load(&gd.join("rules.json"))?;
         let index: MovesetIndex = tekken_sim::data::load(&gd.join("movesets/index.json"))?;
-        let data = Arc::new(GameData::load(&gd)?);
+        let data = tekken_sim::data::kept(&gd, || GameData::load(&gd))?;
         let mut movesets = Vec::new();
         let mut bodies = Vec::new();
         for record in models {
@@ -1308,8 +1340,8 @@ impl Game {
         }
         let [b0, b1]: [Body; 2] = bodies.try_into().map_err(|_| anyhow::anyhow!("two fighters"))?;
         let camera = gd.join("camera.json");
-        let camera_data = Arc::new(if kumite_fs::exists(&camera) { CameraData::load(&camera)? } else { CameraData::provisional()? });
-        let roster: serde_json::Value = tekken_sim::data::load(&gd.join("roster.json")).unwrap_or_default();
+        let camera_data = tekken_sim::data::kept(&camera, || if kumite_fs::exists(&camera) { CameraData::load(&camera) } else { CameraData::provisional() })?;
+        let roster = tekken_sim::data::json(&gd.join("roster.json")).unwrap_or_default();
         let character = |m: usize| roster["selections"]["entries"].as_array().into_iter().flatten().find(|e| e["model_record"].as_u64() == Some(m as u64)).and_then(|e| e["character"].as_i64());
         let characters = [character(models[0]), character(models[1])];
         let rounds = gd.join("rounds.json");
@@ -1711,16 +1743,14 @@ impl Game {
             log::warn!("Unknown's moves {id}: {e:#}");
             serde_json::Value::Null
         });
-        for f in list["motions"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
-            if body.character.clip(f.trim_end_matches(".glb")).is_some() {
-                continue;
-            }
-            let file = m.assets.root.join("motions").join(f);
-            if let Err(e) = kumite_fs::read(&file).map_err(anyhow::Error::from).and_then(|b| body.character.add_motions(&b)) {
-                log::warn!("{}: {e:#}", file.display());
+        let names = list["motions"].as_array().into_iter().flatten().filter_map(|f| f.as_str());
+        for f in names.filter(|f| body.character.clip(f.trim_end_matches(".glb")).is_none()).collect::<Vec<_>>() {
+            if let Err(e) = body.character.add_motion_files(vec![m.assets.root.join("motions").join(f)]) {
+                log::warn!("{e:#}");
             }
         }
         body.hidden = blades_hidden(&body.character, id);
+        body.posed = Posed::default();
         body.extra = strike_slots(UNKNOWN as u64, id);
     }
 
@@ -2913,7 +2943,17 @@ pub fn step_hands_face(body: &Body, f: &tekken_sim::Fighter, gd: &tekken_sim::Ga
 
 /// A snapshot's pose (node world matrices in metres, as animated) and placement; `other` lends a borrowed clip.
 pub fn shown_pose(body: &Body, other: &Body, shown: &Snapshot) -> (Vec<Mat4>, Mat4) {
-    let place = placement(shown.root, shown.yaw);
+    // (another's clip, or at another's size: a throw's, posed anew)
+    let pose = if shown.partner || shown.thrown {
+        clip_pose(body, other, shown)
+    } else {
+        body.posed.of((shown.clip, shown.ease.map(|(turns, lift)| (turns, lift.to_bits()))), || clip_pose(body, other, shown))
+    };
+    (pose, placement(shown.root, shown.yaw))
+}
+
+/// [`shown_pose`]'s pose, made.
+fn clip_pose(body: &Body, other: &Body, shown: &Snapshot) -> Vec<Mat4> {
     let mut pose = match shown.clip {
         Some((clip, frame)) if shown.partner => body.character.pose_from(&other.character, clip, frame, true),
         Some((clip, frame)) => body.character.pose(clip, frame, true),
@@ -2955,7 +2995,7 @@ pub fn shown_pose(body: &Body, other: &Body, shown: &Snapshot) -> (Vec<Mat4>, Ma
         }
     }
     finish_skin(body, &mut pose);
-    (pose, place)
+    pose
 }
 
 /// Finish the skin after the major joints have been animated, including

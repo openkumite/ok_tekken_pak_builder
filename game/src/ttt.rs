@@ -2402,11 +2402,11 @@ impl Front {
                     }
                 } else {
                     let a = (255.0 * (1.0 - self.frame as f32 / from_white)) as u8;
-                    Art::shade(painter, v, sv([0.0, 0.0, W, H]), [Color32::from_rgba_unmultiplied(255, 255, 255, a); 4]);
+                    painter.rect_filled(painter.clip_rect(), 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, a));
                 }
                 let out = self.frame.saturating_sub(from_white as u32 + TITLE_FRAMES).min(32);
                 if out > 0 {
-                    painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha((out * 8).min(255) as u8));
+                    painter.rect_filled(painter.clip_rect(), 0.0, Color32::from_black_alpha((out * 8).min(255) as u8));
                 }
             }
             Page::Menu { cursor, scroll, .. } => draw_menu(painter, v, art, d, &Self::items(d, progress), *cursor, *scroll, self.frame, progress.entered),
@@ -2487,7 +2487,7 @@ impl Front {
                 // (out to black, 0x3C4AF8)
                 if let Some(from) = *out {
                     let k = (self.frame.saturating_sub(from) * 255 / int(&d.raw["survival_results"]["fade"]).max(1) as u32).min(255);
-                    painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha(k as u8));
+                    painter.rect_filled(painter.clip_rect(), 0.0, Color32::from_black_alpha(k as u8));
                 }
             }
             Page::Records { page, scroll, attract } => {
@@ -2498,7 +2498,7 @@ impl Front {
                     let rows: Vec<Record> = record_rows(d, progress, *page).into_iter().map(|(members, score, name)| Record { score, members, name }).collect();
                     let (top, black) = ranking_pace(d, kind, rows.len(), self.frame).unwrap_or((0.0, 1.0));
                     draw_ranking(painter, v, art, d, kind, &rows, (usize::MAX, 0), top, self.frame);
-                    painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha((black * 255.0) as u8));
+                    painter.rect_filled(painter.clip_rect(), 0.0, Color32::from_black_alpha((black * 255.0) as u8));
                     return;
                 } else if *attract {
                     image(painter, v, art, &d.picture(&["title", "picture"]), [0.0, 0.0, W, H], Color32::WHITE);
@@ -2523,7 +2523,7 @@ impl Front {
                 list.truncate(RECORDS);
                 // (its row over its band while it is named)
                 draw_ranking(painter, v, art, d, usize::from(*survival), &list, (if stood.is_some() && done.is_none() { at } else { usize::MAX }, typed), top, stood.unwrap_or(0));
-                painter.rect_filled(v.rect, 0.0, Color32::from_black_alpha((black * 255.0) as u8));
+                painter.rect_filled(painter.clip_rect(), 0.0, Color32::from_black_alpha((black * 255.0) as u8));
             }
             Page::Message { lines, .. } => {
                 backdrop(painter, v, art);
@@ -3189,6 +3189,21 @@ pub fn draw_graphics(painter: &egui::Painter, v: &View, art: &Art, d: &Data, row
     }
 }
 
+/// A band as wide as the PS2's screen from y `top` to `foot`, its colours there: as wide as the window, over the arena
+/// beside the 4:3 area too.
+fn across(painter: &egui::Painter, v: &View, top: f32, foot: f32, colours: [Color32; 2]) {
+    let window = painter.clip_rect();
+    let at = |y: f32| v.pos(0.0, y * SCREEN_H / H).y;
+    let (y0, y1) = (if top <= 0.0 { window.top() } else { at(top) }, if foot >= H { window.bottom() } else { at(foot) });
+    let mut mesh = egui::Mesh::default();
+    for (y, colour) in [y0, y1].into_iter().zip(colours) {
+        mesh.colored_vertex(egui::pos2(window.left(), y), colour);
+        mesh.colored_vertex(egui::pos2(window.right(), y), colour);
+    }
+    mesh.indices.extend([0, 1, 2, 1, 3, 2]);
+    painter.add(mesh);
+}
+
 /// Tekken Tag's 640 x 448 rectangle in the 368 x 480 one the screens draw on.
 fn sv([x, y, w, h]: [f32; 4]) -> [f32; 4] {
     [x * SCREEN_W / W, y * SCREEN_H / H, w * SCREEN_W / W, h * SCREEN_H / H]
@@ -3208,7 +3223,7 @@ pub fn setup_backdrop(painter: &egui::Painter, v: &View, art: &Art, d: &Data, fr
     let l = &d.raw["select"]["lightning"];
     let pics: Vec<&str> = l["pictures"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
     if let Some((tex, _)) = pics.get(frame as usize % pics.len().max(1)).and_then(|file| art.pic_linear(file)) {
-        painter.image(tex.id(), v.rect(0.0, 0.0, SCREEN_W, SCREEN_H), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), ps2(num(&l["level"])).0);
+        image_across(painter, v, &tex, ps2(num(&l["level"])).0);
     }
 }
 
@@ -3252,6 +3267,20 @@ fn image(painter: &egui::Painter, v: &View, art: &Art, file: &str, r: [f32; 4], 
     painter.image(tex.id(), Rect::from_min_max(v.pos(x0, y), v.pos(x1, y + h)), uv, tint);
 }
 
+/// A picture over the whole 640 x 448 screen: in a wider window it goes on beside it, mirrored, so its edges meet
+/// themselves (the painter's clip is the window's then; the original's 4:3 one cuts the sides off).
+fn image_across(painter: &egui::Painter, v: &View, tex: &egui::TextureHandle, tint: Color32) {
+    let [x, y, w, h] = sv([0.0, 0.0, W, H]);
+    let clip = painter.clip_rect();
+    for k in [-1.0f32, 0.0, 1.0] {
+        let r = Rect::from_min_max(v.pos(x + w * k, y), v.pos(x + w * (k + 1.0), y + h));
+        if r.intersects(clip) {
+            let (a, b) = if k == 0.0 { (0.0, 1.0) } else { (1.0, 0.0) };
+            painter.image(tex.id(), r, Rect::from_min_max(Pos2::new(a, 0.0), Pos2::new(b, 1.0)), tint);
+        }
+    }
+}
+
 /// A picture at its own size.
 fn sprite(painter: &egui::Painter, v: &View, art: &Art, file: &str, x: f32, y: f32, tint: Color32) {
     if let Some((_, [w, h])) = art.pic(file) {
@@ -3262,8 +3291,10 @@ fn sprite(painter: &egui::Painter, v: &View, art: &Art, file: &str, x: f32, y: f
 /// The menus' backdrop: the blue flame (file 182) on each side, mirrored (0x3C3A74).
 fn backdrop(painter: &egui::Painter, v: &View, art: &Art) {
     let w = 292.0 * H / 391.0;
-    image(painter, v, art, "182_001.png", [0.0, 0.0, w, H], Color32::from_gray(140));
-    image(painter, v, art, "182_001.png", [W, 0.0, -w, H], Color32::from_gray(140));
+    // (and, beside them in a wider window, each one's mirror image)
+    for r in [[0.0, 0.0, w, H], [W, 0.0, -w, H], [0.0, 0.0, -w, H], [W, 0.0, w, H]] {
+        image(painter, v, art, "182_001.png", r, Color32::from_gray(140));
+    }
 }
 
 /// The menus' text size (the printf's size 5: 19 of the 640 x 448 screen high, as the PS2 shows it) as the chrome
@@ -3529,6 +3560,9 @@ fn quick_hover(d: &Data, roster: &Roster, p: &Progress, s: &Select, k: usize) ->
     Some(c.filter(|&c| d.selectable(p.stage, c) && roster.by_id(c).is_some()))
 }
 
+/// The select frame's plain metal beside its ring (x of the 640 x 448 screen).
+const METAL: [f32; 2] = [3.0, 27.0];
+
 fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &Roster, p: &Progress, s: &Select) {
     let sel = &d.raw["select"];
     let quick = quick_select(d, p, s.mode);
@@ -3551,7 +3585,12 @@ fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &
     // (stretched twice with the GS's bilinear filter, as the PS2 shows it)
     if let Some((tex, _)) = pics.get(s.frame as usize % pics.len().max(1)).and_then(|file| art.pic_linear(file)).filter(|_| !quick) {
         let [x, y, w, h] = sv([0, 1, 2, 3].map(|k| num(&l["rect"][k])));
-        painter.image(tex.id(), Rect::from_min_max(v.pos(x, y), v.pos(x + w, y + h)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), ps2(num(&l["level"])).0);
+        let tint = ps2(num(&l["level"])).0;
+        painter.image(tex.id(), Rect::from_min_max(v.pos(x, y), v.pos(x + w, y + h)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+        // (a wider window's sides: its mirror images)
+        for x0 in [x - w, x + w] {
+            painter.image(tex.id(), Rect::from_min_max(v.pos(x0, y), v.pos(x0 + w, y + h)), Rect::from_min_max(Pos2::new(1.0, 0.0), Pos2::new(0.0, 1.0)), tint);
+        }
     }
     let body = |i: usize| roster.characters.get(i).map_or(0, |c| c.id);
     // (a pick's costume's: Kuma's PANDA; one under the cursor its costume 0's)
@@ -3565,6 +3604,33 @@ fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &
     if !quick {
         image(painter, v, art, frame, [0.0, 0.0, fw, fh], Color32::WHITE);
         image(painter, v, art, frame, [W - 1.0, 0.0, -fw, fh], Color32::WHITE);
+        // (a wider window's sides: the plain metal at its edge goes on, to and fro)
+        if let Some((tex, _)) = art.pic(frame) {
+            let clip = painter.clip_rect();
+            let [_, y0, _, h] = sv([0.0, 0.0, 0.0, fh]);
+            let (left, right) = (v.pos(0.0, y0), v.pos((W - 1.0) * SCREEN_W / W, y0 + h));
+            let wide = v.pos(METAL[1] * SCREEN_W / W, 0.0).x - v.pos(METAL[0] * SCREEN_W / W, 0.0).x;
+            let uv = METAL.map(|x| x / fw);
+            for k in 0.. {
+                let (near, far) = (wide * k as f32, wide * (k + 1) as f32);
+                if left.x - near <= clip.left() && right.x + near >= clip.right() {
+                    break;
+                }
+                let (a, b) = if k % 2 == 0 { (uv[0], uv[1]) } else { (uv[1], uv[0]) };
+                painter.image(
+                    tex.id(),
+                    Rect::from_min_max(Pos2::new(left.x - far, left.y), Pos2::new(left.x - near, right.y)),
+                    Rect::from_min_max(Pos2::new(b, 0.0), Pos2::new(a, 1.0)),
+                    Color32::WHITE,
+                );
+                painter.image(
+                    tex.id(),
+                    Rect::from_min_max(Pos2::new(right.x + near, left.y), Pos2::new(right.x + far, right.y)),
+                    Rect::from_min_max(Pos2::new(a, 0.0), Pos2::new(b, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
     }
     // QUICK SELECT's members' faces (0x3BECC0, `quick.faces`): each side's picks in grey frames, then the face under its
     // cursor (darker on the first pick's character) in a frame pulsing by the frame, then the random face unframed (1
@@ -3954,8 +4020,11 @@ fn place(d: &Data, mode: u32, slot: usize, lift: f32, height: Option<f32>) -> gl
     tekken::placement(glam::Vec3::new(num(&at[0]), y, -num(&at[2])), std::f32::consts::PI - num(&at[3]) * std::f32::consts::TAU / 65536.0)
 }
 
+/// Every which frame of a select clip its room is taken from.
+const ROOM_STEP: usize = 5;
+
 /// The room a body takes on the select: the middles of the cells its skinned mesh (corners and triangles' middles)
-/// reaches in any frame of the clips, in its own space.
+/// reaches in the clips' frames (each [`ROOM_STEP`]th), in its own space.
 fn room(ch: &ok_pak_assets::Character, clips: [usize; 2], scale: [f32; 2]) -> Vec<glam::Vec3> {
     // (a block of 128 x 64 x 128 cells about the feet, 16 cells of it under the floor; a point out of it counts at its
     // edge)
@@ -3963,7 +4032,8 @@ fn room(ch: &ok_pak_assets::Character, clips: [usize; 2], scale: [f32; 2]) -> Ve
     let low = glam::Vec3::new(-64.0, -16.0, -64.0);
     let mut cells = vec![false; (size.x * size.y * size.z) as usize];
     for c in clips {
-        for f in 0..ch.clips.get(c).map_or(0, |c| c.frames) {
+        // (some frames only: the whole of it held a phone up for seconds at each new face, and a cell is wide)
+        for f in (0..ch.clips.get(c).map_or(0, |c| c.frames)).step_by(ROOM_STEP) {
             let skin = ch.skin_matrices(&select_pose(ch, c, f, scale), glam::Mat4::IDENTITY);
             let at: Vec<glam::Vec3> = ch.vertices.iter().map(|v| (0..4).filter_map(|k| Some(skin.get(v.joints[k] as usize)?.transform_point3(v.pos.into()) * v.weights[k])).sum()).collect();
             let middles = ch.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some((*at.get(a as usize)? + *at.get(b as usize)? + *at.get(c as usize)?) / 3.0));
@@ -4053,7 +4123,11 @@ pub fn draw_vs(painter: &egui::Painter, v: &View, art: &Art, roster: &Roster, se
     let Some(d) = roster.ttt.as_deref() else { return };
     let vs = &d.raw["vs"];
     match vs["background"].as_str() {
-        Some(bg) => image(painter, v, art, bg, [0.0, 0.0, W, H], Color32::WHITE),
+        Some(bg) => {
+            if let Some((tex, _)) = art.pic(bg) {
+                image_across(painter, v, &tex, Color32::WHITE);
+            }
+        }
         None => backdrop(painter, v, art),
     }
     let step = frame.min(int(&vs["steps"]) as u32) as f32;
@@ -4167,19 +4241,34 @@ pub struct TagHud {
     swap: [u32; 2],
     blink: [[u32; 2]; 2],
     mad: [[bool; 2]; 2],
+    /// Per side its fighter's health, character and model as last fought: the winner's partner poses in the loser's
+    /// player (0x3B5DB0), but the bars are the teams'.
+    fought: [Option<(i32, Option<i64>, usize)>; 2],
 }
 
 impl TagHud {
+    /// Side `i`'s fighter: its health, character and model. While another's partner poses in its place, as it was.
+    fn fighter(&self, bout: &Bout, i: usize) -> (i32, Option<i64>, usize) {
+        let f = &bout.game.fight.fighters[i];
+        let now = (f.health, f.character, bout.game.bodies[i].model_record);
+        if bout.game.posing_partner == Some(1 - i) {
+            self.fought[i].unwrap_or(now)
+        } else {
+            now
+        }
+    }
+
     /// Per side its members' health, full health (16.16) and anger; the active one's health is its fighter's (the
     /// final's solo Unknown's bar alone, as PCSX2 shows it).
-    fn members(bout: &Bout, i: usize) -> Vec<(i32, i32, i32, i32)> {
+    fn members(&self, bout: &Bout, i: usize) -> Vec<(i32, i32, i32, i32)> {
         let f = &bout.game.fight.fighters[i];
+        let health = self.fighter(bout, i).0;
         match bout.game.fight.teams.as_deref().and_then(|t| t.get(i)) {
-            Some(t) if t.solo => vec![(f.health, t.members[t.active].cap, f.max_health, t.members[t.active].anger)],
+            Some(t) if t.solo => vec![(health, t.members[t.active].cap, f.max_health, t.members[t.active].anger)],
             Some(t) => (0..2)
                 .map(|k| {
                     let m = &t.members[k];
-                    (if k == t.active { f.health } else { m.health }, m.cap, m.max_health, m.anger)
+                    (if k == t.active { health } else { m.health }, m.cap, m.max_health, m.anger)
                 })
                 .collect(),
             None => vec![(f.health, 0, f.max_health, 0)],
@@ -4191,7 +4280,8 @@ impl TagHud {
     pub fn step(&mut self, bout: &Bout) {
         let angry = bout.game.fight.data.tag.angry;
         for i in 0..2 {
-            for (k, (health, _, max, anger)) in Self::members(bout, i).into_iter().enumerate() {
+            self.fought[i] = Some(self.fighter(bout, i));
+            for (k, (health, _, max, anger)) in self.members(bout, i).into_iter().enumerate() {
                 let t = &mut self.trail[i][k];
                 *t = if health <= 0 {
                     0
@@ -4907,8 +4997,8 @@ fn result_backdrop(painter: &egui::Painter, v: &View, b: &Value, frames: usize) 
     let (k, alpha) = (|i: usize| int(&b["colour"][i]).min(255) as u8, (a * 255 / 128).min(255) as u8);
     let colour = Color32::from_rgba_unmultiplied(k(0), k(1), k(2), alpha);
     let (black, m) = (Color32::from_rgba_unmultiplied(0, 0, 0, alpha), num(&b["middle"]));
-    Art::shade(painter, v, sv([0.0, 0.0, W, m]), [black, black, colour, colour]);
-    Art::shade(painter, v, sv([0.0, m, W, H - m]), [colour, colour, black, black]);
+    across(painter, v, 0.0, m, [black, colour]);
+    across(painter, v, m, H, [colour, black]);
 }
 
 /// SURVIVAL RESULTS' wins shown `frame` into it (`survival_results`, 0x3C5388: from frame 1, f x wins / 600 above
@@ -5666,7 +5756,7 @@ pub fn hud(painter: &egui::Painter, v: &View, art: &Art, d: &Data, bout: &Bout, 
         let (bx, by, bw, bh, cap) = ([num(&b["x"][0]), num(&b["x"][1])], num(&b["y"]), num(&b["w"]), num(&b["h"]), num(&b["cap_w"]));
         let strip = |k: usize, mad: bool| h[if mad { "angry_strips" } else { "strips" }][k].as_str().unwrap_or_default().to_string();
         for i in 0..2 {
-            let members = TagHud::members(bout, i);
+            let members = tag.members(bout, i);
             let front = tag.front[i].min(members.len() - 1);
             let n = (tag.swap[i] / 2) as f32;
             // (the member in back first, then the one in front)
@@ -5684,11 +5774,12 @@ pub fn hud(painter: &egui::Painter, v: &View, art: &Art, d: &Data, bout: &Bout, 
                 let (y, inner) = (by - off, if i == 0 { bx[0] + bw - off } else { bx[1] + off });
                 if is_front {
                     // the name plate (0x3C1DA0) on its streak, added (draw mode 4)
-                    let character = fight.teams.as_deref().and_then(|t| t[i].members[k].character).or(fight.fighters[i].character);
+                    let (_, fought, model) = tag.fighter(bout, i);
+                    let character = fight.teams.as_deref().and_then(|t| t[i].members[k].character).or(fought);
                     // (its costume's: the benched partner's body when that is this member's, else the fighter's)
                     let model = match &bout.game.tag_bench {
                         Some(b) if b[i].character == character => b[i].body.model_record,
-                        _ => bout.game.bodies[i].model_record,
+                        _ => model,
                     };
                     let body = d.body(model, character.unwrap_or(0).max(0) as usize);
                     let plate = &h["plates"][body];
@@ -5842,7 +5933,7 @@ pub fn hud(painter: &egui::Painter, v: &View, art: &Art, d: &Data, bout: &Bout, 
                 if (bout.decided() || bout.is_final_round()) && info.time_base.is_none() {
                     for k in 0..2 {
                         let lost = usize::from(k != w);
-                        let text = r["texts"][lost + 2 * usize::from(TagHud::members(bout, k).len() < 2)].as_str().unwrap_or_default();
+                        let text = r["texts"][lost + 2 * usize::from(tag.members(bout, k).len() < 2)].as_str().unwrap_or_default();
                         let size = num(&r["size"]);
                         let x = if k == 0 { num(&r["right"]) - chrome(&painter.with_clip_rect(Rect::NOTHING), v, art, d, text, 0.0, 0.0, None, size) } else { num(&r["x"]) };
                         chrome(painter, v, art, d, text, x, num(&r["y"]), Some(int(&r["colours"][lost])), size);
@@ -6318,7 +6409,7 @@ fn bowl_sheet(painter: &egui::Painter, v: &View, art: &Art, d: &Data, scene: &te
 
 /// A record's band (0x3F2A38): the width of the screen, 63 high above `y`, grey 128 at alpha 0x40 (half).
 fn record_band(painter: &egui::Painter, v: &View, y: f32) {
-    Art::shade(painter, v, sv([0.0, y - 63.0, W, 63.0]), [Color32::from_rgba_unmultiplied(128, 128, 128, 128); 4]);
+    across(painter, v, y - 63.0, y, [Color32::from_rgba_unmultiplied(128, 128, 128, 128); 2]);
 }
 
 /// A score card as the PS2 draws it (0x3C59D8): a row a player (68 high, the second's 46), of pieces of file 130 each

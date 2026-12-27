@@ -24,7 +24,7 @@
 use super::{Game, UNITS};
 use crate::rules as tekken;
 use glam::Vec3;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use tekken_sim::detmath::DetMath;
 use tekken_sim::MoveEffect;
@@ -116,6 +116,59 @@ pub struct Dust {
     pub colour: [f32; 3],
 }
 
+/// effects.json as read: the bursts' paths (all but a little of Tekken Tag's 9 MB) straight into numbers, the rest as
+/// it is.
+#[derive(serde::Deserialize)]
+struct EffectsFile {
+    characters: BTreeMap<String, CharFile>,
+    #[serde(default)]
+    bursts: BTreeMap<String, BurstFile>,
+    #[serde(flatten)]
+    rest: serde_json::Value,
+}
+
+#[derive(serde::Deserialize)]
+struct CharFile {
+    #[serde(default)]
+    burst: Option<BurstFile>,
+    #[serde(flatten)]
+    rest: serde_json::Value,
+}
+
+#[derive(serde::Deserialize)]
+struct BurstFile {
+    #[serde(default)]
+    paths: Vec<Vec<PathFrame>>,
+    #[serde(flatten)]
+    rest: serde_json::Value,
+}
+
+/// A path's frame: x, y, z, the size, the fade and, where given, the cell.
+struct PathFrame([Option<f32>; 6]);
+
+impl<'de> serde::Deserialize<'de> for PathFrame {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Frame;
+        impl<'de> serde::de::Visitor<'de> for Frame {
+            type Value = PathFrame;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a path's frame")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<PathFrame, A::Error> {
+                let (mut frame, mut k) = ([None; 6], 0);
+                while let Some(x) = a.next_element::<Option<f64>>()? {
+                    if let Some(slot) = frame.get_mut(k) {
+                        *slot = x.map(|x| x as f32);
+                    }
+                    k += 1;
+                }
+                Ok(PathFrame(frame))
+            }
+        }
+        d.deserialize_seq(Frame)
+    }
+}
+
 /// effects.json.
 #[derive(Clone, Debug, Default)]
 pub struct EffectsData {
@@ -164,23 +217,26 @@ impl EffectsData {
     }
 
     pub fn load(assets: &ok_pak_assets::Assets) -> Option<Self> {
-        let v: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&assets.root.join("pictures/effects/effects.json")).ok()?).ok()?;
+        let file: EffectsFile = serde_json::from_slice(&kumite_fs::read(&assets.root.join("pictures/effects/effects.json")).ok()?).ok()?;
+        let (v, set_bursts) = (file.rest, file.bursts);
         let cells = |c: &serde_json::Value| Arc::new(c.as_array().into_iter().flatten().filter_map(|x| x.as_u64()).map(|x| x as u32).collect::<Vec<_>>());
         let strip = |name: &str| Strip { cells: cells(&v["strips"][name]["cells"]), life: v["strips"][name]["life"].as_u64().unwrap_or(0) as u32 };
-        let burst = |b: &serde_json::Value, sheet: usize| {
+        let burst = |b: &BurstFile, sheet: usize| {
+            let (b, paths) = (&b.rest, &b.paths);
             let f = |x: &serde_json::Value| x.as_f64().unwrap_or(0.0) as f32;
             let cell = b["cell"].as_u64().unwrap_or(0) as u32;
             // (a frame's cell, Tekken Tag's characters': else the set's)
-            let frame = |x: &serde_json::Value| [0, 1, 2, 3, 4, 5].map(|k| if k == 5 && x[5].is_null() { cell as f32 } else { f(&x[k]) });
-            let paths = b["paths"].as_array().into_iter().flatten().map(|p| p.as_array().into_iter().flatten().map(frame).collect()).collect();
+            let frame = |x: &PathFrame| std::array::from_fn(|k| x.0[k].unwrap_or(if k == 5 { cell as f32 } else { 0.0 }));
+            let paths = paths.iter().map(|p| p.iter().map(frame).collect()).collect();
             let alpha = b["blend"] == "alpha";
             BurstSet { cell, sheet, alpha, size: f(&b["size"]), level: f(&b["level"]), random: b["random"].as_bool().unwrap_or(false), paths: Arc::new(paths) }
         };
         let mut sheets: Vec<(String, u32, u32)> = Vec::new();
-        let characters = v["characters"]
-            .as_object()?
+        let characters = file
+            .characters
             .iter()
             .filter_map(|(m, c)| {
+                let (c, own) = (&c.rest, &c.burst);
                 let light = c["light"].as_array()?;
                 let rgb = |k: usize| light.get(k).and_then(|x| x.as_f64()).unwrap_or(255.0) as f32 / 255.0;
                 let sheet = c["sheet"]["file"].as_str().map(|file| {
@@ -196,7 +252,7 @@ impl EffectsData {
                         strip: Strip { cells: cells(&c["cells"]), life: c["life"].as_u64().unwrap_or(30) as u32 },
                         light: [rgb(0), rgb(1), rgb(2)],
                         light_frames: c["light_frames"].as_u64().map_or(LIGHT_FRAMES, |n| n.max(1) as u32),
-                        burst: sheet.filter(|_| c["burst"].is_object()).map(|k| burst(&c["burst"], k)),
+                        burst: sheet.zip(own.as_ref()).map(|(k, b)| burst(b, k)),
                         sheet: sheet.unwrap_or(0),
                         special: c["special"].as_array().into_iter().flatten().map(|s| cells(s).to_vec()).collect(),
                         aura: c["aura"]
@@ -237,7 +293,7 @@ impl EffectsData {
                 Vec3::new(k(0), -k(1), -k(2)) // game space (y down, z away) -> world
             })
             .collect();
-        let bursts = v["bursts"].as_object().into_iter().flatten().map(|(name, b)| (name.clone(), burst(b, 0))).collect();
+        let bursts = set_bursts.iter().map(|(name, b)| (name.clone(), burst(b, 0))).collect();
         // (Tekken Tag's: Tekken 3's strips on its atlas, a sheet of its own)
         let t3 = &v["t3"];
         let objects_sheet = t3["sheet"]["file"].as_str().map_or(0, |file| {
@@ -436,8 +492,16 @@ const GAS_SIZE: f32 = 0.5;
 const MIST_CELLS: [i32; 21] = [0, 2, 4, 6, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26];
 const FIRE_LIGHT: [f32; 3] = [1.0, 128.0 / 255.0, 0.0];
 
-impl Vfx {
-    pub fn new(assets: &ok_pak_assets::Assets) -> Self {
+/// What [`Vfx::new`] reads, the same for every fight.
+struct VfxData {
+    data: Option<EffectsData>,
+    scripts: Vec<Vec<i32>>,
+    slots_joints: Vec<String>,
+    dusts: HashMap<usize, Dust>,
+}
+
+impl VfxData {
+    fn load(assets: &ok_pak_assets::Assets) -> Self {
         let read = |name: &str| -> serde_json::Value { kumite_fs::read(&assets.root.join("gamedata").join(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
         let camera = read("camera.json");
         let scripts =
@@ -461,6 +525,15 @@ impl Vfx {
         if data.is_none() {
             log::warn!("no pictures/effects/effects.json: no hit sparks (convert with export_effects)");
         }
+        Self { data, scripts, slots_joints, dusts }
+    }
+}
+
+impl Vfx {
+    pub fn new(assets: &ok_pak_assets::Assets) -> Self {
+        let read = tekken_sim::data::kept(&assets.root.join("pictures/effects"), || Ok(VfxData::load(assets)));
+        let read = read.unwrap_or_else(|_| Arc::new(VfxData::load(assets)));
+        let (data, scripts, slots_joints, dusts) = (read.data.clone(), read.scripts.clone(), read.slots_joints.clone(), read.dusts.clone());
         Self {
             data,
             slots: [None, None, None],

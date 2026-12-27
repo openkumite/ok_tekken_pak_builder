@@ -227,30 +227,23 @@ pub fn load(gamedata: &Path, rules: &serde_json::Value) -> Result<GameData> {
     // the move record's hit chain: the first record whose gate passes; taken here is the one without a gate
     // shortcut: the gates (by the opponent's moveset) are not tried; walk the chain in the hit pass if one matters
     let ungated = |first: usize| hits.records.get(first..).and_then(|r| r.iter().find(|h| h.gate.is_none()));
-    let mut moves: serde_json::Value = data::load(&gamedata.join("moves.json"))?;
-    let list = moves.get_mut("moves").and_then(|m| m.as_array_mut()).context("moves.json: no moves")?;
-    for (k, m) in list.iter_mut().enumerate() {
-        let m = m.as_object_mut().with_context(|| format!("moves.json: move {k}"))?;
-        let hit = m.get("hit").and_then(|h| h.as_u64()).unwrap_or(0) as usize;
-        let h = ungated(hit);
-        m.insert("reaction".into(), serde_json::json!({ "index": h.map_or(usize::MAX, |h| d.reaction(h.reaction)) }));
-        m.insert("close_range".into(), h.filter(|h| h.close_distance != 0).map_or(0, |_| hit).into());
+    #[derive(Deserialize)]
+    struct Moves {
+        moves: Vec<data::Move>,
+    }
+    let mut moves = data::load::<Moves>(&gamedata.join("moves.json"))?.moves;
+    for m in &mut moves {
+        let h = ungated(m.hit);
+        m.reaction.index = h.map_or(usize::MAX, |h| d.reaction(h.reaction));
+        m.close_range = h.filter(|h| h.close_distance != 0).map_or(0, |_| m.hit);
         // the reversal families hold motion numbers
-        let motion = m.get("motion").cloned().unwrap_or_default();
-        m.insert("motion_tag".into(), motion);
-        // (a signed byte; one move's is negative)
-        if m.get("hitstop").and_then(|h| h.as_i64()).is_some_and(|h| h < 0) {
-            m.insert("hitstop".into(), 0.into());
-        }
-        if let Some(a) = m.get_mut("attack").and_then(|a| a.as_object_mut()) {
-            let b = |k: &str| a.get("bones").and_then(|b| b.get(k)).and_then(|v| v.as_u64()).unwrap_or(0);
-            let (e0, s0, e1, s1) = (b("end0"), b("start0"), b("end1"), b("start1"));
-            let pairs: Vec<[u64; 2]> = [[s0, e0], [s1, e1]].into_iter().filter(|p| p[1] != 0).collect();
-            a.insert("pairs".into(), pairs.into());
-            a.insert("header_bytes".into(), vec![e0, s0, e1, s1].into());
+        m.motion_tag = m.motion;
+        if let Some(a) = m.attack.as_mut() {
+            let [e0, s0, e1, s1] = a.bones.as_ref().map_or([0; 4], |b| [b.end0, b.start0, b.end1, b.start1]);
+            a.pairs = [[s0, e0], [s1, e1]].into_iter().filter(|p| p[1] != 0).collect();
+            a.header_bytes = vec![e0, s0, e1, s1];
         }
     }
-    let mut moves: Vec<data::Move> = serde_json::from_value(moves["moves"].take()).context("moves.json")?;
     let map_bits = |raw: u32| d.flag_bits.iter().filter(|b| raw >> b.0 & 1 != 0).fold(0, |a, b| a | 1 << b.1);
     // (the hand and face ops, Tekken Tag's 0x0F + v (kinds v & 31 from 10 the face's), as HAND_OPS + v: the game layer's)
     let op = |o: u32| d.ops.iter().find(|p| p.0 == o).map(|p| p.1).or_else(|| o.checked_sub(0x0F).filter(|v| *v < 0x60).map(|v| HAND_OPS + v));

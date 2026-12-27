@@ -403,6 +403,7 @@ fn new_app(t4: bool, args: &[String]) -> Result<Box<App>> {
         play_script: arg("--play").map(|s| parse_play(&s)).transpose()?.unwrap_or_default(),
         frames: 0,
         logic_steps: 0,
+        sight: Default::default(),
         replay_rec: None,
         replay_next: None,
         replay_view: None,

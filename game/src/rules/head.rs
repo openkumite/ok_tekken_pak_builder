@@ -289,14 +289,27 @@ pub fn set_local_at(nodes: &[ok_pak_assets::Node], pose: &mut [Mat4], n: usize, 
     };
     let new = parent * Mat4::from_mat3_translation(rot, at.unwrap_or_else(|| (parent.inverse() * old).w_axis.truncate()));
     let delta = new * old.inverse();
-    for (i, m) in pose.iter_mut().enumerate() {
+    // (whether each node hangs from `n`, found once: the nodes come parents first, or nearly)
+    let (mut few, mut many) = ([None; 256], Vec::new());
+    let hangs: &mut [Option<bool>] = if pose.len() <= few.len() {
+        &mut few
+    } else {
+        many.resize(pose.len(), None);
+        &mut many
+    };
+    hangs[n] = Some(true);
+    for i in 0..pose.len() {
         let mut at = Some(i);
-        while let Some(a) = at {
-            if a == n {
-                *m = if i == n { new } else { delta * *m };
-                break;
+        let hung = loop {
+            let Some(a) = at else { break false };
+            if let Some(&Some(h)) = hangs.get(a) {
+                break h;
             }
             at = nodes.get(a).and_then(|x| x.parent);
+        };
+        hangs[i] = Some(hung);
+        if hung {
+            pose[i] = if i == n { new } else { delta * pose[i] };
         }
     }
 }
@@ -319,6 +332,25 @@ fn decompose(h: Mat3) -> [i32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_node_carries_what_hangs_from_it() {
+        // (the last nodes hang from later ones: not parents first)
+        let parents = [None, Some(0), Some(1), Some(2), Some(0), Some(6), Some(1), Some(5)];
+        let node = |p: &Option<usize>| ok_pak_assets::Node { name: String::new(), parent: *p, translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY };
+        let nodes: Vec<_> = parents.iter().map(node).collect();
+        let rest: Vec<Mat4> = (0..8).map(|k| Mat4::from_rotation_translation(glam::Quat::from_rotation_y(k as f32), Vec3::new(k as f32, 1.0, -0.5 * k as f32))).collect();
+        let mut pose = rest.clone();
+        let turn = Mat3::from_rotation_x(0.7);
+        set_local(&nodes, &mut pose, 1, turn);
+        let moved: Vec<bool> = pose.iter().zip(&rest).map(|(a, b)| a != b).collect();
+        assert_eq!(moved, [false, true, true, true, false, true, true, true]);
+        let local = |pose: &[Mat4], k: usize| parents[k].map_or(pose[k], |p| pose[p].inverse() * pose[k]);
+        assert!(Mat3::from_mat4(local(&pose, 1)).abs_diff_eq(turn, 1e-5));
+        for k in [2, 3, 5, 6, 7] {
+            assert!(local(&pose, k).abs_diff_eq(local(&rest, k), 1e-4), "node {k}");
+        }
+    }
 
     #[test]
     fn decompose_inverts_base_times_euler() {

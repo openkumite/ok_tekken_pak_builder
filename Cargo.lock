@@ -75,7 +75,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1359,7 +1358,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2357,7 +2356,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kumite_assets"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2372,7 +2371,7 @@ dependencies = [
 [[package]]
 name = "kumite_fs"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "wasm-bindgen",
  "web-sys",
@@ -2381,7 +2380,7 @@ dependencies = [
 [[package]]
 name = "kumite_net"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "anyhow",
  "async-compat",
@@ -2403,7 +2402,7 @@ dependencies = [
 [[package]]
 name = "kumite_pak"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "anyhow",
  "serde",
@@ -2414,7 +2413,7 @@ dependencies = [
 [[package]]
 name = "kumite_render"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2430,7 +2429,7 @@ dependencies = [
 [[package]]
 name = "kumite_sdk"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2443,7 +2442,7 @@ dependencies = [
 [[package]]
 name = "kumite_settings"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "anyhow",
  "kumite_render",
@@ -2459,7 +2458,7 @@ dependencies = [
 [[package]]
 name = "kumite_view"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#99175dbece9a9fc032cf88283d0be04db7aa81a6"
+source = "git+https://github.com/openkumite/openkumite?branch=main#a45d62169c682824cb31acb94e18696d7ead520b"
 dependencies = [
  "bytemuck",
  "glam",
@@ -3277,7 +3276,7 @@ dependencies = [
 [[package]]
 name = "ok_pak_assets"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_pak_common?branch=main#b3c938390325ae2a966d8b2d8fc59be6e703ba6f"
+source = "git+https://github.com/openkumite/ok_pak_common?branch=main#7747d7af9f5cb9200c37a43ec67f898bf9368ff3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3296,7 +3295,7 @@ dependencies = [
 [[package]]
 name = "ok_pak_common"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_pak_common?branch=main#b3c938390325ae2a966d8b2d8fc59be6e703ba6f"
+source = "git+https://github.com/openkumite/ok_pak_common?branch=main#7747d7af9f5cb9200c37a43ec67f898bf9368ff3"
 dependencies = [
  "anyhow",
  "glam",
@@ -3310,7 +3309,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken2_converter"
 version = "0.3.0"
-source = "git+https://github.com/openkumite/ok_tekken2_converter?branch=main#e60434bf762ae614a423e31dd1c012e1a7a40ef3"
+source = "git+https://github.com/openkumite/ok_tekken2_converter?branch=main#454d442882dc94739a92e1592fae8665580dc4f5"
 dependencies = [
  "anyhow",
  "image",
@@ -3385,7 +3384,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken_tag_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tekken_tag_converter?branch=main#45f94754585f16ac17212fe3f16da948cfa7334f"
+source = "git+https://github.com/openkumite/ok_tekken_tag_converter?branch=main#25c25d469ef4d5a1e6bfa9465955f410db322eb1"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -4221,7 +4220,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5977,7 +5976,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
