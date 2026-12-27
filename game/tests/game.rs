@@ -2614,6 +2614,64 @@ fn extra_fighters_throw_parts_go_on_in_place() {
     assert!(failed.is_empty(), "{} of {parts}:\n{}", failed.len(), failed.join("\n"));
 }
 
+/// A Tekken 2 fighter's hits have Tekken 2's own reactions, on a Tekken 3 fighter (who plays the attacker's moves for
+/// them) as on one of its own, and end in the stance or on the floor.
+#[test]
+fn extra_fighters_hits_have_their_own_reactions() {
+    let Some(a) = assets() else { return };
+    let index: MovesetIndex = tekken_sim::data::load(&a.root.join("gamedata/movesets/index.json")).unwrap();
+    let sets: Vec<_> = index.models.iter().filter(|m| m.moveset_file.starts_with("moveset_t2_")).collect();
+    let Some(last) = sets.last().map(|m| m.model_record) else { return };
+    let (mut hits, mut blocks, mut failed) = (0, 0, Vec::new());
+    for (n, (m, opponent)) in sets.iter().step_by(5).flat_map(|m| [(m, MODEL_71), (m, last)]).enumerate() {
+        let mut base = Game::load(&a, [m.model_record, opponent]).unwrap();
+        base.step([Pad::default(); 2]);
+        let ms = base.fight.fighters[0].moveset.clone();
+        let mut seen = std::collections::HashSet::new();
+        for (alias, r) in ms.aliases.as_ref().unwrap().iter().enumerate() {
+            let Some(i) = r.index.filter(|&i| r.bank == Bank::Own && seen.insert(i)) else { continue };
+            let mv = &ms.moves[i];
+            // (every third of its attacks)
+            if !mv.anim.starts_with("t2") || mv.damage == 0 || mv.active[0] == 0 || mv.damage_type != 0 || i % 3 != n % 3 {
+                continue;
+            }
+            for guard in [false, true] {
+                let mut g = base.clone();
+                let to = g.fight.fighters[1].position;
+                g.fight.fighters[0].position = to + (g.fight.fighters[0].position - to).normalize() * 900.0;
+                (g.fight.fighters[1].guard_input, g.fight.fighters[1].health) = (guard, 1_000_000_000);
+                assert!(g.fight.fighters[0].play_alias(alias));
+                let reach = mv.active[1] + 5;
+                let Some(blocked) = (0..reach).find_map(|_| {
+                    g.step([Pad::default(); 2]);
+                    g.fight.hits.iter().find(|h| h.victim == 1 && !h.throw).map(|h| h.blocked)
+                }) else {
+                    continue;
+                };
+                (hits, blocks) = (hits + usize::from(!blocked), blocks + usize::from(blocked));
+                let anim = g.fight.fighters[1].animation(&g.fight.data).0.to_string();
+                if !anim.starts_with("t2") {
+                    failed.push(format!("{} {alias:#x} {} on {opponent}: {anim}", m.moveset_file, mv.anim));
+                }
+                // (back in its stance, or down on the floor in the system's lying: nobody gets it up)
+                let settled = |g: &Game| {
+                    let (f, data) = (&g.fight.fighters[1], &g.fight.data);
+                    f.alias == f.moveset.fixed.neutral || f.posture(data) & 4 != 0 && !f.animation(data).0.starts_with("t2")
+                };
+                if !(0..200).any(|_| {
+                    g.step([Pad::default(); 2]);
+                    settled(&g)
+                }) {
+                    failed.push(format!("{} {alias:#x} {} on {opponent}: {anim} does not end", m.moveset_file, mv.anim));
+                }
+            }
+        }
+    }
+    eprintln!("{hits} hits, {blocks} blocked");
+    assert!(failed.is_empty(), "{} of {}:\n{}", failed.len(), hits + blocks, failed.join("\n"));
+    assert!(hits > 100 && blocks > 50, "{hits} hits, {blocks} blocked");
+}
+
 /// An extra level's walls hold the fighters: walking back stops at the wall (a blocked column 3 m behind
 /// P1 here), and the arena's own walk grid keeps its stage-40 fight spot free.
 #[test]
