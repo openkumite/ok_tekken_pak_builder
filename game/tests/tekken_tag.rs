@@ -2818,6 +2818,89 @@ fn hits_and_voices_play_their_samples() {
     assert!(ko.contains(&"001/010.wav".to_string()) && ko.iter().any(|f| f.starts_with("371/")), "{ko:?}");
 }
 
+/// Breaking free (a move with the type 9 entry 1, 0x376578) stops the holder's running sound script with a voice of the
+/// fighter's own, once; a struck fighter's own script stops (+0x12F, 0x375F48).
+#[test]
+fn an_escape_or_a_hit_stops_a_sound_script() {
+    let Some(a) = assets() else { return };
+    let s = SoundData::load(&a).unwrap();
+    let mut b = tag_bout(&a, LAW);
+    let mut st = SoundState::default();
+    heard(&a, &s, &b, &mut st);
+    let escape = (0..6000).find(|&alias| {
+        b.game.fight.fighters[0].play_alias(alias);
+        b.game.fight.fighters[0].current_move(&b.game.fight.data).sounds.iter().flatten().any(|e| (e.kind, e.index) == (9, 1))
+    });
+    assert!(escape.is_some(), "no move breaks free");
+    st.script[1] = Some((1, 1));
+    let sounds = heard(&a, &s, &b, &mut st);
+    assert!(st.script[1].is_none() && sounds.iter().any(|f| f.starts_with("344/")), "{sounds:?}");
+    let sounds = heard(&a, &s, &b, &mut st);
+    assert!(!sounds.iter().any(|f| f.starts_with("344/")), "{sounds:?}");
+    st.script[1] = Some((1, 1));
+    b.game.fight.fighters[0].play_alias(1);
+    b.game.fight.fighters[1].struck_last = true;
+    heard(&a, &s, &b, &mut st);
+    assert!(st.script[1].is_none());
+}
+
+/// The Jacks' machinery answers a clean hit (0x376728), and Mokujin's wood while his side's switch is on (down held as
+/// the match loads, 0x376908): never the plain hit sounds.
+#[test]
+fn jacks_and_the_wooden_mokujin_sound_when_struck() {
+    let Some(a) = assets() else { return };
+    let sounds = std::sync::Arc::new(SoundData::load(&a).unwrap());
+    // (the K.O.s, arms' and legs' plain ids)
+    let plain = [6, 7, 8, 9, 10, 11, 12, 13, 35, 36, 37].map(|n| format!("001/{n:03}.wav"));
+    let hits_on = |model: usize, hold: &str| {
+        let mut b = Bout::new(Game::load(&a, [PAUL, model]).unwrap(), tekken::ai_data(&a).unwrap(), 2, false);
+        b.game.sound = Some(Box::new(tekken::sound::FightSound::new(sounds.clone(), [String::new(), String::new()], [0; 2], SoundState::default())));
+        let held = parse_script(hold).unwrap()[0];
+        while b.phase != Phase::Fight {
+            b.step([Pad::default(), held]);
+        }
+        let toward = parse_script("b").unwrap()[0];
+        let mut out = (Vec::new(), Vec::new());
+        for k in 0..900 {
+            let p1 = if k % 60 < 34 {
+                parse_script("f").unwrap()[0]
+            } else if k % 60 == 40 {
+                parse_script("n+1").unwrap()[0]
+            } else {
+                Pad::default()
+            };
+            // (he walks in, then stands guarding)
+            b.step([p1, if k / 300 % 2 == 0 { toward } else { Pad::default() }]);
+            b.game.fight.fighters[1].health = b.game.fight.fighters[1].health.max(50 * tekken_sim::ONE);
+            for h in b.game.fight.hits.clone() {
+                let files: Vec<String> = b
+                    .game
+                    .sound
+                    .as_ref()
+                    .unwrap()
+                    .heard
+                    .iter()
+                    .map(|s| s.file.iter().rev().take(2).collect::<Vec<_>>().into_iter().rev().map(|x| x.to_string_lossy()).collect::<Vec<_>>().join("/"))
+                    .collect();
+                if h.blocked {
+                    out.1.extend(files)
+                } else {
+                    out.0.extend(files)
+                }
+            }
+        }
+        out
+    };
+    let has_plain = |v: &[String]| v.iter().any(|f| plain.contains(f));
+    const MOKUJIN: usize = 540;
+    let (clean, _) = hits_on(GUN_JACK, "n");
+    assert!(!clean.is_empty() && !has_plain(&clean), "{clean:?}");
+    let (clean, blocked) = hits_on(MOKUJIN, "n");
+    assert!(has_plain(&clean) && blocked.iter().any(|f| f == "001/016.wav"), "{clean:?} {blocked:?}");
+    let (clean, blocked) = hits_on(MOKUJIN, "d");
+    assert!(!clean.is_empty() && !has_plain(&clean) && !blocked.is_empty() && blocked.iter().all(|f| f != "001/016.wav"), "{clean:?} {blocked:?}");
+}
+
 /// After the K.O. the replay from frame 16: three passes of the record's last 20 frames, then the fight on to the
 /// state's frame 135; then a win pose 4770-4773 until the first pose ends (Paul's all end before the 300 frames),
 /// the winner's partner posing the same in the loser's place; round 2 with the loser back.

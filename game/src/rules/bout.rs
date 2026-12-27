@@ -442,6 +442,10 @@ impl Bout {
         for ai in self.cpu.iter_mut().flatten() {
             ai.new_round();
         }
+        if self.game.rounds.is_some() && self.round > 1 {
+            let held = self.last_pads;
+            self.switch_wood(&held, false);
+        }
         self.setup = self.game.rounds.is_none();
         self.cpu_pads = [Pad::default(); 2];
         let variant = (self.count(INTRO) + 1) % 10;
@@ -468,6 +472,29 @@ impl Bout {
         self.replay = None;
         self.skip = false;
         self.skipped = false;
+    }
+
+    /// Tekken Tag's wooden Mokujin and Tetsujin (0x3768C0: as a match loads, `first`, and before each later round): a
+    /// player holding down switches the wood and iron on for their side, holding up off, and a CPU opponent's side with
+    /// it; with neither held a new match has it off.
+    fn switch_wood(&mut self, pads: &[Pad; 2], first: bool) {
+        let cpu = self.cpu.each_ref().map(Option::is_some);
+        let Some(s) = self.game.sound.as_mut() else { return };
+        let wooden = &mut s.state.wooden;
+        wooden.resize(wooden.len().max(2), false);
+        for i in 0..2 {
+            // (a CPU's side has no pad)
+            let (down, up) = if cpu[i] { (false, false) } else { (pads[i].down, pads[i].up) };
+            if down || up {
+                for side in [i, 1 - i] {
+                    if cpu[side] == (side != i) {
+                        wooden[side] = down;
+                    }
+                }
+            } else if first {
+                wooden[i] = false;
+            }
+        }
     }
 
     /// Team `t` on the stage for its intro, in its round-1 intros as its pad picks them (0x368398).
@@ -617,6 +644,10 @@ impl Bout {
             let bits = |p: &Pad| u16::from(p.buttons) | u16::from(p.up) << 8 | u16::from(p.down) << 9 | u16::from(p.left) << 10 | u16::from(p.right) << 11 | u16::from(p.start) << 12;
             let pressed = (0..2).any(|i| self.cpu[i].is_none() && bits(&pads[i]) & !bits(&self.last_pads[i]) != 0);
             self.game.fight.objects.tag_frame(pressed);
+            // (the match set up: the pads held as it loads)
+            if self.frames == 1 {
+                self.switch_wood(&pads, true);
+            }
         }
         self.last_pads = pads;
         // the heads follow the opponent only while the round is on (round state 2; Tekken Tag's also in the K.O.

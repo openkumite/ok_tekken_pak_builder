@@ -9,10 +9,8 @@
 //!
 //! The fight HUD is the PS2's (FRONTEND.md 4): the tag bars, plates, lamps, timer, the ladder's STAGE and time, the
 //! round's texts in the chrome font as its printf lays them out. The pause menu, OPTIONS and GAME OPTIONS are the
-//! PS2's with their help line (FRONTEND.md 8); OPTIONS' CONTROLLER SETUP and ADJUST DISPLAY open OpenKumite's KEY
-//! CONFIGURATION and GRAPHICS. GAME OPTIONS keeps every value; of them the fights read DIFFICULTY LEVEL, FIGHT COUNT,
-//! ROUND TIME, CHARACTER CHANGE AT CONTINUE, and the menus HELP MESSAGES (shortcut: GUARD DAMAGE, CHARACTER SELECT
-//! CURSOR, QUICK SELECT, CHICKEN MARKING, SPEAKER OUT and the volumes are kept but not played by).
+//! PS2's with their help line (FRONTEND.md 8); the CONTROLLER SETUP and ADJUST DISPLAY of both open OpenKumite's KEY
+//! CONFIGURATION and GRAPHICS.
 //!
 //! Not decoded, OpenKumite's own: the VS screen's code (laid out as the PS2 shows it), which button gives which
 //! costume, Theater's layout.
@@ -171,12 +169,18 @@ impl Data {
     pub fn load(roster: &Value, arenas: &Value, rounds: &Value, endings: Option<EndingData>, arcade: Vec<(usize, String)>, ball: Option<usize>, force: bool, ai: &Value) -> Option<Arc<Self>> {
         let raw = roster.get("front_end").filter(|f| f.is_object())?.clone();
         let opt = |v: &Value| v.as_u64().map(|x| x as usize);
-        let slots = raw["select"]["slots"]
+        let mut slots: Vec<Slot> = raw["select"]["slots"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|s| Slot { next: ["up", "down", "left", "right"].map(|k| opt(&s[k])), x: num(&s["x"]), y: num(&s["y"]), character: opt(&s["character"]) })
             .collect();
+        // (Mokujin's and Unknown's slots, shown, hang under Yoshimitsu's and Lei's: 0x3C9804)
+        for (above, below) in [(19, 34), (26, 35)] {
+            if slots.len() > below {
+                (slots[above].next[1], slots[below].next[0]) = (Some(below), Some(above));
+            }
+        }
         let schedule = raw["unlocks"]["schedule"].as_array().into_iter().flatten().map(|e| (int(&e["stage"]) as u32, int(&e["kind"]) as u32, int(&e["character"]))).collect();
         let rivals = raw["arcade"]["rivals"].as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().map(opt).collect()).collect();
         let pairs = raw["arcade"]["pairs"].as_array().into_iter().flatten().map(|p| [int(&p[0]), int(&p[1])]).collect();
@@ -5740,11 +5744,17 @@ pub fn draw_command_list(painter: &egui::Painter, v: &View, art: &Art, d: &Data,
 pub const PAUSE_ITEMS: [usize; 5] = [0, 1, 2, 6, 7];
 pub const BOWL_PAUSE_ITEMS: [usize; 6] = [0, 1, 4, 5, 6, 7];
 
-/// The pause entries OpenKumite does not have, drawn in the game's colour for one unavailable (`colours.off`).
-/// shortcut: ADJUST DISPLAY and CONTROLLER SETUP (OpenKumite's GRAPHICS and KEY
-/// CONFIGURATION are in OPTIONS) do nothing in a fight.
-fn pause_off(item: usize) -> bool {
-    matches!(item, 6 | 7)
+/// What the pause's ADJUST DISPLAY (6) or CONTROLLER SETUP (7) opens over the paused game (sound 5): OpenKumite's
+/// GRAPHICS or KEY CONFIGURATION, as OPTIONS does. None: another entry, or not a button.
+pub fn pause_page(d: &Data, items: &[usize], pause: Option<(usize, usize)>, reset: Option<bool>, key: Key) -> Option<Outcome> {
+    let (Some((cursor, _)), None, Key::Button(_)) = (pause, reset, key) else { return None };
+    let page = match items.get(cursor)? {
+        6 => Outcome::OpenGraphics(crate::menu::difficulty()),
+        7 => Outcome::OpenKeyConfig(crate::menu::difficulty()),
+        _ => return None,
+    };
+    sfx::play(sound(d, "decide"));
+    Some(page)
 }
 
 /// What a key does to the pause menu (0x3B7B98): up / down move the cursor round the entries (sound 3); a button takes
@@ -5849,13 +5859,7 @@ pub fn draw_pause(painter: &egui::Painter, v: &View, art: &Art, d: &Data, items:
             let (on, b0, b1) = (rgba(&bar["colour"]), num(&bar["y"][0]), num(&bar["y"][1]));
             Art::shade(painter, v, sv([x, y + b0, w, b1 - b0]), [on, Color32::TRANSPARENT, on, Color32::TRANSPARENT]);
         }
-        let c = if k == cursor {
-            colour("cursor")
-        } else if pause_off(item) {
-            colour("off")
-        } else {
-            colour("item")
-        };
+        let c = if k == cursor { colour("cursor") } else { colour("item") };
         chrome(painter, v, art, d, label, x, y, c, size);
     }
     if help {
@@ -7548,6 +7552,30 @@ mod tests {
         assert_eq!(s.memory[0], [Some(0), None]);
     }
 
+    /// Lei <-> Unknown and Yoshimitsu <-> Mokujin (0x3C9804): the cursor goes down to their slots while they show.
+    #[test]
+    fn select_goes_down_to_mokujin_and_unknown() {
+        let slot = |k: usize| serde_json::json!({"x": 0, "y": 0, "character": usize::from(k >= 34)});
+        let load = |hidden: Value| {
+            let fe = serde_json::json!({"front_end": {"select": {"selectable": [0], "hidden_slots": hidden, "start_slots": [0, 3], "slots": (0..36).map(slot).collect::<Vec<_>>()}, "sounds": {}}});
+            let mut d = Data::load(&fe, &Value::Null, &Value::Null, None, vec![], None, false, &Value::Null).unwrap();
+            Arc::get_mut(&mut d).unwrap().original_unlocks = true;
+            d
+        };
+        let (r, p) = (roster(), Progress::default());
+        for (hidden, below) in [(serde_json::json!([]), [34, 35]), (serde_json::json!([34, 35]), [19, 26])] {
+            let d = load(hidden);
+            let mut s = Select::new(ARCADE, &d, None);
+            for (at, below) in [19, 26].into_iter().zip(below) {
+                s.sides[0].cursor = at;
+                s.key(0, Key::Down, &d, &r, &p);
+                assert_eq!(s.sides[0].cursor, below);
+                s.key(0, Key::Up, &d, &r, &p);
+                assert_eq!(s.sides[0].cursor, at);
+            }
+        }
+    }
+
     /// The select's sounds (group 0: 3 cursor, 4 select 1, 5 select 2), RANDOM's roll and the timer (FRONTEND.md 9).
     #[test]
     fn select_sounds_random_roll_and_timer() {
@@ -7643,6 +7671,11 @@ mod tests {
         pause = Some((0, 1));
         pause_key(&d, &PAUSE_ITEMS, &mut pause, &mut reset, Key::Button(0));
         assert_eq!(pause, None);
+        // (ADJUST DISPLAY and CONTROLLER SETUP over the pause, not while RESET? asks)
+        assert!(matches!(pause_page(&d, &PAUSE_ITEMS, Some((3, 0)), None, Key::Button(0)), Some(Outcome::OpenGraphics(_))));
+        assert!(matches!(pause_page(&d, &BOWL_PAUSE_ITEMS, Some((5, 0)), None, Key::Button(0)), Some(Outcome::OpenKeyConfig(_))));
+        assert!(pause_page(&d, &PAUSE_ITEMS, Some((3, 0)), Some(false), Key::Button(0)).is_none());
+        assert!(pause_page(&d, &PAUSE_ITEMS, Some((3, 0)), None, Key::Down).is_none());
     }
 
     /// Records: TIME ATTACK fastest first, SURVIVAL most wins first (none for 0 wins), ten of each.

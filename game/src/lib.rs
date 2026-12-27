@@ -3201,6 +3201,14 @@ impl App {
         if matches!(self.screen, Some(Screen::Movie(_, menu::AfterMovie::T4))) && !self.script.is_empty() && self.script.remove(0).start {
             return self.outcome(Outcome::T4Front);
         }
+        // (Tekken Tag's option pages opened from the pause: the paused game stays under them)
+        if self.game_paused()
+            && let Some(screen @ (Screen::Graphics(_) | Screen::KeyConfig(_))) = &mut self.screen
+        {
+            screen.tick(&self.roster, &mut self.seed);
+            self.tapped.clear();
+            return;
+        }
         if let Some(screen) = &mut self.screen {
             // the continue countdown is spoken: "continue?", the seconds, then the end
             if let (Screen::Continue { countdown, .. }, Some(sound), Some(audio)) = (&*screen, self.sound.as_ref(), self.audio.as_mut()) {
@@ -7888,7 +7896,10 @@ impl App {
             self.return_t4_menu();
             return true;
         }
+        let paused = self.game_paused();
         if let Some(screen) = &mut self.screen {
+            // (Tekken Tag's GRAPHICS and KEY CONFIGURATION opened from its pause: closed, the pause again)
+            let over_pause = paused && matches!(screen, Screen::Graphics(_) | Screen::KeyConfig(_));
             match screen.key(player, key, &self.roster, &mut self.seed) {
                 Outcome::Quit => {
                     if matches!(screen, Screen::Title { .. } | Screen::Presents { .. }) {
@@ -7899,6 +7910,9 @@ impl App {
                 // EXIT: the confirm sound plays out (sys/08, 0.77 s), then the game closes
                 Outcome::Exit => self.quit_in = Some(48),
                 o => self.outcome(o),
+            }
+            if over_pause && matches!(self.screen, Some(Screen::Ttt(_))) {
+                self.screen = None;
             }
             return true;
         }
@@ -7975,7 +7989,9 @@ impl App {
                     b.page = Some(if item == Some(4) { BowlPage::Top(0, false) } else { BowlPage::Options(0) });
                 }
                 (None, _) if b.pause.is_some() => {
-                    if ttt::pause_key(&d, &ttt::BOWL_PAUSE_ITEMS, &mut b.pause, &mut b.reset, key) {
+                    if let Some(page) = ttt::pause_page(&d, &ttt::BOWL_PAUSE_ITEMS, b.pause, b.reset, key) {
+                        self.outcome(page);
+                    } else if ttt::pause_key(&d, &ttt::BOWL_PAUSE_ITEMS, &mut b.pause, &mut b.reset, key) {
                         let teams = b.started.clone();
                         self.bowl = None;
                         if let Err(e) = self.start_bowl(&teams) {
@@ -8228,6 +8244,10 @@ impl App {
             if matches!(key, Key::Button(_)) && fight.pause.is_some_and(|(c, _)| ttt::PAUSE_ITEMS.get(c) == Some(&2)) {
                 menu::sfx::play(ttt::sound(d, "decide"));
                 fight.commands = Some(Default::default());
+                return true;
+            }
+            if let Some(page) = ttt::pause_page(d, &ttt::PAUSE_ITEMS, fight.pause, fight.reset, key) {
+                self.outcome(page);
                 return true;
             }
             if ttt::pause_key(d, &ttt::PAUSE_ITEMS, &mut fight.pause, &mut fight.reset, key) {
