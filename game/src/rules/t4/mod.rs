@@ -1267,6 +1267,7 @@ impl T4Fight {
         if down {
             self.fight.p[0].crossover_down(&self.lists[0]);
         }
+        self.fight.p[0].crossover_place(&self.lists[0]);
     }
 
     pub fn crossover_set_floor(&mut self, floor: f32) {
@@ -1318,6 +1319,7 @@ impl T4Fight {
         self.history.clear();
         (self.shot, self.result_cam) = (None, None);
         self.fight = self.start_at([position.x * tekken::UNITS / self.crossover_scale, position.z * tekken::UNITS / self.crossover_scale], facing, START);
+        self.fight.p[0].crossover_place(&self.lists[0]);
         for s in &mut self.swing {
             s.reset();
         }
