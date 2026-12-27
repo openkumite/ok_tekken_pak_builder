@@ -310,6 +310,11 @@ impl Fighter {
         }
     }
 
+    /// The volumes on the bones of a fight just begun, which else has them only after its first frame.
+    pub fn crossover_place(&mut self, l: &MoveList) {
+        self.end_points(l);
+    }
+
     /// Turned by `turn` (u16 angle units) about its root, with all it is doing.
     pub fn crossover_turn(&mut self, turn: u16) {
         let (sin, cos) = (f32::from(turn as i16) * std::f32::consts::TAU / 65536.0).sin_cos();
