@@ -184,7 +184,7 @@ pub struct SoundState {
     /// Each fighter's hurt-voice cooldown (0x800971DC): 40 frames after a hurt voice.
     pub hurt_cooldown: Vec<u32>,
     /// A wooden copying character (0x800954A8: picked with down held as the fight loads): its blocks and the hits on it
-    /// sound as wood.
+    /// sound as wood. Tekken Tag's: a side's switch ([`super::bout`], 0x376908), heard on Mokujin and Tetsujin.
     pub wooden: Vec<bool>,
 }
 
@@ -1046,6 +1046,12 @@ struct TagSpecial {
     sounds: Vec<u16>,
 }
 
+/// Tekken Tag's wooden victims (Mokujin, Tetsujin; while [`SoundState::wooden`]): their voice row and the two ids of
+/// a clean hit on them (0x376818).
+const WOODEN: [(usize, [u16; 2]); 2] = [(16, [525, 526]), (17, [532, 533])];
+/// The Jacks' voice rows (Gun Jack, Jack-2, P. Jack), whose machinery answers a clean hit (0x376728).
+const JACKS: [usize; 3] = [18, 30, 34];
+
 /// The id a script plays that starts a footstep pair.
 const FOOTSTEPS: u16 = 0x13;
 /// The arena's footstep id (0x3755C8).
@@ -1177,7 +1183,7 @@ impl Tag {
         // bone below 0xB) else 0x0D; guarded 0x10; the generic ids by the attacker's damage band and limb (end bone 0xC
         // and up a leg), an arm's with a rand() in every band (0x376AB8..0x376C0C), band 0 one of two by its bit 7; the
         // other ids as written
-        let im = &self.impacts;
+        let (im, wooden) = (&self.impacts, &state.wooden.clone());
         let hit_sounds = |out: &mut Vec<Sound>, seed: &mut u32, i: usize| {
             for h in hits.iter().filter(|h| h.attacker == i) {
                 let fa = fighters[i];
@@ -1188,8 +1194,33 @@ impl Tag {
                     continue;
                 }
                 let band = im.damage_bands.iter().filter(|&&b| attack_damage(mv) >= b).count();
+                // (the victims that sound of wood, iron or their own machinery, their voice row: 0x375DB4)
+                let (bank, row) = voices[h.victim];
+                let wood = wooden.get(h.victim).copied().unwrap_or(false).then(|| WOODEN.iter().find(|w| w.0 == row)).flatten();
                 for e in mv.sounds.iter().flatten().take(3).filter(|e| e.kind == 1 || e.kind == 7) {
                     let code = ((e.kind << 12) | e.index) as u16;
+                    if h.blocked && wood.is_some() {
+                        // one of four of his category 3 (0x376790)
+                        let k = ((rand(seed) & 0x7FFF) * 4) >> 15;
+                        out.extend(self.voice(row, 3, k as usize).and_then(|v| self.sound(v, bank, arena, false)));
+                        continue;
+                    }
+                    if !h.blocked && JACKS.contains(&row) {
+                        // a weak hit, or one that finds him in a weak move or none: 1; else 3, 4 on every fourth
+                        // main-loop frame (0x376728); a silent (knocked out) Jack none (0x375AC0)
+                        let own = attack_damage(fighters[h.victim].current_move(data));
+                        let k = if attack_damage(mv) < 7 || own < 16 { 1 } else { 3 + usize::from(loops & 3 == 0) };
+                        if fighters[h.victim].health > 0 {
+                            out.extend(self.voice(row, 3, k).and_then(|v| self.sound(v, bank, arena, false)));
+                        }
+                        continue;
+                    }
+                    if let Some(&(_, clean)) = wood.filter(|_| !h.blocked) {
+                        // one of two (0x376818)
+                        let k = ((rand(seed) & 0x7FFF) * 2) >> 15;
+                        out.extend(self.sound(clean[usize::from(k == 0)], bank, arena, false));
+                        continue;
+                    }
                     let id = if h.blocked {
                         im.blocked
                     } else if !im.auto.contains(&code) {
@@ -1255,11 +1286,29 @@ impl Tag {
                     _ => {}
                 }
             }
+            // type 9 (0x376578): entry 1, breaking free: the opponent's running script stops with a voice of the
+            // fighter's own (category 0's first); entry 2 keeps the attack voice off
+            for e in entries.iter().filter(|e| e.kind == 9) {
+                match e.index {
+                    1 => {
+                        let o = opponents.get(i).copied().unwrap_or(i).min(n - 1);
+                        if state.script[o].take().is_some() && !silent {
+                            out.extend(self.voice(row, 0, 0).and_then(|v| self.sound(v, bank, arena, false)));
+                        }
+                    }
+                    2 => state.voice_lock[i] = 1,
+                    _ => {}
+                }
+            }
             // timed scripts (type 8, 0x37623C): one starts with its move and runs on (the move's frame) to its last
             // step; kind 0 an effect, 1 an entry of the fighter's, 2 of the opponent's, 3 one of three on the
             // opponent's side (0x376578)
             if new_move && let Some(e) = entries.iter().find(|e| e.kind == 8 && e.index != 255) {
                 state.script[i] = Some((e.index as usize, fighter.frame.saturating_sub(1)));
+            }
+            // (struck, +0x12F: the fighter's own script stops, 0x375F48)
+            if fighter.struck_last {
+                state.script[i] = None;
             }
             let o = opponents.get(i).copied().unwrap_or(i).min(n - 1);
             // (a script running, +0xDC: no hurt voice, attack voice, steps or swing this frame, 0x375F74)
@@ -1305,8 +1354,6 @@ impl Tag {
                 }
                 // the jump's take-off (move +0x19), the landing (+0x137: the arena's); a type 9 entry 0 mutes both for
                 // the frame (0x376578 sets gp-0x71A0[side], read at 0x376008)
-                // shortcut: type 9's entries 1-3 (a voice and the opponent's script stopped, the voice lock, one of three
-                // sounds) are not played, upgrade when a move is heard missing one
                 let muted = entries.iter().any(|e| e.kind == 9 && e.index == 0);
                 let js = mv.bytes_18.jump_start;
                 if advanced && js != 0 && fighter.frame == js && !muted {

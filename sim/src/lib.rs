@@ -756,7 +756,7 @@ pub struct Fighter {
     pub grabbed: Option<Vec3>,
     /// Tekken Tag: struck by the last hit pass or throw damage (+0x12F, 0x371F5C): a move started on the frame after
     /// keeps +0xF3 (`struck_in_move`, 0x36A8EC).
-    struck_last: bool,
+    pub struck_last: bool,
     pub whiffed: bool,
     /// The body push moved the pair apart this frame (+0x3E8..+0x3F0 non-zero).
     pub pushed: bool,
