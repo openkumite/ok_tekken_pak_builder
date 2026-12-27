@@ -1232,8 +1232,9 @@ impl Fighter {
             self.getup_lock = 24;
         }
         // (Tekken 2's moves come in with 0x10 too, for its turn to the opponent (its 0x0F, 0x10, 0x15, 0x16): it has no
-        // such jump, and those have no jump window)
-        let window = self.tag_rules(gd) || self.current_move(gd).bytes_18.jump_end > 0;
+        // such jump)
+        let mv = self.current_move(gd);
+        let window = self.tag_rules(gd) || mv.bytes_18.jump_end > 0 && !transplanted(&mv.anim);
         self.jump_home = (window && matches!(t, 0x10 | 0x12 | 0x13)).then_some(None);
         // facing: bit 7 turns around first; END and buffered links add the old animation's net turn (+0x12)
         if t != 0x11 {

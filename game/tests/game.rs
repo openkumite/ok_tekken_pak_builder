@@ -2672,6 +2672,46 @@ fn extra_fighters_hits_have_their_own_reactions() {
     assert!(hits > 100 && blocks > 50, "{hits} hits, {blocks} blocked");
 }
 
+/// A Tekken 2 fighter jumps as in Tekken 2: up held is the high jump, another direction soon after it the low one, each
+/// going the way it was done in, its attacks too; up let go of at once stays Tekken 3's sidestep.
+#[test]
+fn extra_fighters_jump_as_in_tekken_2() {
+    let Some(a) = assets() else { return };
+    let index: MovesetIndex = tekken_sim::data::load(&a.root.join("gamedata/movesets/index.json")).unwrap();
+    for m in index.models.iter().filter(|m| m.moveset_file.starts_with("moveset_t2_")) {
+        let base = load_vs_dummy(&a, [m.model_record, MODEL_71]);
+        // (the highest the hips get, and the way toward the opponent)
+        let jump = |script: &str| {
+            let mut g = base.clone();
+            // (farther apart, the pair's limit ends a jump back)
+            let to = g.fight.fighters[1].position;
+            g.fight.fighters[0].position = to + (g.fight.fighters[0].position - to).normalize() * 4500.0;
+            let start = g.fight.fighters[0].root();
+            let mut top = 0f32;
+            for pad in parse_script(script).unwrap() {
+                g.step([pad, Pad::default()]);
+                let (pose, place) = g.pose(0);
+                top = top.max((place * pose[0]).w_axis.y);
+            }
+            (top, (g.fight.fighters[0].root() - start).dot((to - start).normalize()) / 1000.0)
+        };
+        let file = &m.moveset_file;
+        for (dir, high, low) in [("u", 0.0, 0.0), ("u/f", 2.4, 1.0), ("u/b", -2.0, -1.0)] {
+            let (top, way) = jump(&format!("{dir}*20,n*60"));
+            assert!((2.4..2.8).contains(&top) && (way - high).abs() < 0.15, "{file} {dir} held: {top:.2} m up, {way:.2} m on");
+            let (top, way) = jump(&format!("{dir}*3,n*60"));
+            if dir == "u" {
+                assert!(top < 1.2, "{file}: a tap of up is a sidestep, not {top:.2} m up");
+            } else {
+                assert!((1.4..1.7).contains(&top) && (way - low).abs() < 0.15, "{file} {dir} tapped: {top:.2} m up, {way:.2} m on");
+            }
+        }
+        // (the hopping kick)
+        let [on, back] = ["u/f+4,n*60", "u/b+3,n*60"].map(|s| jump(s).1);
+        assert!(on > 0.5 && back < -0.5, "{file}: u/f+4 goes {on:.2} m, u/b+3 {back:.2} m");
+    }
+}
+
 /// An extra level's walls hold the fighters: walking back stops at the wall (a blocked column 3 m behind
 /// P1 here), and the arena's own walk grid keeps its stage-40 fight spot free.
 #[test]
