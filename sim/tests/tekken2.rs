@@ -274,9 +274,10 @@ fn back_turned_attacks_turn_round_and_parts_go_on() {
                 wrong.push(format!("{name}: {:x} with the back turned -> {:x} goes {shift:.0} at once", e.cmd, e.dest));
             }
         }
-        // (a kick done again starts again, as an attack does: 0x0C, 0x0E)
+        // (a kick done again starts again, as an attack does: 0x0C, 0x0E; the victims' reactions, 0x1C00 on, have
+        // Tekken 3's entries into themselves, guarding again and landing)
         for m in set.moves.iter().filter(|m| m.anim.starts_with("t2")) {
-            for e in list(set, m.cancel_start).filter(|e| own(e.dest).is_some_and(|to| to.anim == m.anim) && !matches!(e.transition, 0xC | 0xE)) {
+            for e in list(set, m.cancel_start).filter(|e| e.dest < 0x1C00 && own(e.dest).is_some_and(|to| to.anim == m.anim) && !matches!(e.transition, 0xC | 0xE)) {
                 parts += 1;
                 on += usize::from(matches!(e.transition & 0x3F, 0x02 | 0x08 | 0x11 | 0x14 | 0x15));
             }
