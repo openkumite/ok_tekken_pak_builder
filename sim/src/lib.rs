@@ -947,9 +947,9 @@ impl Fighter {
     /// partner moves) until they reach a common move.
     /// An alias in this fighter's merged table: its own entry, else the opponent's (see [`Fighter::borrow`]).
     pub(crate) fn resolve(&self, alias: usize) -> Option<Current> {
-        // (past a Tekken Tag set's table, which has no missing-move alias: a crossover fighter's own alias, the
-        // opponent's entry alone; past a Tekken 3 one's, a Tekken 2 fighter's, none)
-        let Some(r) = self.moveset.aliases.as_ref()?.get(alias) else { return self.partner_entry(alias).filter(|_| self.moveset.fixed.missing == usize::MAX) };
+        // (past a set's table, the opponent's entry alone: a crossover fighter's own alias, a Tekken 2 fighter's
+        // moves for its victims)
+        let Some(r) = self.moveset.aliases.as_ref()?.get(alias) else { return self.partner_entry(alias) };
         match r.bank {
             Bank::None | Bank::Partner => self.borrow(alias),
             Bank::Off => None,
@@ -1184,6 +1184,8 @@ impl Fighter {
             4 | 5 => false,
             // (Tekken Tag's link 0x36B638 skips the old move's commit bit: a chain throw's next part keeps the origin)
             TRANSITION_LINK if self.tag_rules(gd) => false,
+            // (so does Tekken 2's, its transition 3 at 0x80069544: the parts' clips move from the throw's one start)
+            TRANSITION_LINK if self.chain > 1 && transplanted(&old_anim) && to_mv.as_ref().is_some_and(|m| transplanted(&m.anim)) => false,
             _ => self.commits_root,
         };
         // (a Tekken 2 throw's next part in the same motion goes on with it: P.Jack's)
@@ -4492,6 +4494,12 @@ impl Fight {
         };
         // (Tekken 3 keeps the throw's damage, timed property 0x0B, in the move's damage word from load)
         let thrown = if fi.tag_rules(gd) { 0 } else { mv.properties.iter().flatten().filter(|p| p.op == 0x0B).map(|p| p.arg).sum::<u32>() };
+        // a Tekken 2 throw's next part takes the victim along where it is (its transitions 3 and 4, 0x80069544,
+        // 0x80069574): once let go, lying where it fell, from there (Jack-2's); struck by the same motion going on
+        // (6), as its move's end turns it (P.Jack's)
+        let own = relink && transplanted(&mv.anim);
+        let lying = own && self.fighters[j].chain == 0 && self.fighters[j].frame > 1;
+        let own_place = lying || own && self.fighters[i].frame > 1;
         let fj = &mut self.fighters[j];
         fj.locked = true;
         // the victim link (transition 0x22, 0x800307DC) counts the victim's chain stage down
@@ -4515,7 +4523,15 @@ impl Fight {
                 let word = ((mv.damage as u32 + thrown) & 0x3FFF) | (mv.damage_type << 14);
                 fj.stun = (0x22 + word * 32 / 45).clamp(0x22, 0x42);
                 fj.chain = if chain > 0 { -1 } else { chain - 1 };
-                if !kept {
+                if own_place {
+                    if lying {
+                        // (as the throw left it: the turn its end added is to Tekken 3's lying motion)
+                        fj.yaw = yaw;
+                    } else if chain != 0 {
+                        fj.yaw -= old_turn as f32 * ANGLE;
+                    }
+                    (fj.root_yaw, fj.position) = (fj.yaw, Vec3::new(root.x, origin.y, root.z));
+                } else if !kept {
                     (fj.yaw, fj.root_yaw, fj.position) = (yaw, yaw, position);
                 } else if fj.current_move(gd).flags24.raw & 0x1000 != 0 {
                     // (a part with flags24 0x1000 turns it by the old motion's net turn +0x12, from its drawn root)

@@ -2512,6 +2512,108 @@ fn extra_fighters_every_throw_links_its_victim() {
     assert!(failed.is_empty(), "{} of {checked}:\n{}", failed.len(), failed.join("\n"));
 }
 
+/// A Tekken 2 throw's parts are one motion: neither fighter jumps where the next part takes over (King's and Nina's
+/// chains once went up to 2 m on), nor does a victim where it goes on to its own next move.
+#[test]
+fn extra_fighters_throw_parts_go_on_in_place() {
+    use tekken_sim::{data::CancelKind, TRANSITION_LINK};
+    let Some(a) = assets() else { return };
+    let index: MovesetIndex = tekken_sim::data::load(&a.root.join("gamedata/movesets/index.json")).unwrap();
+    let mut models: Vec<(usize, String)> = Vec::new();
+    for m in index.models.iter().filter(|m| m.moveset_file.starts_with("moveset_t2_")) {
+        if !models.iter().any(|x| x.1 == m.moveset_file) {
+            models.push((m.model_record, m.moveset_file.clone()));
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let check = || {
+        let (mut parts, mut failed) = (0, Vec::new());
+        while let Some((model, file)) = models.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let base = Game::load(&a, [*model, MODEL_71]).unwrap();
+            let ms = base.fight.fighters[0].moveset.clone();
+            let own = |alias: usize| ms.aliases.as_ref().unwrap().get(alias).filter(|r| r.bank == Bank::Own).and_then(|r| r.index);
+            // a move's links by their conditions: (entry, the move it goes on to)
+            let links = |i: usize, conds: std::ops::RangeInclusive<u32>| -> Vec<(usize, usize)> {
+                let from = ms.moves[i].cancel_start;
+                let list = ms.cancels[from..].iter().enumerate().take_while(|(_, c)| c.kind != CancelKind::End);
+                list.filter(|(_, c)| c.transition == TRANSITION_LINK && conds.contains(&c.cond)).filter_map(|(k, c)| own(c.dest).map(|d| (from + k, d))).collect()
+            };
+            // the ways through each throw from in front: its attempt, then the entries taken
+            let mut ways: Vec<(usize, Vec<usize>)> = vec![];
+            let mut seen = std::collections::HashSet::new();
+            for (alias, i) in (0..ms.aliases.as_ref().unwrap().len()).filter_map(|k| own(k).map(|i| (k, i))) {
+                if ms.moves[i].damage_type != 1 {
+                    continue;
+                }
+                for (entry, to) in links(i, 2..=2) {
+                    if !ms.moves[to].anim.starts_with("t2") || !seen.insert(to) {
+                        continue;
+                    }
+                    let mut open = vec![(vec![entry], to)];
+                    while let Some((way, at)) = open.pop() {
+                        if way.len() < 9 {
+                            open.extend(links(at, 0..=0).into_iter().map(|(e, to)| ([way.clone(), vec![e]].concat(), to)));
+                        }
+                        ways.push((alias, way));
+                    }
+                }
+            }
+            for (attempt, way) in &ways {
+                let mut g = base.clone();
+                // (each entry alone in its move's list, taken without an input)
+                let set = std::sync::Arc::make_mut(&mut g.fight.fighters[0].moveset);
+                let mut from = own(*attempt).unwrap();
+                for &e in way {
+                    let mut c = set.cancels[e].clone();
+                    (c.cmd, c.kind) = (0x10, CancelKind::Command);
+                    let start = set.moves[from].cancel_start;
+                    let end = set.cancels[start..].iter().find(|c| c.kind == CancelKind::End).unwrap().clone();
+                    set.moves[from].cancel_start = set.cancels.len();
+                    from = own(c.dest).unwrap();
+                    set.cancels.extend([c, end]);
+                }
+                let to = g.fight.fighters[1].position;
+                g.fight.fighters[0].position = to + (g.fight.fighters[0].position - to).normalize() * 800.0;
+                (g.fight.fighters[1].guard_input, g.fight.fighters[1].health) = (false, 1_000_000);
+                g.step([Pad::default(); 2]);
+                assert!(g.fight.fighters[0].play_alias(*attempt));
+                let mut last: [Option<(glam::Vec3, String)>; 2] = [None, None];
+                let (mut linked, mut after) = (false, 0);
+                for _ in 0..1500 {
+                    g.step([Pad::default(); 2]);
+                    let on = g.fight.link.is_some();
+                    for (i, last) in last.iter_mut().enumerate() {
+                        let f = &g.fight.fighters[i];
+                        let anim = f.animation(&g.fight.data).0.to_string();
+                        let (pose, place) = g.pose(i);
+                        let hips = (place * pose[0]).w_axis.truncate();
+                        if let (Some((was, before)), true) = (&last, linked)
+                            && *before != anim
+                        {
+                            parts += 1;
+                            if was.distance(hips) > 0.5 {
+                                failed.push(format!("{file} P{} {before} -> {anim}: {:.2} m (attempt {attempt:#x}, part {})", i + 1, was.distance(hips), way.len()));
+                            }
+                        }
+                        *last = Some((hips, anim));
+                    }
+                    linked |= on;
+                    after += usize::from(linked && !on);
+                    if after > 60 {
+                        break;
+                    }
+                }
+            }
+        }
+        (parts, failed)
+    };
+    let done: Vec<(i32, Vec<String>)> = std::thread::scope(|s| [0; 4].map(|_| s.spawn(check)).into_iter().map(|t| t.join().unwrap()).collect());
+    let parts: i32 = done.iter().map(|d| d.0).sum();
+    let failed: Vec<String> = done.into_iter().flat_map(|d| d.1).collect();
+    eprintln!("{parts} moves going on checked");
+    assert!(failed.is_empty(), "{} of {parts}:\n{}", failed.len(), failed.join("\n"));
+}
+
 /// An extra level's walls hold the fighters: walking back stops at the wall (a blocked column 3 m behind
 /// P1 here), and the arena's own walk grid keeps its stage-40 fight spot free.
 #[test]
