@@ -1712,13 +1712,12 @@ impl Game {
 
     /// Tekken Tag's COMBO TRAINING (0x37D8C8): fighter `k` put `d / 2` left of the middle facing right, the other as
     /// far right facing left, both in their stance; the fight camera afresh (0x38C0F0, 0x390E08).
-    pub fn put_apart(&mut self, k: usize, d: f32) {
-        for (i, x) in [(k, -d / 2.0), (1 - k, d / 2.0)] {
+    /// `poses`: `k`'s and the other's move (none: the neutral stance) and turn off the opponent.
+    pub fn put_apart(&mut self, k: usize, d: f32, poses: [(Option<usize>, f32); 2]) {
+        for ((i, x), (alias, turn)) in [(k, -d / 2.0), (1 - k, d / 2.0)].into_iter().zip(poses) {
             let Some(f) = self.fight.fighters.get_mut(i) else { continue };
-            f.position = Vec3::new(x, 0.0, 0.0);
-            f.yaw = if x < 0.0 { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 };
-            f.root_yaw = f.yaw;
-            f.play_alias(f.moveset.fixed.neutral);
+            let yaw = if x < 0.0 { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 };
+            f.put(Vec3::new(x, 0.0, 0.0), yaw + turn, alias.unwrap_or(f.moveset.fixed.neutral));
         }
         let (rng, lcg) = (self.camera.rng.clone(), self.camera.lcg);
         self.camera = FightCamera::new(self.camera.data().clone(), false, 0, true);
