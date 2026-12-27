@@ -2135,6 +2135,9 @@ fn tag_bout(a: &Assets, p1_partner: usize) -> Bout {
     b
 }
 
+/// The alias of Lei's healing move 3059.
+const LEI_HEALS: usize = 2222;
+
 /// P1 walks in (no guard while walking), Lei walks in jabbing until one lands (or the round ends), then 80 frames.
 fn lei_jabs(b: &mut Bout) {
     let (walk, jab, toward) = (parse_script("f").unwrap()[0], parse_script("1").unwrap()[0], parse_script("b").unwrap()[0]);
@@ -2266,6 +2269,47 @@ fn recoverable_health_and_anger() {
     assert!(calm > 0, "Law's jab lands");
     // (it drains 1 a frame while Law walks up)
     assert_eq!(jab(1000), calm * 13 / 10);
+}
+
+/// The other ways health goes and comes (0x3720C8): a throw lowers the recoverable cap by 0.6 x its damage as a hit
+/// does, a guarded hit's tenth leaves the cap alone, and a heal (timed op 0x0E) ends at the cap.
+#[test]
+fn throws_guards_and_heals_in_a_team() {
+    let Some(a) = assets() else { return };
+    let one = tekken_sim::ONE;
+    let cap = |b: &Bout, i: usize| b.game.fight.teams.as_ref().unwrap()[i].members[0].cap;
+    let start = tag_bout(&a, LAW);
+    let max = start.game.fight.fighters[1].max_health;
+    // Paul walks up and throws Lei
+    let mut b = start.clone();
+    for pads in parse_script("f*40,1+3*4,n*200").unwrap() {
+        b.step([pads, Pad::default()]);
+    }
+    let taken = max - b.game.fight.fighters[1].health;
+    assert!(taken >= 20 * one, "thrown: {}", taken / one);
+    assert_eq!(cap(&b, 1), max - taken * 6 / 10);
+    // GUARD DAMAGE: Lei guards Paul's jabs
+    let mut b = start.clone();
+    (b.game.guard_damage, b.game.fight.guard_damage) = (true, true);
+    let mut jab = None;
+    for pads in parse_script("f*40,1,n*40").unwrap() {
+        b.step([pads, Pad::default()]);
+        jab = jab.or(b.game.fight.hits.first().map(|h| (h.blocked, h.base_damage)));
+    }
+    let Some((true, damage)) = jab else { panic!("guarded: {jab:?}") };
+    assert_eq!((max - b.game.fight.fighters[1].health, cap(&b, 1)), (damage * one / 10, max));
+    // Lei's drink (10 points over frames 21-30), from 50 points down, and with 4 recoverable
+    let heal = |room: i32| {
+        let mut b = start.clone();
+        b.game.fight.fighters[1].health = max - 50 * one;
+        b.game.fight.teams.as_mut().unwrap()[1].members[0].cap = max - (50 - room) * one;
+        assert!(b.game.fight.fighters[1].play_alias(LEI_HEALS));
+        for _ in 0..40 {
+            b.step([Pad::default(); 2]);
+        }
+        (b.game.fight.fighters[1].health - max) / one + 50
+    };
+    assert_eq!((heal(50), heal(4)), (10, 4));
 }
 
 #[test]
@@ -3776,4 +3820,33 @@ fn browser_warmup_follows_the_selected_teams_motion_lists() {
     assert!(two.windows(2).all(|w| w[0] < w[1]));
     assert!(two.iter().any(|p| p.starts_with(assets.root.join("motions"))));
     assert!(two.iter().all(|p| p.is_file()));
+}
+
+/// Paul's Death Fist on Lei launched by his d/f+2: thrown 1.8 m and more, and the landing at the height his fall lies at
+/// on its hold frame, not in the floor (0x374148).
+#[test]
+fn a_death_fist_ends_a_juggle_far_off() {
+    let Some(a) = assets() else { return };
+    let mut b = Bout::new(Game::load(&a, [PAUL, LEI]).unwrap(), tekken::ai_data(&a).unwrap(), 2, false);
+    while b.phase != Phase::Fight {
+        b.step([Pad::default(); 2]);
+    }
+    // (Lei walks in: no guard)
+    let (p1, p2) = (parse_script("n*20,d/f*2,d/f+2,n*200").unwrap(), parse_script("b*50,n*200").unwrap());
+    let (mut hit, mut landed) = (None, None);
+    for (k, pads) in p1.into_iter().zip(p2).enumerate() {
+        if k == 64 {
+            assert!(b.game.fight.fighters[0].play_alias(935), "the Death Fist");
+        }
+        b.step([pads.0, pads.1]);
+        let f = &b.game.fight.fighters[1];
+        if f.alias == 4727 && hit.is_none() {
+            hit = Some(f.root().x);
+        }
+        if let (Some(_), None, true) = (hit, landed, f.air.is_none()) {
+            landed = Some((f.root().x, f.position.y + f.anim_root_y));
+        }
+    }
+    let (from, (to, height)) = (hit.expect("the fist juggles him"), landed.expect("he lands"));
+    assert!((to - from).abs() > 1200.0 && (50.0..600.0).contains(&height), "{from} {to} {height}");
 }

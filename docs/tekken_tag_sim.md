@@ -28,10 +28,12 @@ Tekken 3's data never goes through it. The whole move and cancel tables are the 
   PCSX2 move by move (the stance's commands, throws and tag throws of every fighter, same pads frame by frame).
 - Flag bits (unthrowable, not reversible, guard by input, ki charge, root commit and the others with a Tekken 3
   pair).
-- Timed property ops 1-10, damage to the opponent (0x0C) and to self (0x0D).
+- Timed property ops 1-10, the guard's spark at a bone (0x0B), damage to the opponent (0x0C) and to self (0x0D), and
+  healing (0x0E: Yoshimitsu's and Lei's moves, draining throws), never over the recoverable cap (0x3720C8).
 - A jump's drift: +0x16 / 256 a frame along the facing (0x36FDE0; the sine is 0x7FFF to one, Tekken 3's / 2048).
 - The aliases the code names (`Moveset.fixed`): stance 58, crouch 80, K.O. collapse 4769.
-- Hits: the chain's unconditional record (damage, type, reaction); the close reaction and distance on the engine's
+- Hits: the chain's first record whose gate passes (82 moves have others for the six heaviest movesets:
+  `Move::hit_gates`), else its unconditional one (damage, type, reaction); the close reaction and distance on the engine's
   close-range table (1.5x damage, as Tekken Tag's code); "none" (0x592).
 - Throws: a link move's reaction names the victim's alias in its first slot.
 - Reactions and pushback curves (by index); health = the default life option (3: 140) x the body's percent
@@ -42,7 +44,8 @@ Tekken 3's data never goes through it. The whole move and cancel tables are the 
   screen) goes to 5397 with the swap bit (0x2000 without a parameter: `TRANSITION_SWAP`); the swap brings the partner in
   with its health on its own 5397 at the leaving fighter's root, facing the opponent, and an airborne opponent's
   next hit counts as a first air hit (the count at -1: `Fighter::juggle_bias`). No invulnerability. Recoverable
-  health: a hit lowers the victim's cap by 6 / 10 of the damage (14 / 10 down to the health on a first air hit); the
+  health: a hit, a throw or the move's own damage lowers the cap by 6 / 10 of it (14 / 10 down to the health on a
+  first air hit; a guarded hit does not); the
   benched partner regains max / 6000 a frame up to it. Anger: 4 a hit on the active member to the partner (6 without
   damage), one more / less / none by the 76 relations (rules.json `tag`, the converter's tag export); at 120 the
   member deals x1.3 while in, draining 1 a frame. Round end: the active member's K.O.; at time up the higher average
@@ -54,38 +57,29 @@ Tekken 3's data never goes through it. The whole move and cancel tables are the 
   (`Move::air_reaction`, record +0x2F); Tekken Tag's choice (`GameData::tag_juggles`, 0x374048): face-down and
   early-getup victims 7 / 5 / 6, the move's own entry, spike 1, the launch fall 0, side hits 2 / 3, else 0;
   80 % on the first air hit, 50 % after (`rules.json` `juggle`).
+  An entry (0x374148) also has the frame its fall starts from, a pushback of its own (frames at a constant speed, and
+  impulses: a finisher's 1.8 m) and, where its height is 0, its fall's root height at the hold frame as the landing's.
+  A flight is never longer than the fall has frames for (0x3744B4).
+- A counter hit takes the counter slots from the front only; from the side or back the side / back slot (0x36A050).
 - Damage: no damage zones; counter hits D x 12 / 10 + 3 / 10 of the victim's move damage x frame / startup
-  (`GameData::counter_bonus`, Tekken 3's [3, 3]); chip D / 10 (`GameData::chip_add` 0, Tekken 3's 2).
+  (`GameData::counter_bonus`, Tekken 3's [3, 3]); chip D / 10 with its fraction (`GameData::chip_add` 0, Tekken 3's 2);
+  the ki charge's bonus is 3 / 10 of D.
 - Strikes as bone-pair segments (`Attack.pairs`, `BodyVolumes.bones`; the pose's slots come from the app).
 
 ## Approximated
 
-- Hit chains: the gates (by the opponent's moveset) are not tried.
 - Transitions 34 / 35: the pair's line stands in for the camera's screen axis (the fight camera looks across it).
-- Air reactions: every air hit takes entry 0's pushback samples (the moves' own entries have their own); the
-  face-down victims' height test uses the root's height for +0x520; the entries' fixed rise (400 on spikes) is
-  the engine's spike speed, the same value.
-- A counter hit from the side or back takes the counter slot (Tekken Tag: the side / back slot).
 - Pushback curves keep 8 of their 10 impulses (the last two are zero on the USA disc).
 - Gate 0xEB never passes.
-- Tag: the off-screen test uses the pelvis's projection on a 4:3 view, not three bones'; the opponent's tagging
-  (+0x129) is its screen side now, not at its tag move's start; the relations take every fighter as variant 0
-  (Kuma, not Panda); a throw's damage does not lower the recoverable cap; tag + a button takes the button held.
-  The fight camera is Tekken 3's: it frames the runner (the run often ends on its END, not off screen), and pulled
-  far out it can go into an arena's scenery.
+- Tag: tag + a button takes the button held.
 
 ## Missing
 
-- `special_8003` (Unknown's moveset change), the solo Unknown's recovery; tag throws and tag combos beyond the partner
-  gates (none found in code).
-- Conditions 0x26 / 0x27 (unused) and 0x48-0x5B, 0x5D-0x5F (camera-relative, screen sides, round decided: the tag-out
-  runs' variants and one entry): never true. The prefilter is not used (the full test decides).
-- The counter hit caused by victim +0x12E.
-- Other property ops (hand poses, sounds' numbers, camera scripts); air recovery and the missing-move fallback
-  alias are unknown.
-- Strike slots 18-23 (Yoshimitsu's sword, Roger's and Devil's extras) and the projectile slots 0x18 / 0x19 give no
-  strike segment (Ogre's 0x13 is his slot 6, as 0x34F2C0).
-- The AI (no ai.json: a CPU does little; SURVIVAL without ai.json `survival` plays the DIFFICULTY option's level 0), the losers' end motions, the team-lose shot (arcade).
+- Tag throws and tag combos beyond the partner gates (none found in code).
+- Conditions 0x26 / 0x27, 0x48-0x53, 0x5D / 0x5E (unused) and 0x5F (round decided, one entry): never true. The
+  prefilter is not used (the full test decides).
+- The counter hit caused by victim +0x12E (the training mode's option).
+- Other property ops (sounds' numbers, camera scripts) and the missing-move fallback alias are unknown.
 
 ## The game
 

@@ -518,6 +518,14 @@ impl TagSelect {
         let see = |c: Color32| if tt.is_some() { c.gamma_multiply(0.5) } else { c };
         let (blue, red) = (see(Color32::from_rgb(0x10, 0x20, 0x60)), see(Color32::from_rgb(0x60, 0x10, 0x18)));
         let black = see(Color32::BLACK);
+        // (Tekken Tag's screens go on beside the 4:3 picture in a wider window: the edges' colours there)
+        let beside = |left: Color32, right: Color32| {
+            if tt.is_some() {
+                let w = crate::art::SCREEN_W;
+                Art::shade(painter, v, [-w, 0.0, w, crate::art::SCREEN_H], [left; 4]);
+                Art::shade(painter, v, [w, 0.0, w, crate::art::SCREEN_H], [right; 4]);
+            }
+        };
         // (Tekken Tag: font 1 its chrome font at half size, font 0 its small one; Tekken 3's colour 5 its 9, 7 its 2)
         let centred = |font: usize, colour: u32, cx: f32, y: f32, t: &str| match tt {
             Some(d) => crate::ttt::setup_text(painter, v, own, d, t, [cx, y], [0.0, 5.0][font.min(1)], [None, Some(9), None, Some(2)][(colour as usize).saturating_sub(4).min(3)], 360.0),
@@ -540,16 +548,19 @@ impl TagSelect {
                 let c = see(c);
                 Art::shade(painter, v, [92.0 * k as f32, 0.0, 92.0, crate::art::SCREEN_H], [c, black, c, black]);
             }
+            beside(see(blue), black);
             for (k, cx) in COLUMNS.iter().enumerate() {
                 centred(0, 6, *cx, 32.0, &format!("SLOT {}", k + 1));
             }
         } else if self.mode == TagMode::Force {
             // Force online: all on one side
             Art::shade(painter, v, crate::art::FULL, [blue, black, blue, black]);
+            beside(blue, black);
             centred(0, 6, crate::art::CENTRE, 32.0, "PLAYERS");
         } else {
             Art::shade(painter, v, [0.0, 0.0, crate::art::CENTRE, crate::art::SCREEN_H], [blue, black, blue, black]);
             Art::shade(painter, v, [crate::art::CENTRE, 0.0, crate::art::CENTRE, crate::art::SCREEN_H], [black, red, black, red]);
+            beside(blue, red);
             let (a, b) = if self.mode == TagMode::Arcade { ("PLAYERS", "10 PAIRS") } else { ("TEAM 1", "TEAM 2") };
             centred(0, 6, 92.0, 32.0, a);
             centred(0, 6, 276.0, 32.0, b);
@@ -583,10 +594,11 @@ impl TagSelect {
                 None if art.text_w(0, &name) > 86.0 => art.text_scaled(painter, v, 0, 6, cx - 43.0, 132.0, 86.0 / art.text_w(0, &name), &name, Color32::WHITE),
                 None => centred(0, 6, cx, 132.0, &name),
             }
-            centred(0, 6, cx, 150.0, &format!("STYLE {}", s.costume + 1));
+            // (Tekken Tag's names are taller)
+            centred(0, 6, cx, if tt.is_some() { 154.0 } else { 150.0 }, &format!("STYLE {}", s.costume + 1));
             let nobody = if self.mode == TagMode::Force { "-" } else { "CPU" };
             let player = s.player.map_or(nobody.to_string(), |p| format!("{}P", p + 1));
-            centred(1, if s.player.is_some() { 5 } else { 6 }, cx, 170.0, &player);
+            centred(1, if s.player.is_some() { 5 } else { 6 }, cx, if tt.is_some() { 173.0 } else { 170.0 }, &player);
             if k == self.current {
                 frame(cx - 45.0, 50.0, 90.0, 144.0, Color32::from_rgb(0xF0, 0xC0, 0x20));
             }

@@ -168,6 +168,10 @@ pub struct Move {
     /// Tekken Tag's hit chain: its first record (`dialect.rs` makes the reaction of it).
     #[serde(default)]
     pub hit: usize,
+    /// ... and its records for some opponents (heavy ones, whom a launcher does not lift), tried in turn before the
+    /// move's own damage and reaction.
+    #[serde(skip)]
+    pub hit_gates: Vec<HitGate>,
     #[serde(default)]
     pub attack: Option<Attack>,
     #[serde(default)]
@@ -192,6 +196,17 @@ pub struct Move {
     /// Tekken 2's timers this move starts (its +0x12 bits 0x20 / 0x40: +0xBA, +0xBC), in frames, 0 none.
     #[serde(default)]
     pub timers: [u32; 2],
+}
+
+/// What a hit does to the opponents `req` names (as a cancel's `req`: [`crate::Fighter::passes_gate`]).
+#[derive(Clone, Debug)]
+pub struct HitGate {
+    pub req: u32,
+    pub damage: i32,
+    pub damage_type: u32,
+    pub reaction: usize,
+    /// Index into `close_range` (0 = none).
+    pub close_range: usize,
 }
 
 /// A number, 0 for anything else.
@@ -449,8 +464,15 @@ pub struct AirReactions {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct AirReaction {
+    /// Tekken Tag's 0: the height the fall's root has at its hold frame.
     pub target_height: i32,
     pub alias: usize,
+    /// Tekken Tag's: the frame its fall starts from (0: found from the flight, as Tekken 3's).
+    #[serde(skip)]
+    pub start: i32,
+    /// Tekken Tag's: its own pushback (0x374414); None: the common one.
+    #[serde(skip)]
+    pub curve: Option<PushbackCurve>,
 }
 
 /// Victim aliases of throws and holds (0x800174C4), by reaction id & 0xFFF.

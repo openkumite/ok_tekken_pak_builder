@@ -19,16 +19,21 @@ pub struct Part {
     cells: Vec<[f32; 4]>,
 }
 
+/// The box about some vertices.
+pub fn bounds(vertices: &[StaticVertex]) -> [Vec3; 2] {
+    let at = |f: fn(Vec3, Vec3) -> Vec3| vertices.iter().map(|v| Vec3::from(v.pos)).reduce(f).unwrap_or_default();
+    [at(Vec3::min), at(Vec3::max)]
+}
+
 impl Part {
     pub fn new(vertices: &[StaticVertex]) -> Self {
-        let at = |f: fn(Vec3, Vec3) -> Vec3| vertices.iter().map(|v| Vec3::from(v.pos)).reduce(f).unwrap_or_default();
         let mut cells: Vec<[f32; 4]> = Vec::new();
         for v in vertices {
             if !cells.contains(&v.cell) {
                 cells.push(v.cell);
             }
         }
-        Self { bounds: [at(Vec3::min), at(Vec3::max)], cells }
+        Self { bounds: bounds(vertices), cells }
     }
 }
 
@@ -130,15 +135,26 @@ pub fn scenery(cam: &Camera, before: Option<&Camera>, aspect: f32, parts: &[Opti
     parts.iter().map(|p| p.as_ref().is_none_or(|p| !outside(&sights, p.bounds, MARGIN))).collect()
 }
 
-/// How far (m) a spectator's limbs reach out of its box at most, with room to spare.
+/// How far (m) a spectator's limbs reach out of its box at most (or a lantern sways out of its), with room to spare.
 const LIMBS: f32 = 1.5;
 
-/// The view in which the arena's people are posed and drawn: the others are neither.
+/// The view in which the arena's people are posed and drawn, and its moving scenery moved: the others are not.
 pub struct Crowd([Option<Sight>; 2]);
 
 impl Crowd {
     pub fn new(cam: &Camera, before: Option<&Camera>, aspect: f32) -> Self {
         Self([Some(cam), before].map(|c| c.map(|c| Sight::new(c.projection(aspect) * c.view()))))
+    }
+
+    /// ... as the scenery is drawn.
+    pub fn scenery(cam: &Camera, before: Option<&Camera>, aspect: f32) -> Self {
+        let scale = Mat4::from_scale(Vec3::new(1.0, cam.sky_y_scale, 1.0));
+        Self([Some(cam), before].map(|c| c.map(|c| Sight::new(c.projection(aspect) * scale * c.view() * cam.sky))))
+    }
+
+    /// Whether a box placed by `m` may be in the picture.
+    pub fn shows_box(&self, [lo, hi]: [Vec3; 2], m: Mat4) -> bool {
+        self.shows(&std::array::from_fn(|k| m.transform_point3(Vec3::select(glam::BVec3::new(k & 1 != 0, k & 2 != 0, k & 4 != 0), hi, lo))))
     }
 
     /// Whether a person whose box's corners are these may be in the picture.
