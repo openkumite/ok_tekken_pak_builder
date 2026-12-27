@@ -682,6 +682,8 @@ pub struct Fighter {
     /// "needs guard input" stances (neutral stand, crouch) keep their guard, so standing still blocks highs and
     /// mids and crouching blocks lows; without it only guard moves (walking back, crouch guard) block.
     pub guard_input: bool,
+    /// Every hit on it is a counter hit, but a juggle's (Tekken Tag's +0x12E, practice's COUNTER ATTACKS).
+    pub countered: bool,
     /// Pushback from the last hit or block.
     pub pushback: Option<Pushback>,
     /// Juggle flight, and the juggle counter (+0x94: air hits taken since landing).
@@ -883,6 +885,7 @@ impl Fighter {
             on_right: side > 0,
             opponent: Opponent::default(),
             guard_input: true,
+            countered: false,
             pushback: None,
             air: None,
             juggle: 0,
@@ -1057,6 +1060,14 @@ impl Fighter {
             }
             None => false,
         }
+    }
+
+    /// Stood at `root` (where the body is drawn) facing `yaw`, in `alias` (practice's put-back, 0x37D8C8).
+    pub fn put(&mut self, root: Vec3, yaw: f32, alias: usize) {
+        self.play_alias(alias);
+        (self.position, self.offset) = (root, Vec3::ZERO);
+        (self.yaw, self.root_yaw) = (yaw, yaw);
+        self.rebase();
     }
 
     /// The cancel queued by the command list: (destination, frame at which it takes over; 255 = at the end).
@@ -1850,6 +1861,15 @@ impl Fighter {
         next.is_some_and(|to| self.moves(gd, to.bank).moves.get(to.index).is_some_and(|m| m.posture.raw & 0x204 != 0))
     }
 
+    /// The current move goes on into itself, by itself or in a ring of up to three: a stance, a crouch, lying.
+    pub fn is_resting(&self, gd: &GameData) -> bool {
+        let mut at = Some(self.current);
+        (0..3).any(|_| {
+            at = at.and_then(|to| self.resolve(self.moves(gd, to.bank).moves.get(to.index)?.next.alias));
+            at == Some(self.current)
+        })
+    }
+
     /// The flight's pop (0x8002F074) on the move just started: vy from the damage, the juggle count and the speeds
     /// down, then stretched so the fall animation reaches its hold frame before the landing, from frame 1 (a spike:
     /// straight into the floor from frame 6).
@@ -2144,6 +2164,49 @@ impl Fighter {
         let Some(dest) = end.filter(|e| f.frame_step > 0 && f.frame + 5 >= e.win_start && f.frame <= e.win_end).and_then(|e| f.resolve(e.dest)) else { return false };
         (f.current, f.frame) = (dest, 1);
         f.first_cancel(gd).is_some()
+    }
+
+    /// Whether some command would be taken now, whichever it is (Tekken Tag's 0x37E670: practice's HIT ANALYSIS): the
+    /// current move's list, or within the END look-ahead's window the END destination's from its frame 1.
+    pub fn free(&self, gd: &GameData) -> bool {
+        let moves = self.moves(gd, self.current.bank);
+        let mv = self.current_move(gd);
+        if self.takes_any(gd, &moves.cancels, mv.cancel_start) {
+            return true;
+        }
+        let end = moves.cancels.get(mv.cancel_start..).and_then(|c| c.iter().find(|c| c.kind == CancelKind::End));
+        let Some(to) = end.filter(|e| self.frame_step > 0 && self.frame + 5 >= e.win_start && self.frame <= e.win_end).and_then(|e| self.resolve(e.dest)) else { return false };
+        let mut f = self.clone();
+        (f.current, f.frame) = (to, 1);
+        let start = f.current_move(gd).cancel_start;
+        f.takes_any(gd, &f.moves(gd, to.bank).cancels, start)
+    }
+
+    /// 0x37E710's walk: an entry in its window whose gate and condition pass. Reversals do not count, nor the plain
+    /// command 0x10 of transition 2; a throw's escapes count without their condition.
+    fn takes_any(&self, gd: &GameData, cancels: &[Cancel], start: usize) -> bool {
+        let shared = &gd.shared.shared_cancels.entries;
+        let list = cancels.get(start..).into_iter().flatten().take_while(|c| c.kind != CancelKind::End);
+        let entries = list.flat_map(|c| {
+            let sub = if c.kind == CancelKind::Call { shared.get(c.dest..).unwrap_or_default() } else { std::slice::from_ref(c) };
+            sub.iter().take_while(|e| e.kind != CancelKind::Return)
+        });
+        for c in entries {
+            let locked = c.transition & 0x3F == TRANSITION_GETUP && self.getup_lock > 0;
+            let plain = c.cmd == 0x10 && c.cond == 0 && c.transition == 2;
+            if self.frame < c.win_start || self.frame > c.win_end || !self.passes_gate(c.req) || (0x45..=0x4B).contains(&c.cond) || plain {
+                continue;
+            }
+            if (0x3A..=0x3C).contains(&c.cond) {
+                return true;
+            }
+            if locked || !self.condition(gd, c.cond, c.param) || (c.cond_tag && !self.tag_test(c.param)) {
+                continue;
+            }
+            // (the END entry's: no command)
+            return c.transition != TRANSITION_USE_END;
+        }
+        false
     }
 
     fn try_cancel(&self, gd: &GameData, c: &Cancel) -> Option<(usize, u32)> {
@@ -5111,7 +5174,8 @@ impl Fight {
             // close range (record +0x34): its own reaction and 1.5x damage without zone scaling
             let close = gd.reactions.close_range.entries.get(mv.close_range).filter(|c| mv.close_range != 0 && distance < c.max_distance as f32);
             let mut blocked = blocked;
-            let counter = !blocked && (in_startup[v] || ki[0] || ki[1]);
+            let forced = self.fighters[v].countered && !airborne && self.fighters[v].juggle == 0;
+            let counter = !blocked && (in_startup[v] || ki[0] || ki[1] || forced);
             // chip (0x80044BD8): with GUARD DAMAGE on, or from a charging attacker; a chip KO becomes a clean hit
             // but keeps the chip's damage (0x80044730)
             let chip = blocked && (self.guard_damage || ki[a]);
@@ -5137,7 +5201,7 @@ impl Fight {
                 let f = self.fighters[v].frame as i32;
                 let dv = vm.damage.abs();
                 let startup = vm.active[0] as i32;
-                let bonus = if ki[0] || ki[1] {
+                let bonus = if ki[0] || ki[1] || forced {
                     (if gd.tag_moves { damage } else { dv }) * 3 / 10
                 } else {
                     gd.counter_bonus.iter().fold(dv, |x, k| x * k / 10) * f / if startup == 0 || startup < f { f.max(1) } else { startup }

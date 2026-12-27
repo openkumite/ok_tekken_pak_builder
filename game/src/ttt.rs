@@ -4561,6 +4561,16 @@ impl Practice {
         self.value(d, "TRAINING DUMMY").unwrap_or(0)
     }
 
+    /// COUNTER ATTACKS: every hit on the dummy is a counter hit (0x37A22C).
+    pub fn counters(&self, d: &Data) -> bool {
+        self.value(d, "COUNTER ATTACKS") == Some(1)
+    }
+
+    /// HIT ANALYSIS: the fighters lit green while they can take a command, red while not ("Freeze Period", 0x37A3DC).
+    pub fn analysis(&self, d: &Data) -> bool {
+        self.value(d, "HIT ANALYSIS") == Some(1)
+    }
+
     /// VS CPU: the CPU's difficulty (CPU LEVEL).
     pub fn cpu(&self, d: &Data) -> Option<usize> {
         self.value(d, "CPU LEVEL")
@@ -4585,12 +4595,15 @@ impl Practice {
     }
 
     /// A key while the menu is open: up / down the rows, left / right MODE SELECT's modes or a row's values (round),
-    /// a button takes CANCEL, CHARACTER SELECT or RESET; back closes.
+    /// cross takes CANCEL, CHARACTER SELECT or RESET or steps the row's value on; START, the other face buttons
+    /// (0x379A70) and back close.
     pub fn key(&mut self, d: &Data, key: Key) -> PracticeAction {
         let n = self.rows(d).len().max(1);
         let modes = d.raw["practice"]["modes"].as_array().map_or(1, Vec::len).max(1);
         let row = self.rows(d).get(self.cursor).cloned().unwrap_or_default();
         let kind = row["kind"].as_str().unwrap_or_default();
+        let entry = matches!(kind, "retry" | "commands" | "close" | "select" | "reset");
+        let key = if key == Key::Button(2) && !entry { Key::Right } else { key };
         match key {
             Key::Up | Key::Down => {
                 sfx::play(sound(d, "cursor"));
@@ -4630,16 +4643,21 @@ impl Practice {
                 self.open = false;
                 return PracticeAction::Close;
             }
-            Key::Start | Key::Button(_) if kind == "retry" => {
+            Key::Start | Key::Button(0 | 1 | 3) => {
+                sfx::play(sound(d, "decide"));
+                self.open = false;
+                return PracticeAction::Close;
+            }
+            Key::Button(_) if kind == "retry" => {
                 sfx::play(sound(d, "decide"));
                 (self.chain, self.open) = (Chain::default(), false);
                 return PracticeAction::Close;
             }
-            Key::Start | Key::Button(_) if kind == "commands" => {
+            Key::Button(_) if kind == "commands" => {
                 sfx::play(sound(d, "decide"));
                 self.commands = Some(CommandList::default());
             }
-            Key::Start | Key::Button(_) => {
+            Key::Button(_) => {
                 let action = match kind {
                     "close" => PracticeAction::Close,
                     "select" => PracticeAction::Select,
@@ -4773,6 +4791,22 @@ struct Demo {
     lit: usize,
     select: bool,
     put_back: bool,
+    /// COMMAND LIST's move shown (the practice's states 4-8): the entry's own distance and poses.
+    list: bool,
+    /// The sides were put apart: the dummy does its pose's action (0x37D880).
+    placed: bool,
+}
+
+/// A training entry's pose (its +0xA and +0xC, 0x37DA08): the move and the turn off the opponent, in quarters.
+fn pose(kind: usize) -> (Option<usize>, f32) {
+    let quarter = |k: usize| [0.0, -1.0, 2.0, 1.0][k % 4] * std::f32::consts::FRAC_PI_2;
+    match kind {
+        1 => (Some(80), 0.0),
+        2..=4 => (None, quarter(kind - 1)),
+        5..=8 => (Some(214), quarter(kind - 5)),
+        9..=12 => (Some(228), quarter(kind - 9)),
+        _ => (None, 0.0),
+    }
 }
 
 /// COMBO TRAINING: the training entries of `body` with +8 set (0x37D0F8: at most 16).
@@ -4834,6 +4868,9 @@ impl Practice {
     /// demo ends. Not free after the wait, both are put back `distance` apart first (0x37D8C8: [`Self::put_back`]),
     /// unless one is in the air (0x37C168: the wait goes on). The side and its pad.
     pub fn combo_step(&mut self, d: &Data, select: bool, f: &tekken_sim::Fight) -> Option<(usize, tekken_sim::input::Pad)> {
+        if self.demo.list {
+            return self.show_step(d, f);
+        }
         self.bodies = [0, 1].map(|k| f.fighters.get(k).and_then(|x| x.character).unwrap_or(0).max(0) as usize);
         let select_new = select && !self.demo.select;
         self.demo.select = select;
@@ -4889,9 +4926,94 @@ impl Practice {
         }
     }
 
-    /// COMBO TRAINING's put-back this frame, once: the demo's side and `practice.combo.distance` (0x37D8C8).
-    pub fn put_back(&mut self, d: &Data) -> Option<(usize, f32)> {
-        std::mem::take(&mut self.demo.put_back).then(|| (self.demo.side, num(&d.raw["practice"]["combo"]["distance"])))
+    /// The put-back this frame, once (0x37D8C8): the demo's side, the distance and both poses: a shown move's entry's,
+    /// COMBO TRAINING's `practice.combo.distance`, both standing (0x37D848).
+    #[allow(clippy::type_complexity)]
+    pub fn put_back(&mut self, d: &Data) -> Option<(usize, f32, [(Option<usize>, f32); 2])> {
+        if !std::mem::take(&mut self.demo.put_back) {
+            return None;
+        }
+        self.demo.placed = true;
+        let e = self.demo_entry(d);
+        Some(match self.demo.list {
+            true => (0, num(&e[7]), [pose(int(&e[5])), pose(int(&e[6]))]),
+            false => (self.demo.side, num(&d.raw["practice"]["combo"]["distance"]), [pose(0); 2]),
+        })
+    }
+
+    fn demo_entry<'a>(&self, d: &'a Data) -> &'a Value {
+        &d.raw["command_list"]["lists"][self.bodies[self.demo.side]]["training"]["entries"][self.demo.entry]
+    }
+
+    /// What both hold while the player's side, put in its place, shows a move and no step plays (0x37A2FC, 0x37A370):
+    /// their poses' TRAINING DUMMY values (0x506D20; 13 nothing, lying too). And whether every hit on the dummy is a
+    /// counter hit (the entry's +0x10).
+    pub fn demo_pads(&self, d: &Data, f: &tekken_sim::Fight) -> Option<([tekken_sim::input::Pad; 2], bool)> {
+        if !self.demo.placed || self.demo.side != 0 || self.demo.state == 0 {
+            return None;
+        }
+        let e = self.demo_entry(d);
+        let pad = |side: usize| match int(&e[5 + side]) {
+            1 => practice_pad(2, f, side),
+            5..=12 => tekken_sim::input::Pad::default(),
+            13 => practice_pad(1, f, side),
+            _ => practice_pad(0, f, side),
+        };
+        Some(([pad(0), pad(1)], int(&e[8]) != 0))
+    }
+
+    /// COMMAND LIST's move being shown: the fight runs, the list is away, no key counts.
+    pub fn showing(&self) -> bool {
+        self.demo.list
+    }
+
+    /// Cross in COMMAND LIST (0x379B0C): the player shows the list's move, when its training entry has steps. The
+    /// frames before it: 30, but 0, 5 or 10 against some.
+    pub fn show_move(&mut self, d: &Data, f: &tekken_sim::Fight) -> bool {
+        self.bodies = [0, 1].map(|k| f.fighters.get(k).and_then(|x| x.character).unwrap_or(0).max(0) as usize);
+        let Some(entry) = self.commands.as_ref().map(|l| l.index) else { return false };
+        self.demo = Demo { state: 4, entry, select: self.demo.select, ..Demo::default() };
+        if int(&self.demo_entry(d)[0]) == 0 {
+            self.demo.state = 0;
+            return false;
+        }
+        let set = |k: usize| f.fighters[k].moveset.moveset_id.unwrap_or(-1);
+        self.demo.timer = match (set(0), set(1), entry) {
+            (5, 2, 118) => 0,
+            (5, 1, 118) => 30,
+            (_, 1 | 2, _) => 5,
+            (_, 8, _) => 10,
+            _ if matches!(self.bodies[1], 15 | 33) => 10,
+            _ => 30,
+        };
+        (self.demo.list, self.demo.put_back, self.open) = (true, true, false);
+        true
+    }
+
+    /// The shown move each frame (the practice's states 4-8): the wait, the entry's steps, the move's end (0x37B770: a
+    /// move that goes on into itself, a stance or lying, or one with flags +0x24 bits 6-7), 30 frames more, the list again.
+    fn show_step(&mut self, d: &Data, f: &tekken_sim::Fight) -> Option<(usize, tekken_sim::input::Pad)> {
+        match self.demo.state {
+            2 => return self.combo_pad(d, f.facing_right(0)),
+            3 => {
+                let p = &f.fighters[0];
+                if p.is_resting(&f.data) || p.current_move(&f.data).flags24.raw & 0xC0 != 0 {
+                    (self.demo.state, self.demo.timer) = (5, 30);
+                }
+            }
+            _ if self.demo.timer > 0 => self.demo.timer -= 1,
+            4 => {
+                let t = &d.raw["command_list"]["lists"][self.bodies[0]]["training"];
+                let first = &t["steps"][int(&self.demo_entry(d)[1])];
+                (self.demo.state, self.demo.left, self.demo.lit) = (2, int(&first[0]) as u32, int(&first[2]));
+                return self.combo_pad(d, f.facing_right(0));
+            }
+            _ => {
+                self.demo = Demo { select: self.demo.select, ..Demo::default() };
+                self.open = true;
+            }
+        }
+        None
     }
 
     /// The demo's step this frame (0x37C990): its pad while its frames last, then the next step's (its icons lit).
@@ -5187,7 +5309,8 @@ pub fn draw_chain(painter: &egui::Painter, v: &View, art: &Art, d: &Data, p: &Pr
     let ch = &p.chain;
     let time = |t: u32| [t / 3600, t / 60 % 60, t % 60 * 100 / 60];
     // COMBO TRAINING's demo: its entry's line, the keys lit as they go (not RANDOM's: 0x379F6C)
-    if p.mode == 3 && matches!(p.demo.state, 2 | 3) && !p.demo.random {
+    // (a shown move's from its wait on, 0x37B870)
+    if (p.demo.list || p.mode == 3 && matches!(p.demo.state, 2 | 3)) && !p.demo.random {
         training_lines(painter, v, art, d, p.bodies[p.demo.side], p.demo.entry, p.demo.lit);
     }
     match ch.state {
@@ -7695,7 +7818,7 @@ mod tests {
         assert_eq!(p.last_type(&d), 2, "the CPU's: and RANDOM");
         // the wait out: the put-back once (0x37D8C8)
         p.demo = Demo { side: 1, put_back: true, ..Demo::default() };
-        assert_eq!((p.put_back(&d), p.put_back(&d)), (Some((1, 0.0)), None));
+        assert_eq!((p.put_back(&d), p.put_back(&d)), (Some((1, 0.0, [(None, 0.0); 2])), None));
     }
 
     /// Practice's menu: MODE SELECT's left / right turn the modes, a row's left / right its values (round), CANCEL and
@@ -7713,7 +7836,15 @@ mod tests {
         p.key(&d, Key::Left);
         assert_eq!((p.mode, p.cpu(&d)), (1, Some(1)));
         assert_eq!(p.key(&d, Key::Up), PracticeAction::None);
-        assert!(p.key(&d, Key::Button(0)) == PracticeAction::Reset && !p.open);
+        // (cross takes a row, or steps its value; START and the other face buttons close from any)
+        assert!(p.key(&d, Key::Button(2)) == PracticeAction::Reset && !p.open);
+        for key in [Key::Start, Key::Button(0), Key::Button(1), Key::Button(3)] {
+            p.open(&d);
+            p.key(&d, Key::Down);
+            assert!(p.key(&d, key) == PracticeAction::Close && !p.open, "{key:?}");
+        }
+        (p.open, p.cursor) = (true, 0);
+        assert!(p.key(&d, Key::Button(2)) == PracticeAction::None && p.mode == 0 && p.open);
     }
 
     /// The main menu's rows slide a row's height in 4 a frame; no move while they slide (0x3BD2E0).

@@ -204,6 +204,8 @@ pub struct Scene {
     pub blob: Option<[u8; 3]>,
     /// Tekken Tag's arenas' background characters (stages.json `people`).
     pub people: Vec<Person>,
+    /// HIT ANALYSIS's lighting as last set: each slot's model record, on or off; none: never on.
+    pub analysed: std::cell::Cell<Option<[(usize, bool); 2]>>,
     /// And its lens flare (stages.json `flare`).
     pub flare: Option<Flare>,
     /// And its weather (stages.json `weather`: smoke, steam, wisps, beacons), a frame on each 60 Hz step.
@@ -689,6 +691,13 @@ fn seat_ttt(assets: &ok_pak_assets::Assets, roster: &menu::Roster, scene: &Scene
 /// A Tekken 4 fighter's vertices; `analysed` (HIT ANALYSIS) those the arena lights lit by the model's own lights instead.
 fn analysis_vertices(v: &[ok_pak_assets::SkinVertex], analysed: bool) -> Vec<SkinVertex> {
     let look = |l: [f32; 4]| if analysed && l[1] == 0.0 { [l[0], 5.0, 1.0, 0.0] } else { l };
+    v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: look(v.look) }).collect()
+}
+
+/// A Tekken Tag fighter's vertices; `analysed` (practice's HIT ANALYSIS) those the arena's lights light by the model's
+/// own instead.
+fn tag_analysis_vertices(v: &[ok_pak_assets::SkinVertex], analysed: bool) -> Vec<SkinVertex> {
+    let look = |l: [f32; 4]| if analysed && (l[1] == 0.0 || l[1] == 3.0) { [l[0], 5.0, 1.0, 0.0] } else { l };
     v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: look(v.look) }).collect()
 }
 
@@ -1312,6 +1321,7 @@ impl Scene {
             shadow,
             blob: None,
             people: vec![],
+            analysed: std::cell::Cell::new(None),
             flare: None,
             weather: None,
             wind: None,
@@ -3832,6 +3842,7 @@ impl App {
             if p.mode != 1 {
                 fight.bout.game.fight.fighters[1].guard_input = matches!(dummy, 5 | 11);
             }
+            fight.bout.game.fight.fighters[1].countered = p.counters(d);
             let f = &fight.bout.game.fight;
             pads[1] = match dummy {
                 _ if p.mode == 1 => Pad::default(),
@@ -3854,8 +3865,14 @@ impl App {
             if let Some((k, pad)) = play {
                 pads[k] = pad;
             }
-            if let Some((k, distance)) = p.put_back(d) {
-                fight.bout.game.put_apart(k, distance);
+            if let Some((k, distance, poses)) = p.put_back(d) {
+                fight.bout.game.put_apart(k, distance, poses);
+            }
+            let held = p.demo_pads(d, &fight.bout.game.fight);
+            if let Some((held, countered)) = held {
+                let dummy = &mut fight.bout.game.fight.fighters[1];
+                (dummy.guard_input, dummy.countered) = (false, countered);
+                pads = [play.map_or(held[0], |(_, pad)| pad), held[1]];
             }
         }
         // the practice dummy: its TRAINING DUMMY action, the second pad (CONTROLLER) or the CPU (VS CPU)
@@ -8056,9 +8073,24 @@ impl App {
         // Tekken Tag's practice: START (or Esc) opens its menu, which takes the keys while open
         if let (Some(p), Some(d)) = (fight.ttt_practice.as_mut(), self.roster.ttt.clone()) {
             // its COMMAND LIST: START or a face button back to the menu (0x379AA8)
+            if p.showing() {
+                return true;
+            }
             if let Some(list) = p.commands.as_mut() {
                 match key {
-                    Key::Start | Key::Button(_) | Key::Back => p.commands = None,
+                    // (cross: the fighter shows the move, 0x379B0C)
+                    Key::Button(2) => {
+                        if p.show_move(&d, &fight.bout.game.fight) {
+                            fight.bout.set_cpu(1, None);
+                        }
+                    }
+                    // (START: the menu closed too)
+                    Key::Start => {
+                        (p.commands, p.open) = (None, false);
+                        menu::sfx::play(ttt::sound(&d, "decide"));
+                        fight.bout.set_cpu(1, p.cpu(&d).filter(|_| p.mode == 1).map(|l| (l, 7)));
+                    }
+                    Key::Button(_) | Key::Back => p.commands = None,
                     _ => list.key(&d, ttt::command_body(&fight.bout, 0), key),
                 }
                 return true;
@@ -8424,6 +8456,21 @@ impl App {
                         place = glam::Mat4::from_scale(glam::Vec3::ZERO);
                     }
                     r.update_bones(model, &game.bodies[i].character.skin_matrices(&pose, place));
+                }
+                // Tekken Tag practice's HIT ANALYSIS (0x37BB70): each fighter's ambient light red, or green while it is
+                // free. (A tag brings in another model: each slot's as last set)
+                let analysis = fight.ttt_practice.as_ref().zip(self.roster.ttt.as_deref()).is_some_and(|(p, d)| p.analysis(d));
+                if cutscene.is_none() && (analysis || scene.analysed.get().is_some()) {
+                    let now: [(usize, bool); 2] = std::array::from_fn(|i| (game.bodies[i].model_record, analysis));
+                    for (i, model) in gpu_models.iter().take(2).enumerate() {
+                        if scene.analysed.get().is_none_or(|s| s[i] != now[i]) {
+                            r.update_vertices(model, 0, &tag_analysis_vertices(&game.bodies[i].character.vertices, analysis));
+                        }
+                        let free = game.fight.fighters[i].free(&game.fight.data);
+                        let ambient = if free { glam::Vec3::Y } else { glam::Vec3::X } * (255.0 / 128.0);
+                        r.set_model_light(model, scene.light.filter(|_| analysis).map(|l| kumite_sdk::gpu::StageLight { ambient, ..l }));
+                    }
+                    scene.analysed.set(Some(now));
                 }
                 // Force: the player, the target and the other soldier (hidden out of play, blinking dying)
                 if let (Some(cache), None) = (scene.force_models.as_ref(), cutscene) {
@@ -9707,7 +9754,9 @@ impl App {
                             let hud_view = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { view };
                             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("practice"))).with_clip_rect(hud_view.clip());
                             let name = f.setup.as_ref().and_then(|s| roster.characters.get(s.players[0].0)).map_or("", |c| c.name.as_str());
-                            if let Some(list) = p.commands.as_ref() {
+                            if p.showing() {
+                                ttt::draw_chain(&painter, &view, art, d, p, ttt::command_body(&f.bout, 0), name);
+                            } else if let Some(list) = p.commands.as_ref() {
                                 ttt::draw_command_list(&painter, &view, art, d, list, 0, ttt::command_body(&f.bout, 0), true);
                             } else if p.open {
                                 ttt::draw_practice(&painter, &view, art, d, p);

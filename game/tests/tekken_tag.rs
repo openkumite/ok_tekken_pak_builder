@@ -2312,6 +2312,100 @@ fn throws_guards_and_heals_in_a_team() {
     assert_eq!((heal(50), heal(4)), (10, 4));
 }
 
+/// Practice's two switches: COUNTER ATTACKS makes a hit on a resting dummy a counter hit (12 / 10 of its damage and
+/// 3 / 10 more, 0x3724DC), and HIT ANALYSIS tells when a fighter takes a command (0x37E670).
+#[test]
+fn practice_counters_and_the_freeze_period() {
+    let Some(a) = assets() else { return };
+    let start = tag_bout(&a, LAW);
+    let jab = |countered: bool| {
+        let mut b = start.clone();
+        let (mut hit, mut free) = (None, Vec::new());
+        // (Lei walks in: no guard)
+        for (k, p1) in parse_script("f*40,1,n*60").unwrap().into_iter().enumerate() {
+            b.game.fight.fighters[1].countered = countered;
+            b.step([p1, parse_script(if k < 60 { "b" } else { "n" }).unwrap()[0]]);
+            hit = hit.or(b.game.fight.hits.first().map(|h| (h.damage, h.counter)));
+            let f = &b.game.fight.fighters[0];
+            free.push((f.alias, f.frame, f.free(&b.game.fight.data), b.game.fight.fighters[1].free(&b.game.fight.data)));
+        }
+        (hit.expect("the jab lands"), free)
+    };
+    let ((plain, false), free) = jab(false) else { panic!("no counter hit") };
+    assert_eq!(jab(true).0, (plain * 12 / 10 + plain * 3 / 10, true));
+    assert!(free[0].2, "walking");
+    assert!(free.iter().any(|f| f.0 == JAB && !f.2), "the jab's start holds him");
+    assert!(free.iter().any(|f| !f.3), "the struck one is held");
+    assert!(free.last().is_some_and(|f| f.2 && f.3), "both free at the end");
+}
+
+/// Practice's COMMAND LIST: cross has the player show the move (0x379B0C), from its training entry's distance and
+/// poses, and the list comes back; the moves whose entries name their aliases (+0x22) come out as those. (`OK_ALL`:
+/// everybody's; there Devil's Heaven's Door, a throw out of a launching hit, is the one that does not.)
+#[test]
+fn practice_shows_every_listed_move() {
+    use tekken_pak::ttt::{CommandList, Practice};
+    let Some(a) = assets() else { return };
+    let Some(d) = tekken_pak::menu::Roster::load(&a.root.join("gamedata")).ttt else { return };
+    let roster: serde_json::Value = tekken_sim::data::load(&a.root.join("gamedata/roster.json")).unwrap();
+    let all = std::env::var_os("OK_ALL").is_some();
+    let mut models = vec![PAUL, LAW, LEI, JIN];
+    if all {
+        let index: serde_json::Value = tekken_sim::data::load(&a.root.join("gamedata/movesets/index.json")).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        let first = index["models"].as_array().unwrap().iter().filter(|m| m["body"].as_u64().is_some_and(|b| b < 34 && seen.insert(b)));
+        models = first.map(|m| m["model"].as_u64().unwrap() as usize).collect();
+    }
+    let (mut named, mut wrong) = (0, Vec::new());
+    for model in models {
+        let mut b = Bout::new(Game::load(&a, [model, LEI]).unwrap(), tekken::ai_data(&a).unwrap(), 2, false).free_fight();
+        while b.phase != Phase::Fight {
+            b.step([Pad::default(); 2]);
+        }
+        let body = b.game.fight.fighters[0].character.unwrap() as usize;
+        let list = &roster["front_end"]["command_list"]["lists"][body];
+        let mut p = Practice::new(&d);
+        p.commands = Some(CommandList::default());
+        for m in 0..list["moves"].as_array().unwrap().len() {
+            let shown = p.show_move(&d, &b.game.fight);
+            let e = &list["training"]["entries"][m];
+            assert_eq!(shown, e[0] != 0, "body {body} move {m}");
+            let aliases: Vec<u64> = (17..33).filter_map(|k| e[k].as_u64()).filter(|&x| x != 0).collect();
+            let (mut frames, mut seen) = (0, Vec::new());
+            while p.showing() {
+                let play = p.combo_step(&d, false, &b.game.fight);
+                if let Some((k, distance, poses)) = p.put_back(&d) {
+                    b.game.put_apart(k, distance, poses);
+                }
+                let mut pads = [Pad::default(); 2];
+                if let Some((held, countered)) = p.demo_pads(&d, &b.game.fight) {
+                    let dummy = &mut b.game.fight.fighters[1];
+                    (dummy.guard_input, dummy.countered) = (false, countered);
+                    pads = [play.map_or(held[0], |(_, pad)| pad), held[1]];
+                }
+                b.step(pads);
+                for f in &mut b.game.fight.fighters {
+                    f.health = f.health.max(100);
+                }
+                seen.push(b.game.fight.fighters[0].alias as u64);
+                frames += 1;
+                assert!(frames < 2500, "body {body} move {m} never ends");
+            }
+            if shown && !aliases.is_empty() {
+                named += 1;
+                if !aliases.iter().any(|x| seen.contains(x)) {
+                    seen.dedup();
+                    eprintln!("body {body} move {m}: {seen:?}, not {aliases:?}");
+                    wrong.push((body, m));
+                }
+            }
+            p.commands.as_mut().unwrap().key(&d, body, tekken_pak::menu::Key::Down);
+        }
+    }
+    assert!(named > 30, "{named}");
+    assert!(wrong.is_empty() || all && wrong == [(29, 20)], "{wrong:?}");
+}
+
 #[test]
 fn a_team_loses_when_its_member_falls() {
     let Some(a) = assets() else { return };
