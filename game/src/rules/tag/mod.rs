@@ -94,7 +94,7 @@ pub struct TagGame {
 impl TagGame {
     pub fn load(assets: &Assets, slots: [Slot; 4], teams: Vec<usize>, ai_data: Arc<AiData>, rounds_to_win: u32) -> Result<Self> {
         let gd = assets.root.join("gamedata");
-        let data = Arc::new(GameData::load(&gd)?);
+        let data = tekken_sim::data::kept(&gd, || GameData::load(&gd))?;
         let actors: Vec<Actor> = slots.iter().map(|s| Actor::load(assets, s.record)).collect::<Result<_>>()?;
         let sets: [Arc<tekken_sim::data::Moveset>; 4] = std::array::from_fn(|i| actors[i].moveset.clone());
         let camera_data = Arc::new(CameraData::load(&gd.join("camera.json"))?);

@@ -3,7 +3,10 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::path::Path;
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// How many moves a moveset file has (its moves skipped over, not built).
 pub fn move_count(path: &Path) -> Result<usize> {
@@ -12,6 +15,28 @@ pub fn move_count(path: &Path) -> Result<usize> {
         moves: Vec<serde::de::IgnoredAny>,
     }
     Ok(load::<Count>(path)?.moves.len())
+}
+
+type Kept = HashMap<(PathBuf, TypeId), Arc<dyn Any + Send + Sync>>;
+
+/// What `make` makes of the file at `path`, once: the game's tables do not change while it runs, and every fight asks
+/// for the same ones (Tekken Tag's are 30 MB of JSON).
+pub fn kept<T: Any + Send + Sync>(path: &Path, make: impl FnOnce() -> Result<T>) -> Result<Arc<T>> {
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let key = (path.to_path_buf(), TypeId::of::<T>());
+    // (not held while it is made: that may ask for others)
+    let had = KEPT.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|k| k.get(&key).cloned());
+    if let Some(had) = had.and_then(|v| v.downcast().ok()) {
+        return Ok(had);
+    }
+    let made = Arc::new(make()?);
+    KEPT.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(key, made.clone());
+    Ok(made)
+}
+
+/// [`kept`]: the JSON itself.
+pub fn json(path: &Path) -> Result<Arc<serde_json::Value>> {
+    kept(path, || load(path))
 }
 
 pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -130,12 +155,19 @@ pub struct Move {
     pub air_drift: i32,
     /// First and last active frame (0, 0 = no attack).
     pub active: [u32; 2],
-    #[serde(default)]
+    #[serde(default, deserialize_with = "none_below_zero")]
     pub hitstop: u32,
     /// Tekken Tag's record +0x2F: the air reaction this move's juggle hits take (8-43; 0 none, and in Tekken 3).
     #[serde(default, alias = "byte_2F")]
     pub air_reaction: usize,
+    #[serde(default)]
     pub reaction: Reaction,
+    /// Tekken Tag's motion number (`dialect.rs` makes the family tag of it; another game's is no number: 0).
+    #[serde(default, deserialize_with = "plain_number")]
+    pub motion: i32,
+    /// Tekken Tag's hit chain: its first record (`dialect.rs` makes the reaction of it).
+    #[serde(default)]
+    pub hit: usize,
     #[serde(default)]
     pub attack: Option<Attack>,
     #[serde(default)]
@@ -160,6 +192,25 @@ pub struct Move {
     /// Tekken 2's timers this move starts (its +0x12 bits 0x20 / 0x40: +0xBA, +0xBC), in frames, 0 none.
     #[serde(default)]
     pub timers: [u32; 2],
+}
+
+/// A number, 0 for anything else.
+fn plain_number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<i32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Any {
+        Number(i32),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Any::deserialize(d)? {
+        Any::Number(n) => n,
+        Any::Other(_) => 0,
+    })
+}
+
+/// (a signed byte on Tekken Tag's disc; one move's is negative)
+fn none_below_zero<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    i64::deserialize(d).map(|v| v.clamp(0, i64::from(u32::MAX)) as u32)
 }
 
 /// One sound-list entry: `type << 12 | index`.
@@ -220,6 +271,12 @@ pub struct Reaction {
     pub table: String,
 }
 
+impl Default for Reaction {
+    fn default() -> Self {
+        Self { index: usize::MAX, table: String::new() }
+    }
+}
+
 impl Reaction {
     pub fn is_throw(&self) -> bool {
         self.table == "throw_victims"
@@ -270,6 +327,12 @@ pub struct Attack {
 #[derive(Clone, Debug, Deserialize)]
 pub struct AttackBones {
     pub end0: u32,
+    #[serde(default)]
+    pub start0: u32,
+    #[serde(default)]
+    pub end1: u32,
+    #[serde(default)]
+    pub start1: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -22,6 +22,7 @@ mod commands;
 mod debug;
 mod embu_stage;
 mod files;
+mod floorcells;
 mod forcerun;
 pub mod gamepad;
 mod grid;
@@ -159,6 +160,9 @@ pub struct Scene {
     pub floor_levels: Option<ok_pak_assets::FloorLevels>,
     pub fog: Option<([f32; 3], [f32; 3])>,
     pub statics: Vec<StaticMesh>,
+    /// A Tekken Tag arena's floor meshes' cells, and its still scenery's boxes: what a picture leaves out ([`floorcells`]).
+    floor_parts: Vec<floorcells::Part>,
+    sky_parts: Vec<Option<floorcells::Part>>,
     pub models: Vec<SkinnedModel>,
     /// Force: the actors' GPU models by (actor, model record), made as bodies come in.
     pub force_models: Option<std::collections::HashMap<(usize, usize), SkinnedModel>>,
@@ -1053,6 +1057,7 @@ struct App {
     frames: u64,
     /// Logic steps since launch (the demo clock).
     logic_steps: u64,
+    sight: floorcells::Sights,
     /// The match being recorded as a replay (its inputs are its bout's tape): what made it.
     replay_rec: Option<ReplayRec>,
     /// A replay about to load: `load` builds its match from the replay's parameters, not the mode's.
@@ -1278,6 +1283,8 @@ impl Scene {
             fog: None,
             floor_period: None,
             statics: vec![],
+            floor_parts: vec![],
+            sky_parts: vec![],
             models: vec![],
             force_models: None,
             bench: vec![],
@@ -1571,19 +1578,22 @@ impl Scene {
     /// place: the arena follows the fighters, and its people with it, as PCSX2 shows them far out). Those farther than
     /// `hud`'s depth (eye, forward, metres) are drawn behind the HUD, the others over it. In a fight (`cut`: the eye,
     /// the way it looks and [`crate::rules::people_cut`]) one whose box's corners are all nearer than the cut is hidden
-    /// (0x34B3F8 on its eight corners from 0x3D9BE8).
-    pub fn place_people(&self, r: &Renderer, arena: glam::Vec3, hud: Option<(glam::Vec3, glam::Vec3, f32)>, cut: Option<(glam::Vec3, glam::Vec3, f32)>) {
+    /// (0x34B3F8 on its eight corners from 0x3D9BE8). Nor is one posed or drawn out of the `view`.
+    pub fn place_people(&self, r: &Renderer, arena: glam::Vec3, hud: Option<(glam::Vec3, glam::Vec3, f32)>, cut: Option<(glam::Vec3, glam::Vec3, f32)>, view: &floorcells::Crowd) {
         for p in &self.people {
             let (Some((_, _, at, heading)), Some((_, ch, model, _, [lo, hi]))) = (p.walker.now(), p.body()) else { continue };
             // shortcut: a person is behind or before the HUD as a whole, by its root (the PS2 tests each pixel), upgrade
             // with a depth-tested 2D
             model.set_early(hud.is_none_or(|(eye, forward, d)| (at + arena - eye).dot(forward) > d));
             let place = glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(heading.to_radians()), at + arena);
-            let corners = (0..8).map(|k| glam::Vec3::select(glam::BVec3::new(k & 1 != 0, k & 2 != 0, k & 4 != 0), *hi, *lo));
+            let corners: [glam::Vec3; 8] = std::array::from_fn(|k| place.transform_point3(glam::Vec3::select(glam::BVec3::new(k & 1 != 0, k & 2 != 0, k & 4 != 0), *hi, *lo)));
             // (a Tekken 4 arena, whose eye may stand among its crowd: a person any of whose box stands nearer, our rule)
             let t4 = self.walls.as_ref().is_some_and(|w| !w.segments.is_empty());
-            let mut near = corners.map(|c| place.transform_point3(c)).map(|c| cut.is_some_and(|(eye, forward, d)| (c - eye).dot(forward) < d));
-            p.hidden.set(if t4 { near.any(|n| n) } else { near.all(|n| n) });
+            let mut near = corners.iter().map(|&c| cut.is_some_and(|(eye, forward, d)| (c - eye).dot(forward) < d));
+            p.hidden.set(if t4 { near.any(|n| n) } else { near.all(|n| n) } || !view.shows(&corners));
+            if p.hidden.get() {
+                continue;
+            }
             let Some((mut pose, _)) = p.posed(arena, t4) else { continue };
             if let (Some(axes), Some([spine, head])) = (p.walker.head(), p.neck()) {
                 let at = pose[head].w_axis;
@@ -2452,7 +2462,18 @@ impl SceneSource<'_> {
                 let blank = |m: &ok_pak_assets::Mesh| practice && stage == 8 && m.blend > 0 && st.textures.get(m.texture).is_some_and(|t| (t.width, t.height) == (1024, 256));
                 // (an arcade stage's helicopter, `ko_flight_K`, behind the floor and the stage)
                 let heli = |m: &ok_pak_assets::Mesh| matches!(&m.motion, Some(ok_pak_assets::Motion::Track(c)) if c.first().is_some_and(|j| j.name.starts_with("ko_flight_")));
-                let mesh = |m: &ok_pak_assets::Mesh| r.sorted_mesh(&conv(m), if blank(m) { &[0, 0, 0] } else { &m.indices }, tex[m.texture].clone());
+                // (a Tekken Tag arena's scenery has its depth and the PS2's own order: its triangles are not sorted, which
+                // took the CPU longer than the fight. Nor what moves, but only the sorted ones come out of hiding by moving)
+                let tag = st.floor_levels.is_some();
+                let mesh = |m: &ok_pak_assets::Mesh| {
+                    let indices: &[u32] = if blank(m) { &[0, 0, 0] } else { &m.indices };
+                    let make = if tag && m.motion.is_none() { Renderer::static_mesh } else { Renderer::sorted_mesh };
+                    make(r, &conv(m), indices, tex[m.texture].clone())
+                };
+                if tag {
+                    scene.floor_parts = st.meshes.iter().map(|m| floorcells::Part::new(&conv(m))).collect();
+                    scene.sky_parts = st.sky.iter().map(|m| m.motion.is_none().then(|| floorcells::Part::new(&conv(m)))).collect();
+                }
                 scene.sky = (st.sky.iter()).map(|m| mesh(m).blended(m.blend).first(heli(m)).ordered(ttt::t4_file(stage).is_some())).collect();
                 // (a Tekken 4 arena's floors as drawn (`Stage::ground`, what the feet stand on) take the fighters' shadows,
                 // on every arena alike, drawn again only as the shadows' darkening: the solid ones (6) first, their depth
@@ -2714,10 +2735,8 @@ impl SceneSource<'_> {
         if ttt::t4_file(stage).is_some() {
             return ttt::t4_entry(&self.assets.root, stage);
         }
-        let mut json: serde_json::Value = kumite_fs::read(&self.assets.root.join("gamedata/stages.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())?;
-        let list = json["stages"].as_array_mut()?;
-        let k = list.iter().position(|s| s["id"].as_u64() == Some(stage as u64))?;
-        Some(list.swap_remove(k))
+        let json = tekken_sim::data::json(&self.assets.root.join("gamedata/stages.json")).ok()?;
+        json["stages"].as_array()?.iter().find(|s| s["id"].as_u64() == Some(stage as u64)).cloned()
     }
 
     /// Stage `stage`'s lens flare (stages.json `flare`), when it has one.
@@ -8733,7 +8752,8 @@ impl App {
             s.arena = glam::Vec3::new(cam.sky.w_axis.x, 0.0, cam.sky.w_axis.z);
             s.eye = cam.eye - s.arena;
             s.view_proj = cam.projection(r.aspect()) * cam.view() * glam::Mat4::from_translation(s.arena);
-            s.place_people(r, s.arena, hud, people_cut);
+            let before = self.sight.before(self.logic_steps, &cam);
+            s.place_people(r, s.arena, hud, people_cut, &floorcells::Crowd::new(&cam, before.as_ref(), r.aspect()));
             // (what a Tekken 4 node's ghost fade sees: the hips, 0x2C75D0; another game's fighters' 1 m over the root)
             // (the breakable objects' nodes hidden now: Tekken 4's fight's scripts)
             match (self.fight.as_ref(), self.t4.as_ref()) {
@@ -9093,6 +9113,20 @@ impl App {
         // what the replays' list asked for (a click), and the video's options and panel
         let mut browser_action = None;
         let mut dialog_action = None;
+        // (a Tekken Tag arena's: what this camera cannot see is not sent)
+        let (mut sky, mut statics) = (sky, statics);
+        if let (Some(s), Some(levels)) = (self.scene.as_ref(), &cam.floor_levels) {
+            let before = self.sight.before(self.logic_steps, &cam);
+            if statics.len() == s.floor_parts.len() {
+                let shown = floorcells::floor(&cam, before.as_ref(), levels, r.aspect(), &s.floor_parts);
+                statics = statics.into_iter().zip(shown).filter_map(|(m, on)| on.then_some(m)).collect();
+            }
+            if sky.len() >= s.sky_parts.len() {
+                // (the meshes behind them, a ball or a prop put in, are always sent)
+                let shown = floorcells::scenery(&cam, before.as_ref(), r.aspect(), &s.sky_parts).into_iter().chain(std::iter::repeat(true));
+                sky = sky.into_iter().zip(shown).filter_map(|(m, on)| on.then_some(m)).collect();
+            }
+        }
         let result = match self.egui.as_mut() {
             Some(egui) => {
                 if self.art.is_none() {
@@ -9530,6 +9564,7 @@ impl App {
                             (info.stage, info.under[0]) = (None, hud::Under::Push);
                             hud.draw_with(ctx, art, &f.bout, &info, wide_hud, &|_, _| {});
                         }
+                        art.wide.set(wide_hud);
                         screen.draw(ctx, art, roster);
                     } else if let Some(cs) = fight.and_then(|f| f.cutscene.as_ref()) {
                         // the scene has no HUD; its white fade adds over the picture
@@ -9583,10 +9618,10 @@ impl App {
                         let view = art::Screen::fit(ctx.content_rect());
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("tag_continue")));
                         if let Some(c) = t.cont {
-                            Art::shade(&painter, &view, [0.0, 0.0, art::SCREEN_W, art::SCREEN_H], [egui::Color32::from_black_alpha(140); 4]);
+                            painter.rect_filled(ctx.content_rect(), 0.0, egui::Color32::from_black_alpha(140));
                             art.text(&painter, &view, 2, 9, 63.0, 200.0, &roster.ui.continue_text.replace("%d", &c.div_ceil(menu::CONTINUE_STEP).to_string()), egui::Color32::WHITE);
                         } else if t.game_over.is_some() {
-                            Art::shade(&painter, &view, [0.0, 0.0, art::SCREEN_W, art::SCREEN_H], [egui::Color32::from_black_alpha(140); 4]);
+                            painter.rect_filled(ctx.content_rect(), 0.0, egui::Color32::from_black_alpha(140));
                             art.text(&painter, &view, 2, 1, 85.0, 200.0, &roster.ui.game_over, egui::Color32::WHITE);
                         }
                     } else if let Some(f) = fight {

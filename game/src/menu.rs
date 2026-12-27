@@ -1852,7 +1852,8 @@ impl Screen {
             painter.rect_filled(window, 0.0, Color32::BLACK);
         }
         let v = View::fit(window);
-        let painter = painter.with_clip_rect(v.rect);
+        // (Tekken Tag's screens go on across a wider window: SCREEN 4:3 keeps them the PS2's)
+        let painter = if roster.ttt.is_some() && art.wide.get() { painter } else { painter.with_clip_rect(v.rect) };
         match self {
             Screen::Title { frame, .. } => draw_title(&painter, &v, art, roster, *frame),
             Screen::Presents { frame, .. } => draw_presents(&painter, &v, art, *frame),
@@ -2865,8 +2866,16 @@ mod tests {
     #[test]
     fn every_graphics_row_changes_and_is_saved() {
         use kumite_settings::graphics::{Display, Gpu, Look};
-        let display =
-            Display { screen: Some([1920, 1080]), room: Some([1920, 984]), scale_factor: 1.0, modes: vec![[1280, 720], [1920, 1080]], max_texture: 16384, gpu: Gpu::Discrete, browser: false };
+        let display = Display {
+            screen: Some([1920, 1080]),
+            room: Some([1920, 984]),
+            scale_factor: 1.0,
+            modes: vec![[1280, 720], [1920, 1080]],
+            max_texture: 16384,
+            gpu: Gpu::Discrete,
+            browser: false,
+            phone: false,
+        };
         for row in 0..13 {
             let mut m = GraphicsMenu::new(display.defaults(), display.clone(), 1);
             m.cursor = row;
