@@ -159,15 +159,16 @@ impl Animations for FighterAnims<'_> {
         }
         // (Tekken 3's in its own axes; a Tekken 3 body in Tekken Tag, its joints turned to Tekken Tag's, takes its
         // clip's turns below, as it is drawn)
-        if let Some(c) = channels(clip, frame as usize).filter(|_| self.own.bones.is_empty()) {
-            return (self.own.character.slots.len() == 18).then(|| t3pose::locals(c));
+        if let Some(c) = channels(clip, frame as usize).filter(|_| self.own.bones.is_empty() && self.own.character.slots.len() == 18) {
+            return Some(t3pose::locals(c));
         }
         let mut turns = [[0; 9]; 18];
         for (t, &n) in turns.iter_mut().zip(&self.own.slots) {
             let node = nodes.get(n)?;
             let j = if partner { src.character.nodes.iter().position(|o| o.name == node.name) } else { Some(n) };
             let r = j.and_then(|j| clip.rotations.get(j)?.as_ref()).and_then(|v| v.get((frame as usize).min(v.len().saturating_sub(1)))).copied().unwrap_or(node.rotation);
-            let c = Mat3::from_quat(r).to_cols_array_2d();
+            let r = Mat3::from_quat(r);
+            let c = if t3_axes(self.own) { flip(r) } else { r }.to_cols_array_2d();
             *t = std::array::from_fn(|k| fixed(c[k % 3][k / 3]) as i16);
         }
         (self.own.slots.len() >= 18).then_some(turns)
@@ -2938,16 +2939,16 @@ pub fn shown_pose(body: &Body, other: &Body, shown: &Snapshot) -> (Vec<Mat4>, Ma
     // glTF's axes: y and z turned over)
     let t3 = shown.clip.filter(|_| body.bones.is_empty() && body.character.slots.len() == 18).and_then(|(clip, frame)| channels(owner.clips.get(clip)?, frame));
     if let Some(c) = t3 {
-        let flip = Mat3::from_diagonal(Vec3::new(1.0, -1.0, -1.0));
         let turns = shown.ease.map_or_else(|| t3pose::locals(c), |e| e.0);
         for (t, &n) in turns.iter().zip(&body.slots).skip(1) {
-            head::set_local(&body.character.nodes, &mut pose, n, flip * turn_mat(t) * flip);
+            head::set_local(&body.character.nodes, &mut pose, n, flip(turn_mat(t)));
         }
     }
     if let Some((turns, lift)) = shown.ease {
         // (the slots past the hips take the eased turns, rows of 4096; the body rises by the eased height)
         for (t, &n) in turns.iter().zip(&body.slots).skip(1).filter(|_| t3.is_none()) {
-            head::set_local(&body.character.nodes, &mut pose, n, turn_mat(t));
+            let r = turn_mat(t);
+            head::set_local(&body.character.nodes, &mut pose, n, if t3_axes(body) { flip(r) } else { r });
         }
         for m in &mut pose {
             *m = Mat4::from_translation(Vec3::Y * lift / UNITS) * *m;
@@ -2987,6 +2988,19 @@ fn sized_root(clip: &ok_pak_assets::Clip, frame: usize, size: i32) -> Option<Vec
     let c = channels(clip, frame)?;
     let s = |k: usize| ((i32::from(c[k]) * size) >> 12) as i16 as f32;
     Some(Vec3::new(s(0), -s(1), -s(2)))
+}
+
+/// Whether a body's eased turns are in the PS1's axes: a body in Tekken 3, whose own clips carry their channels
+/// ([`t3pose::locals`]). A clip without them (a Tekken 2 fighter's file, a Tekken 2 throw on a Tekken 3 victim) has its
+/// turns brought from glTF's axes to these, so that the two ease into each other.
+fn t3_axes(body: &Body) -> bool {
+    body.bones.is_empty()
+}
+
+/// A turn between glTF's axes and the PS1's (y and z turned over).
+fn flip(r: Mat3) -> Mat3 {
+    let f = Mat3::from_diagonal(Vec3::new(1.0, -1.0, -1.0));
+    f * r * f
 }
 
 /// A slot's turn (rows, 4096 = 1) as a matrix.

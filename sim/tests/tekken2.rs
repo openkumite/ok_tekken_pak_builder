@@ -242,3 +242,47 @@ fn motion_inputs_and_chain_throws() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(inputs > 20 && throws > 10 && chains > 5);
 }
+
+/// An attack done with the back turned turns the fighter round to the opponent (Tekken 2's transitions 0x0F..=0x11),
+/// and the parts of a move that share its motion go on where the last one was instead of starting it again (0x06).
+#[test]
+fn back_turned_attacks_turn_round_and_parts_go_on() {
+    let Some((gd, sets)) = sets() else { return };
+    let (mut turned, mut parts, mut on, mut wrong) = (0, 0, 0, Vec::new());
+    for (name, set) in &sets {
+        let aliases = set.aliases.as_ref().unwrap();
+        let own = |a: usize| aliases.get(a).filter(|x| x.bank == tekken_sim::data::Bank::Own).and_then(|x| x.index).map(|m| &set.moves[m]);
+        let stance = own(set.fixed.neutral).unwrap();
+        let back = list(set, stance.cancel_start).filter(|e| e.cond == 0x24 && e.transition & 0x80 != 0 && e.dest >= 0x1000 && e.kind == CancelKind::Command);
+        for (e, to) in back.filter_map(|e| Some((e, own(e.dest)?))).filter(|(e, m)| m.active[0] > 1 || e.transition == 0x90) {
+            let mut ring = Ring::new(&gd, set, 1500.0);
+            let f = &mut ring.fight.fighters[0];
+            (f.yaw, f.root_yaw) = (f.yaw + std::f32::consts::PI, f.root_yaw + std::f32::consts::PI);
+            let (start, place) = (f.yaw, f.position);
+            if !ring.input(e, 0, 3).contains(&e.dest) {
+                continue; // (another entry of the same input comes first)
+            }
+            turned += usize::from(to.active[0] > 1);
+            let by = (ring.fight.fighters[0].yaw - start).cos();
+            if to.active[0] > 1 && by > 0.0 {
+                wrong.push(format!("{name}: {:x} with the back turned -> {:x} stays turned away", e.cmd, e.dest));
+            }
+            // (nor is it thrown back: Tekken 3's 0x10 also jumps to the opponent, within a window these do not have)
+            ring.wait(3);
+            let shift = ring.fight.fighters[0].position.distance(place);
+            if shift > 200.0 {
+                wrong.push(format!("{name}: {:x} with the back turned -> {:x} goes {shift:.0} at once", e.cmd, e.dest));
+            }
+        }
+        // (a kick done again starts again, as an attack does: 0x0C, 0x0E)
+        for m in set.moves.iter().filter(|m| m.anim.starts_with("t2")) {
+            for e in list(set, m.cancel_start).filter(|e| own(e.dest).is_some_and(|to| to.anim == m.anim) && !matches!(e.transition, 0xC | 0xE)) {
+                parts += 1;
+                on += usize::from(matches!(e.transition & 0x3F, 0x02 | 0x08 | 0x11 | 0x14 | 0x15));
+            }
+        }
+    }
+    eprintln!("{turned} back-turned attacks, {on} of {parts} parts go on");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(turned > 50 && parts > 500 && on * 5 > parts * 4);
+}
