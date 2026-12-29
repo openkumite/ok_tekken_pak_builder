@@ -791,6 +791,8 @@ pub struct Game {
     /// round state 2), not for Force's CPU soldiers (`head_off`, actor +0xC9).
     pub heads: [head::HeadLook; 2],
     pub head_live: bool,
+    /// Where the head of a fighter of another game is (metres), for fighter 0 to look at.
+    foreign_head: Option<Vec3>,
     pub head_off: [bool; 2],
     /// Tekken Tag's look instead (bodies with bone slots; 0x351E98, drawn only): per side.
     pub looks: [head::TagLook; 2],
@@ -1381,6 +1383,7 @@ impl Game {
             heads: Default::default(),
             looks: Default::default(),
             head_live: false,
+            foreign_head: None,
             head_off: [false; 2],
             faces: Default::default(),
             hands: Default::default(),
@@ -2085,6 +2088,7 @@ impl Game {
         self.fight.fighters[1].offset = Vec3::ZERO;
         self.fight.fighters[1].yaw = other.forward.x.atan2(other.forward.z);
         self.fight.fighters[1].root_yaw = self.fight.fighters[1].yaw;
+        self.foreign_head = other.head;
         let [b0, b1] = &self.bodies;
         let anim = FighterAnims { own: b0, other: b1, springs: &self.springs[0], flap: self.flaps[0] };
         self.fight.crossover_step(pad, other, &anim);
@@ -2116,6 +2120,7 @@ impl Game {
                 *pad = Pad::default();
             }
         }
+        self.foreign_head = None;
         let spheres = self.spheres();
         let [b0, b1] = &self.bodies;
         let a0 = FighterAnims { own: b0, other: b1, springs: &self.springs[0], flap: self.flaps[0] };
@@ -2702,6 +2707,7 @@ impl Game {
             (at(b.torso), at(b.chest))
         };
         for i in 0..2 {
+            let foreign = self.foreign_head.filter(|_| i == 0);
             let gd = &self.fight.data;
             let f = &self.fight.fighters[i];
             let m = f.current_move(gd);
@@ -2717,8 +2723,10 @@ impl Game {
                     let (mut pose, place) = self.pose_animated(i);
                     head::split_neck(nodes, &mut pose);
                     let w: Vec<Mat4> = pose.iter().map(|m| place * *m).collect();
-                    let (o, o_place) = self.pose_animated(1 - i);
-                    let target = o_place.transform_point3(o[self.bodies[1 - i].chest].w_axis.truncate());
+                    let target = foreign.unwrap_or_else(|| {
+                        let (o, o_place) = self.pose_animated(1 - i);
+                        o_place.transform_point3(o[self.bodies[1 - i].chest].w_axis.truncate())
+                    });
                     self.looks[i].step(on, &w, target);
                 }
                 continue;
@@ -2730,7 +2738,7 @@ impl Game {
                 let rot = |m: Mat4| c * Mat3::from_mat4(m) * c;
                 let pos = |m: Mat4| c * m.w_axis.truncate() * UNITS;
                 let chest = rot(torso);
-                head::Frame { chest, head: pos(head), head_local: chest.transpose() * rot(head), target: (pos(o_torso) + pos(o_head)) / 2.0, no_yaw }
+                head::Frame { chest, head: pos(head), head_local: chest.transpose() * rot(head), target: foreign.map_or((pos(o_torso) + pos(o_head)) / 2.0, |h| c * h * UNITS), no_yaw }
             };
             let mut h = self.heads[i];
             h.step(on, frame);
