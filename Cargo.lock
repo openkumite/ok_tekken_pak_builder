@@ -3307,6 +3307,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ok_tekken1_converter"
+version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_tekken1_converter?branch=main#6a6d6b8b4c8ceb044ce5f8a9f27523135a8ae03f"
+dependencies = [
+ "anyhow",
+ "libm",
+ "ok_converter_common",
+ "png",
+ "serde_json",
+]
+
+[[package]]
 name = "ok_tekken2_converter"
 version = "0.3.0"
 source = "git+https://github.com/openkumite/ok_tekken2_converter?branch=main#454d442882dc94739a92e1592fae8665580dc4f5"
@@ -3371,7 +3383,9 @@ dependencies = [
  "kumite_pak",
  "ok_converter_common",
  "ok_hl_cs_converter",
+ "ok_pak_assets",
  "ok_pak_common",
+ "ok_tekken1_converter",
  "ok_tekken2_converter",
  "ok_tekken3_arcade_converter",
  "ok_tekken3_converter",

@@ -632,15 +632,22 @@ pub struct Roster {
     pub ball_first: Option<usize>,
     /// The CPU's opponent is drawn from those picked at most this many times more than the least picked.
     pub ball_spread: u32,
-    /// The extra levels (stages.json entries with a `menu`): stage id and name.
-    pub extra_levels: Vec<(usize, String)>,
-    /// Their menu's title (their `menu`).
-    pub extra_levels_title: String,
+    /// The extra levels (stages.json entries with a `menu`), a list for each menu.
+    pub extra_levels: Vec<ExtraLevels>,
     /// The arcade ladder and the bosses (ai.json `arcade`).
     pub arcade: ArcadeData,
     /// Tekken Tag's front end (roster.json `front_end`); None: the game's own (Tekken 3's) or the plain one.
     pub ttt: Option<std::sync::Arc<crate::ttt::Data>>,
 }
+
+/// One menu of extra levels: its title, its stages' ids and names.
+pub struct ExtraLevels {
+    pub title: String,
+    pub stages: Vec<(usize, String)>,
+}
+
+/// What an extra level can be played as (its list's Left / Right): the mode and its name.
+const LEVEL_MODES: [(Mode, &str); 3] = [(Mode::ExtraLevels, "VS CPU"), (Mode::Versus, "VERSUS"), (Mode::Practice, "PRACTICE")];
 
 impl Roster {
     /// VS MODE's full health of a LIFE handicap (0x80051720: the life table at its level; None: the default's).
@@ -682,8 +689,15 @@ impl Roster {
             .collect();
         let stage_list = read("stages.json")["stages"].as_array().cloned().unwrap_or_default();
         let listed = || stage_list.iter().filter(|s| s["menu"].is_string());
-        let extra_levels = listed().filter_map(|s| Some((s["id"].as_u64()? as usize, s["name"].as_str()?.to_string()))).collect();
-        let extra_levels_title = listed().find_map(|s| s["menu"].as_str()).unwrap_or_default().to_string();
+        let mut extra_levels: Vec<ExtraLevels> = Vec::new();
+        for s in listed() {
+            let (Some(title), Some(id), Some(name)) = (s["menu"].as_str(), s["id"].as_u64(), s["name"].as_str()) else { continue };
+            let stage = (id as usize, name.to_string());
+            match extra_levels.iter_mut().find(|l| l.title == title) {
+                Some(l) => l.stages.push(stage),
+                None => extra_levels.push(ExtraLevels { title: title.to_string(), stages: vec![stage] }),
+            }
+        }
         let ball = read("ball.json");
         // (Tekken Tag: Tekken Ball with the Tekken 3 slice's ball.json)
         let ball_court = ball["types"].as_array().is_some_and(|t| !t.is_empty()).then(|| ball["constants"]["stage"].as_u64()).flatten().map(|s| s as usize);
@@ -747,7 +761,6 @@ impl Roster {
             ball: serde_json::from_value::<tekken_sim::ball::BallData>(ball).ok().filter(|b| !b.types.is_empty()).map(std::sync::Arc::new),
             screens,
             extra_levels,
-            extra_levels_title,
             // (Tekken Tag's ai.json has none: its ladder is roster.json's `front_end.arcade`)
             arcade: Some(ai["arcade"].clone()).filter(|a| !a.is_null()).map_or_else(ArcadeData::default, |a| {
                 serde_json::from_value(a).unwrap_or_else(|e| {
@@ -1107,10 +1120,13 @@ pub enum Screen {
     Tag(Box<crate::tagrun::TagSelect>),
     /// ONLINE (OpenKumite's own): how to meet, the fighter, then waiting for the other player.
     Online(Box<crate::onlinemenu::OnlineMenu>),
-    /// The extra levels (OpenKumite's own): the levels to fight on.
+    /// The extra levels (OpenKumite's own): the levels to fight on (`list` of the roster's), and as what (`mode` of
+    /// [`LEVEL_MODES`]).
     ExtraLevels {
         frame: u32,
+        list: usize,
         cursor: usize,
+        mode: usize,
         difficulty: usize,
     },
     /// OPTION > GRAPHICS (OpenKumite's own).
@@ -1268,8 +1284,8 @@ enum Entry {
     Exit,
     /// OpenKumite's own mode: two against two on one stage.
     Tag,
-    /// OpenKumite's own: the extra levels.
-    ExtraLevels,
+    /// OpenKumite's own: the extra levels, a list of the roster's.
+    ExtraLevels(usize),
     /// OpenKumite's own: VS online (a room code or an IP).
     Online,
     /// OpenKumite's own: the matches recorded, to watch again.
@@ -1301,8 +1317,8 @@ fn shown_items(roster: &Roster) -> Vec<(MenuItem, Entry)> {
         let at = items.iter().position(|i| i.1 == Entry::Options).unwrap_or(items.len());
         items.insert(at, (MenuItem { name: "TAG BRAWL".into(), mode: u32::MAX - 1, colour: 20 }, Entry::Tag));
         items.insert(at + 1, (MenuItem { name: "ONLINE".into(), mode: u32::MAX - 3, colour: 21 }, Entry::Online));
-        if !roster.extra_levels.is_empty() {
-            items.insert(at + 2, (MenuItem { name: roster.extra_levels_title.clone(), mode: u32::MAX - 2, colour: 22 }, Entry::ExtraLevels));
+        for (k, l) in roster.extra_levels.iter().enumerate() {
+            items.insert(at + 2 + k, (MenuItem { name: l.title.clone(), mode: u32::MAX - 2, colour: 22 }, Entry::ExtraLevels(k)));
         }
         let at = items.iter().position(|i| i.1 == Entry::Options).unwrap_or(items.len());
         items.insert(at, (MenuItem { name: "REPLAYS".into(), mode: u32::MAX - 4, colour: 26 }, Entry::Replays));
@@ -1404,9 +1420,12 @@ impl Screen {
         matches!(self, Screen::Ttt(f) if matches!(f.page, crate::ttt::Page::NameEntry { .. } | crate::ttt::Page::Records { attract: true, .. } | crate::ttt::Page::SurvivalResults { .. } | crate::ttt::Page::TeamResults { .. }))
     }
 
-    /// the extra levels' list with the cursor on a stage.
-    pub fn extra_levels(roster: &Roster, stage: usize, difficulty: usize) -> Self {
-        Screen::ExtraLevels { frame: 0, cursor: roster.extra_levels.iter().position(|l| l.0 == stage).unwrap_or(0), difficulty }
+    /// The extra levels' list a stage is on, the cursor on it, to play it as `mode` again; None: no extra level.
+    pub fn extra_levels(roster: &Roster, stage: usize, mode: Mode, difficulty: usize) -> Option<Self> {
+        let mut lists = roster.extra_levels.iter().enumerate();
+        let (list, cursor) = lists.find_map(|(k, l)| Some((k, l.stages.iter().position(|s| s.0 == stage)?)))?;
+        let mode = LEVEL_MODES.iter().position(|m| m.0 == mode)?;
+        Some(Screen::ExtraLevels { frame: 0, list, cursor, mode, difficulty })
     }
 
     /// The main menu.
@@ -1472,7 +1491,7 @@ impl Screen {
                             Entry::Mode(mode) => Screen::Select(Box::new(Select::new(mode, m.difficulty, roster, *seed))),
                             Entry::Tag => Screen::TagModes { frame: 0, cursor: 1, difficulty: m.difficulty },
                             Entry::Online => Screen::Online(Box::new(crate::onlinemenu::OnlineMenu::new(*seed, m.difficulty))),
-                            Entry::ExtraLevels => Screen::ExtraLevels { frame: 0, cursor: 0, difficulty: m.difficulty },
+                            Entry::ExtraLevels(list) => Screen::ExtraLevels { frame: 0, list, cursor: 0, mode: 0, difficulty: m.difficulty },
                             Entry::Options | Entry::Theater | Entry::Exit | Entry::Replays => Screen::Options { frame: 0, cursor: 0, difficulty: m.difficulty },
                         };
                     }
@@ -1537,8 +1556,9 @@ impl Screen {
                 }
                 _ => {}
             },
-            Screen::ExtraLevels { cursor, difficulty, .. } => {
-                let n = roster.extra_levels.len().max(1);
+            Screen::ExtraLevels { list, cursor, mode, difficulty, .. } => {
+                let stages = roster.extra_levels.get(*list).map_or(&[][..], |l| &l.stages);
+                let n = stages.len().max(1);
                 // (OpenKumite's list: square / triangle / START pick, cross / circle go back as SELECT)
                 let key = if matches!(key, Key::Button(2 | 3)) { Key::Back } else { key };
                 match key {
@@ -1550,10 +1570,16 @@ impl Screen {
                         sfx::play(sfx::cursor());
                         *cursor = (*cursor + 1) % n;
                     }
+                    Key::Left | Key::Right => {
+                        sfx::play(sfx::cursor());
+                        let n = LEVEL_MODES.len();
+                        *mode = (*mode + if key == Key::Right { 1 } else { n - 1 }) % n;
+                    }
                     Key::Start | Key::Button(_) => {
-                        if let Some((stage, name)) = roster.extra_levels.get(*cursor) {
+                        if let Some((stage, name)) = stages.get(*cursor) {
                             sfx::play(sfx::confirm());
-                            let mut sel = Select::new(Mode::ExtraLevels, *difficulty, roster, *seed);
+                            let mode = LEVEL_MODES.get(*mode).map_or(Mode::ExtraLevels, |m| m.0);
+                            let mut sel = Select::new(mode, *difficulty, roster, *seed);
                             sel.stage = Some(*stage);
                             sel.label = level_title(name);
                             *self = Screen::Select(Box::new(sel));
@@ -1561,13 +1587,12 @@ impl Screen {
                     }
                     Key::Back => {
                         sfx::play(sfx::back());
-                        let d = *difficulty;
+                        let (d, list) = (*difficulty, *list);
                         *self = Screen::menu(d);
                         if let Screen::Menu(m) = self {
-                            m.cursor = shown_items(roster).iter().position(|i| i.1 == Entry::ExtraLevels).unwrap_or(0);
+                            m.cursor = shown_items(roster).iter().position(|i| i.1 == Entry::ExtraLevels(list)).unwrap_or(0);
                         }
                     }
-                    _ => {}
                 }
             }
             Screen::Graphics(g) => {
@@ -1731,10 +1756,8 @@ impl Screen {
                 if s.key(player, key, roster) {
                     let d = s.difficulty;
                     // the extra levels' select backs out to its list
-                    *self = match (s.mode, s.stage) {
-                        (Mode::ExtraLevels, Some(stage)) => Screen::extra_levels(roster, stage, d),
-                        _ => Screen::menu(d),
-                    };
+                    let list = s.stage.and_then(|stage| Screen::extra_levels(roster, stage, s.mode, d));
+                    *self = list.unwrap_or_else(|| Screen::menu(d));
                 }
             }
             // START continues; a face button hurries the count (0x8005008C)
@@ -1862,9 +1885,13 @@ impl Screen {
             Screen::Select(s) => s.draw(&painter, &v, art, roster),
             Screen::Grid(g) => g.draw(&painter, &v, art, roster),
             Screen::Tag(t) => t.draw(&painter, &v, art, roster),
-            Screen::ExtraLevels { frame, cursor, .. } => {
-                let names: Vec<String> = roster.extra_levels.iter().map(|(_, n)| level_title(n)).collect();
-                draw_list(&painter, &v, art, &roster.extra_levels_title, &names, *frame, *cursor);
+            Screen::ExtraLevels { frame, list, cursor, mode, .. } => {
+                if let (Some(l), Some((_, mode))) = (roster.extra_levels.get(*list), LEVEL_MODES.get(*mode)) {
+                    let names: Vec<String> = l.stages.iter().map(|(_, n)| level_title(n)).collect();
+                    draw_list(&painter, &v, art, &l.title, &names, 4, *frame, *cursor);
+                    // (in the fifth row's place)
+                    draw_choice(&painter, &v, art, mode, 340.0 + 28.0 * 4.0, *frame);
+                }
             }
             // (Tekken Tag: Tekken 3's screens from its extras)
             Screen::Online(o) => o.draw(&painter, &v, roster.ttt.as_ref().and(art.t3.as_deref()).unwrap_or(art)),
@@ -1874,11 +1901,11 @@ impl Screen {
                 // (Tekken Tag: Tekken 3's list from its extras)
                 let art = roster.ttt.as_ref().and(art.t3.as_deref()).unwrap_or(art);
                 let names: Vec<String> = crate::tagrun::TagMode::ALL.iter().map(|m| m.name(&art.screens)).collect();
-                draw_list(&painter, &v, art, "TAG BRAWL", &names, *frame, *cursor);
+                draw_list(&painter, &v, art, "TAG BRAWL", &names, 5, *frame, *cursor);
             }
             Screen::BallModes { frame, cursor, .. } => {
                 let ball = art.screens["menu"]["ball"].as_str().unwrap_or_default();
-                draw_list(&painter, &v, art, ball, &["1 ON 1".to_string(), "2 ON 2".to_string()], *frame, *cursor);
+                draw_list(&painter, &v, art, ball, &["1 ON 1".to_string(), "2 ON 2".to_string()], 5, *frame, *cursor);
             }
             // (Tekken Tag: in its GAME OPTIONS' look; the key pages Tekken 3's from its extras)
             Screen::Graphics(g) => match roster.ttt.as_deref() {
@@ -2063,22 +2090,31 @@ pub fn level_title(name: &str) -> String {
     name.replace('_', " ").to_uppercase()
 }
 
-/// the extra levels: the title picture, the heading and the levels (five at a time), the chosen one on the menu's
+/// the extra levels: the title picture, the heading and the levels (four at a time), the chosen one on the menu's
 /// highlight bar.
 /// OpenKumite's own lists over the title picture (the extra levels, TAG BRAWL's modes): a heading, the entries.
-fn draw_list(painter: &egui::Painter, v: &View, art: &Art, head: &str, entries: &[String], frame: u32, cursor: usize) {
+fn draw_list(painter: &egui::Painter, v: &View, art: &Art, head: &str, entries: &[String], rows: usize, frame: u32, cursor: usize) {
     title_picture(painter, v, art, false);
     art.text(painter, v, 1, 5, crate::art::CENTRE - art.text_w(1, head) / 2.0, 300.0, head, Color32::WHITE);
-    // five rows show; the list scrolls with the cursor
-    const ROWS: usize = 5;
-    let first = cursor.saturating_sub(ROWS / 2).min(entries.len().saturating_sub(ROWS));
-    for (k, text) in entries.iter().enumerate().skip(first).take(ROWS) {
+    // (five rows fit; the list scrolls with the cursor)
+    let first = cursor.saturating_sub(rows / 2).min(entries.len().saturating_sub(rows));
+    for (k, text) in entries.iter().enumerate().skip(first).take(rows) {
         let y = 340.0 + 28.0 * (k - first) as f32;
         if k == cursor {
             highlight(painter, v, art, y - 4.0, frame.min(10) * 25);
         }
         art.text(painter, v, 1, if k == cursor { 9 } else { 0 }, crate::art::CENTRE - art.text_w(1, text) / 2.0, y, text, Color32::WHITE);
     }
+}
+
+/// A value Left / Right change, in the middle of the screen between the select screen's arrows, bobbing.
+fn draw_choice(painter: &egui::Painter, v: &View, art: &Art, value: &str, y: f32, frame: u32) {
+    let (w, s) = (art.text_w(1, value), triangle((frame & 31) << 4) as f32 / 32.0);
+    let x = crate::art::CENTRE - w / 2.0;
+    art.text(painter, v, 1, 9, x, y, value, Color32::WHITE);
+    let ([left, right], [aw, ah]) = arrows(&art.screens["select"]);
+    art.sprite(painter, v, &["exe", "r009"], &left, aw, ah, x - 18.0 - s, y + 4.0, Color32::WHITE);
+    art.sprite(painter, v, &["exe", "r009"], &right, aw, ah, x + w + 6.0 + s, y + 4.0, Color32::WHITE);
 }
 
 /// OPTION > GRAPHICS: display mode, resolution, render scale, vsync, the LOOK and its rows; Left / Right change the
@@ -3065,10 +3101,10 @@ mod tests {
     #[test]
     fn extra_levels_fight_a_cpu_on_the_level() {
         let Some(r) = roster() else { return };
-        let Some(&(stage, _)) = r.extra_levels.first() else { return };
+        let Some(&(stage, _)) = r.extra_levels.first().and_then(|l| l.stages.first()) else { return };
         let mut seed = 7;
         let mut s = Screen::menu(1);
-        let at = shown_items(&r).iter().position(|i| i.1 == Entry::ExtraLevels).expect("the extra levels in the menu");
+        let at = shown_items(&r).iter().position(|i| i.1 == Entry::ExtraLevels(0)).expect("the extra levels in the menu");
         for _ in 0..at {
             s.key(0, Key::Down, &r, &mut seed);
         }
@@ -3083,13 +3119,32 @@ mod tests {
         assert_eq!((setup.mode, setup.stage), (Mode::ExtraLevels, stage));
         // the select has no way back (as the original's: only START + SELECT, the soft reset); cross / circle on the
         // list go back to the main menu
-        let mut s = Screen::extra_levels(&r, stage, 1);
+        let mut s = Screen::extra_levels(&r, stage, Mode::ExtraLevels, 1).expect("the list");
         s.key(0, Key::Start, &r, &mut seed);
         s.key(0, Key::Back, &r, &mut seed);
         assert!(matches!(s, Screen::Select(_)));
-        let mut s = Screen::extra_levels(&r, stage, 1);
+        let mut s = Screen::extra_levels(&r, stage, Mode::ExtraLevels, 1).expect("the list");
         s.key(0, Key::Button(2), &r, &mut seed);
         assert!(matches!(s, Screen::Menu(_)));
+        // Left / Right on the list: the same level as VS for two players or as practice
+        for (steps, mode) in [(1, Mode::Versus), (2, Mode::Practice)] {
+            let mut s = Screen::extra_levels(&r, stage, Mode::ExtraLevels, 1).expect("the list");
+            for _ in 0..steps {
+                s.key(0, Key::Right, &r, &mut seed);
+            }
+            s.key(0, Key::Start, &r, &mut seed);
+            assert!(matches!(&s, Screen::Select(sel) if sel.mode == mode && sel.stage == Some(stage)));
+            s.key(0, Key::Button(0), &r, &mut seed);
+            let second = usize::from(mode == Mode::Versus);
+            s.key(second, Key::Right, &r, &mut seed);
+            s.key(second, Key::Button(0), &r, &mut seed);
+            let (setup, _) = run(&mut s, &r, &mut seed).expect("the fight");
+            assert_eq!((setup.mode, setup.stage), (mode, stage));
+            // and back to the list, still on that mode
+            let back = Screen::extra_levels(&r, setup.stage, setup.mode, 1);
+            assert!(matches!(back, Some(Screen::ExtraLevels { mode: m, .. }) if m == steps));
+        }
+        assert!(Screen::extra_levels(&r, 0, Mode::Versus, 1).is_none(), "a stage of the game's own");
     }
 
     // (this game's characters: their costumes per button)
