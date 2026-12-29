@@ -17,6 +17,7 @@ log = "0.4"
 ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
 ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
 ok_pak_common = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
+ok_tekken1_converter = { git = "https://github.com/openkumite/ok_tekken1_converter", branch = "main" }
 ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_converter", branch = "main" }
 ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
 ok_tekken3_converter = { git = "https://github.com/openkumite/ok_tekken3_converter", branch = "main" }
@@ -59,6 +60,7 @@ anyhow.workspace = true
 ok_converter_common.workspace = true
 ok_hl_cs_converter.workspace = true
 ok_pak_common = { workspace = true, features = ["builder"] }
+ok_tekken1_converter.workspace = true
 ok_tekken2_converter.workspace = true
 ok_tekken3_arcade_converter.workspace = true
 ok_tekken3_converter.workspace = true
@@ -67,6 +69,7 @@ ok_tekken_tag_converter.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+ok_pak_assets.workspace = true
 kumite_pak = { git = "https://github.com/openkumite/openkumite", branch = "main" }
 png = "0.18"
 

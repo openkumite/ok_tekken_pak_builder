@@ -85,6 +85,18 @@ are not worked out). The ROM set also keeps an arena no stage of the arcade game
 stone arena: with the arcade stages on, it is Mokujin's home (a one-on-one fight with him on the second side, his fight
 of the arcade ladder; an arcade pack converted before 0.5.1 is converted again for it) in place of the forest he shares with Yoshimitsu.
 
+## The arenas of the first Tekken
+
+With your disc of Tekken (PlayStation, USA, SLUS-00006) added to the Tekken 3 conversion, the main menu has
+**TEKKEN 1 ARENAS**: Windermere, Kyoto, Acropolis, Chiba Marine Stadium, Monument Valley, King George Island, Fiji,
+Venice, Angkor Wat, Szechwan and Chicago. Up and Down choose the arena, Left and Right what to play there: **VS CPU**,
+**VERSUS** for two players or **PRACTICE**. After the match you are back on the list. The other modes keep Tekken 3's
+stages.
+
+The arenas are as open as the original's: a floor that goes on for ever and a panorama round it, without walls. Only
+the arenas come from that disc: no fighters, music or movies. Its program has no light of its own for each arena, so the
+fighters have the game's plain light, and their shadow's direction is OpenKumite's choice.
+
 ## Disc formats and what can be left out
 
 Supported disc formats depend on the game. For Tekken 3, use a `.cue` with its `.bin` files (or a
@@ -96,7 +108,7 @@ its `.bin` files) at once, or the one archive. An `.iso` keeps only each sector'
 from it, without the movies and the streamed (XA) music, and the Game data screen says so; a full image converted again
 adds them. The fingerprint (online play) is the same either way: it covers no music or movies.
 
-The Tekken 3 conversion takes about a minute and 1.7 GB; Tekken 2 adds about 1.7 GB, Counter-Strike 0.1 GB. Packs can
+The Tekken 3 conversion takes about a minute and 1.7 GB; Tekken 2 adds about 1.7 GB, Counter-Strike 0.1 GB, the first Tekken's arenas 20 MB. Packs can
 be added, converted again or removed later.
 
 To save room, a game's page lets you skip what the game plays without, each with the room it saves: the ending

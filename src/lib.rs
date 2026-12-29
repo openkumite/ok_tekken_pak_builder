@@ -6,8 +6,11 @@ use anyhow::{bail, ensure, Context, Result};
 use ok_converter_common::disc::{Disc, Folder};
 use ok_converter_common::io::{Ctx, DiscFile, Layered, Sub};
 use ok_pak_common::builder::{Files, Game, Input, InputKind, Job, OldSave, Out, Pak, PakBuilder, Part, Saves, Source, Sources, Vfs, NOTE};
+use ok_tekken1_converter::ps1::Source as Source1;
 use ok_tekken3_arcade_converter::roms::{RomSet, ZipRoms};
 use serde_json::{json, Map, Value};
+
+mod tekken1;
 
 const LOGIC: &[u8] = include_bytes!("../logic/tekken.wasm");
 /// Where a converter puts the files the game reads as they are.
@@ -34,6 +37,15 @@ pub const T2: Input = Input {
     required: false,
     bytes: 2_400_000_000,
     optional: &[part("endings", "Ending movies", 267_000_000), part("music", "Music", 668_000_000)],
+    ..T3
+};
+pub const T1: Input = Input {
+    id: "t1",
+    name: "Tekken",
+    about: "PlayStation, USA (SLUS-00006). Its 11 arenas join the game, for fights against the CPU, VS and practice. Optional.",
+    required: false,
+    bytes: 20_000_000,
+    optional: &[],
     ..T3
 };
 pub const CS: Input = Input {
@@ -79,7 +91,7 @@ const T3_FIGHTERS: Input = Input { about: "PlayStation, USA (SLUS-00402). Its fi
 /// The games' version is the builder's: OpenKumite offers a pak its new logic only when they differ.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GAMES: [Game; 3] = [
-    Game { id: "t3", name: T3.name, version: VERSION, data: 0, stage: None, inputs: &[T3, T2, CS, ARCADE] },
+    Game { id: "t3", name: T3.name, version: VERSION, data: 0, stage: None, inputs: &[T3, T2, T1, CS, ARCADE] },
     Game {
         id: "ttt",
         name: TTT.name,
@@ -141,8 +153,8 @@ fn tell_missing(job: &Job, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// What Counter-Strike and Tekken 2 add to and change in Tekken 3's files, and the whole's manifest.
-fn add_to_tekken3(job: &Job, t2: bool, cs: bool) -> Result<()> {
+/// What Counter-Strike, Tekken and Tekken 2 add to and change in Tekken 3's files, and the whole's manifest.
+fn add_to_tekken3(job: &Job, t1: Option<&Disc>, t2: bool, cs: bool) -> Result<()> {
     let [extras, base, t2_files, cs_files] = ["extras", "t3", "t2", "cs"].map(|p| job.folder(p));
     let [t2_assets, cs_assets] = [&t2_files, &cs_files].map(|p| Sub { inner: p, prefix: ASSETS.into() });
     let view = Layered { top: &extras, below: vec![&t2_assets, &cs_assets, &base] };
@@ -153,6 +165,12 @@ fn add_to_tekken3(job: &Job, t2: bool, cs: bool) -> Result<()> {
         ctx.log("[install] Counter-Strike");
         ok_hl_cs_converter::pack::install(&ctx, &cs_files).context("Counter-Strike")?;
         parts.insert("cs".into(), read_manifest(&cs_files)?.remove("levels").unwrap_or_default());
+    }
+    if let Some(disc) = t1 {
+        job.go()?;
+        ctx.log("[install] Tekken's arenas");
+        tekken1::install(&ctx, &Source1 { data: Box::new(disc.data()?.clone()), cdda: Default::default() }).context("Tekken")?;
+        parts.insert("t1".into(), json!({"disc": "SLUS-00006"}));
     }
     if t2 {
         job.go()?;
@@ -181,6 +199,7 @@ pub fn add_to_tag(game: &dyn Vfs, t3: &dyn Vfs, extras: &dyn Vfs, log: &(dyn Fn(
 pub struct Discs<'a> {
     from: &'a Sources,
     t3: Option<Disc>,
+    t1: Option<Disc>,
     t2: Option<Disc>,
     levels: Option<&'a dyn Vfs>,
     arcade: Option<Box<dyn RomSet + 'a>>,
@@ -197,7 +216,7 @@ impl<'a> Discs<'a> {
             None => None,
         };
         let arcade = from.get(ARCADE.id).map(roms).transpose()?;
-        Ok(Self { from, t3: disc("t3")?, t2: disc("t2")?, levels, arcade, tag: disc("ttt")?, t4: disc("t4")? })
+        Ok(Self { from, t3: disc("t3")?, t1: disc("t1")?, t2: disc("t2")?, levels, arcade, tag: disc("ttt")?, t4: disc("t4")? })
     }
     /// What the player leaves out of a copy, and what the pak never needs (`never`: ids and parts).
     fn skip<'b>(&'b self, id: &str, never: &[(&str, &'b str)]) -> Vec<&'b str> {
@@ -217,8 +236,8 @@ impl<'a> Discs<'a> {
             tell_missing(job, "t2")?;
         }
         self.tekken3_alone(job, never)?;
-        if self.t2.is_some() || self.levels.is_some() {
-            add_to_tekken3(job, self.t2.is_some(), self.levels.is_some())?;
+        if self.t1.is_some() || self.t2.is_some() || self.levels.is_some() {
+            add_to_tekken3(job, self.t1.as_ref(), self.t2.is_some(), self.levels.is_some())?;
         }
         Ok(())
     }

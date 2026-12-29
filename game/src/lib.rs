@@ -5218,7 +5218,7 @@ impl App {
             Mode::ExtraLevels => {
                 self.records.played(ids[0]);
                 self.records.save();
-                self.screen = Some(Screen::extra_levels(&self.roster, setup.stage, setup.difficulty));
+                self.screen = Some(self.level_list(&setup).unwrap_or_else(|| Screen::menu(setup.difficulty)));
             }
             // Ball: always back to its select, the ball as chosen (0x800B4860)
             Mode::Ball => {
@@ -5246,10 +5246,17 @@ impl App {
                 }
                 self.records.two_player(ids, winner);
                 self.records.save();
-                self.screen = Some(Screen::Grid(Box::new(grid::GridSelect::new(self.roster.grid.clone(), setup.difficulty, self.vs_record))));
+                // (on an extra level: back to its list)
+                let list = self.level_list(&setup);
+                self.screen = Some(list.unwrap_or_else(|| Screen::Grid(Box::new(grid::GridSelect::new(self.roster.grid.clone(), setup.difficulty, self.vs_record)))));
             }
             mode => self.screen = Some(Screen::Select(Box::new(menu::Select::new(mode, setup.difficulty, &self.roster, self.seed)))),
         }
+    }
+
+    /// The list of extra levels a fight was picked from; None: it was not on one.
+    fn level_list(&self, setup: &menu::FightSetup) -> Option<Screen> {
+        Screen::extra_levels(&self.roster, setup.stage, setup.mode, setup.difficulty)
     }
 
     /// A NEW CHALLENGER's text over: the select, where the challenger picks and the run's player keeps its fighter
@@ -5542,7 +5549,7 @@ impl App {
                 self.load_fight(fight(mode, stage, ball), Vec::new());
             }
             L::ExtraLevels => {
-                let Some(stage) = spec.stage.or(roster.extra_levels.first().map(|l| l.0)) else {
+                let Some(stage) = spec.stage.or(roster.extra_levels.first().and_then(|l| Some(l.stages.first()?.0))) else {
                     log::error!("--mode levels: no levels installed (stages.json)");
                     return;
                 };
@@ -8163,10 +8170,14 @@ impl App {
                     self.soft_reset();
                 }
                 practice::Action::PlayerSelect => {
-                    let difficulty = fight.setup.as_ref().map_or(1, |s| s.difficulty);
+                    let setup = fight.setup.clone();
+                    let difficulty = setup.as_ref().map_or(1, |s| s.difficulty);
                     self.fight = None;
                     self.scene = None;
-                    self.screen = Some(Screen::Select(Box::new(menu::Select::new(Mode::Practice, difficulty, &self.roster, self.seed))));
+                    let mut select = menu::Select::new(Mode::Practice, difficulty, &self.roster, self.seed);
+                    // (on an extra level: it stays the stage)
+                    select.stage = setup.map(|s| s.stage).filter(|&s| Screen::extra_levels(&self.roster, s, Mode::Practice, difficulty).is_some());
+                    self.screen = Some(Screen::Select(Box::new(select)));
                 }
             }
             return true;

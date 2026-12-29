@@ -11,7 +11,7 @@ cargo run --release -- ttt ttt.pak --ttt "/path/to/Tekken Tag Tournament.cue"
 cargo run --release -- t4 t4.pak --t4 "/path/to/Tekken 4.iso" --ttt "/path/to/Tekken Tag Tournament.cue"
 ```
 
-Without arguments it lists each game's optional inputs (Tekken 2's fighters, Counter-Strike's levels, the arcade Tekken 3's
+Without arguments it lists each game's optional inputs (Tekken 2's fighters, the first Tekken's arenas, Counter-Strike's levels, the arcade Tekken 3's
 stages and more). Open a pak with `openkumite t3.pak`, or add it in the launcher. It holds data from your discs: keep it for
 your own use.
 
@@ -19,7 +19,7 @@ your own use.
 - `game/`: the games' logic (rules, menus, modes, picture), one for all three
 - `sim/`: the fight itself, 60 steps a second, the same on every computer
 - `build_logic.sh`: builds the logic as WASM into `logic/` (not in git), which goes into the paks
-- `src/`: the pak builder. The converters [ok_tekken3_converter](https://github.com/openkumite/ok_tekken3_converter), [ok_tekken_tag_converter](https://github.com/openkumite/ok_tekken_tag_converter), [ok_tekken4_converter](https://github.com/openkumite/ok_tekken4_converter), [ok_tekken2_converter](https://github.com/openkumite/ok_tekken2_converter), [ok_tekken3_arcade_converter](https://github.com/openkumite/ok_tekken3_arcade_converter) and [ok_hl_cs_converter](https://github.com/openkumite/ok_hl_cs_converter) read the discs
+- `src/`: the pak builder. The converters [ok_tekken3_converter](https://github.com/openkumite/ok_tekken3_converter), [ok_tekken_tag_converter](https://github.com/openkumite/ok_tekken_tag_converter), [ok_tekken4_converter](https://github.com/openkumite/ok_tekken4_converter), [ok_tekken2_converter](https://github.com/openkumite/ok_tekken2_converter), [ok_tekken1_converter](https://github.com/openkumite/ok_tekken1_converter), [ok_tekken3_arcade_converter](https://github.com/openkumite/ok_tekken3_arcade_converter) and [ok_hl_cs_converter](https://github.com/openkumite/ok_hl_cs_converter) read the discs
 
 `sh check.sh` runs every check. The tests that need game data say so and pass without it; `OPENKUMITE_ASSETS`, `OK_TTT_ASSETS`
 and `OK_T4_ASSETS` name the folders the converters wrote.
