@@ -22,7 +22,7 @@ mod commands;
 mod debug;
 mod embu_stage;
 mod files;
-mod floorcells;
+pub mod floorcells;
 mod forcerun;
 pub mod gamepad;
 mod grid;
