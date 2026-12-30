@@ -276,6 +276,7 @@ fn new_app(t4: bool, args: &[String]) -> Result<Box<App>> {
         t4front: None,
         t4_online: None,
         t4_flyby: None,
+        t4_movie_start: false,
         t4_last_stage: ttt::T4_ARENA,
         ambience: None,
         t4_song: None,

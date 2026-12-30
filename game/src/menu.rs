@@ -1740,14 +1740,12 @@ impl Screen {
                     r.leaving = true;
                 }
             }
-            // START skips a movie
+            // START skips a movie (Tekken 4's: the app, from the pads)
+            Screen::Movie(_, AfterMovie::T4) => {}
             Screen::Movie(_, next) => {
                 if key == Key::Start {
                     if let AfterMovie::TttRoll(p) = next {
                         return Outcome::TttRoll(p.clone());
-                    }
-                    if let AfterMovie::T4 = next {
-                        return Outcome::T4Front;
                     }
                     *self = after_movie(next.clone(), roster);
                 }
