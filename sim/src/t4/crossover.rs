@@ -432,6 +432,8 @@ impl Fighter {
         }
         // Select a native reaction record, retaining its classes and pushback.
         // Record ids themselves are never shared between games.
+        // (a blow of this very fighter's, whom a match borrows for whoever is struck: that move's own reaction)
+        let own = |i: u32| hit.attack.name.strip_prefix("t4_").is_some_and(|n| u32::from_str_radix(n, 16) == Ok(l.motion_of(i)));
         let best = l
             .moves
             .moves
@@ -457,7 +459,7 @@ impl Fighter {
                 let other = level(l.word(i as u32, 2).unwrap_or(0) as u16) != hit.attack.level;
                 // (who guards a foreign blow stays up: of the disc's reactions to a guarded one some fall)
                 let falls = down != (hit.attack.knockdown && !hit.blocked) || !down && lies(l, r);
-                let score = ((d & 0x3fff) as i32 - damage).abs() + if falls { 1000 } else { 0 } + if other { 10_000 } else { 0 };
+                let score = ((d & 0x3fff) as i32 - damage).abs() + if falls { 1000 } else { 0 } + if other { 10_000 } else { 0 } - if own(i as u32) { 1_000_000 } else { 0 };
                 Some((score, r, class, cr, rec))
             })
             .min_by_key(|x| x.0);
