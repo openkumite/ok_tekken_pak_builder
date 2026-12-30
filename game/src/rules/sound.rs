@@ -1194,8 +1194,9 @@ impl Tag {
                     continue;
                 }
                 let band = im.damage_bands.iter().filter(|&&b| attack_damage(mv) >= b).count();
-                // (the victims that sound of wood, iron or their own machinery, their voice row: 0x375DB4)
-                let (bank, row) = voices[h.victim];
+                // (the victims that sound of wood, iron or their own machinery, their voice row: 0x375DB4; a mixed match's
+                // victim is no actor here)
+                let (bank, row) = voices.get(h.victim).copied().unwrap_or((0, usize::MAX));
                 let wood = wooden.get(h.victim).copied().unwrap_or(false).then(|| WOODEN.iter().find(|w| w.0 == row)).flatten();
                 for e in mv.sounds.iter().flatten().take(3).filter(|e| e.kind == 1 || e.kind == 7) {
                     let code = ((e.kind << 12) | e.index) as u16;
