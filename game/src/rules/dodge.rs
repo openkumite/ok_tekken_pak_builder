@@ -198,21 +198,27 @@ impl Dodge {
 }
 
 /// Where a person at `at` is moved so that no fighter is in it: a little a frame within [`ROOM`] or [`LIMB`], at once
-/// within [`TOUCH`], along a wall in the way.
+/// within [`TOUCH`], along a wall in the way. Behind the fight's wall it gives way too to one that leans over it.
 pub fn clear(at: Vec3, fighters: &[Vec3], limbs: &[Vec3], walls: &[[f32; 6]]) -> Vec3 {
     let mut p = flat(at);
     for l in limbs.iter().map(|&l| flat(l)) {
         let d = p.distance(l);
-        if d < LIMB && !parted(walls, p, l) {
+        if d < LIMB {
             p = walk(walls, p, (p - l).normalize_or(Vec2::Y) * (LIMB - d).min(SHOVE));
         }
     }
     for f in fighters.iter().map(|&f| flat(f)) {
         let d = p.distance(f);
-        if d >= ROOM || parted(walls, p, f) {
+        let way = (p - f).normalize_or(Vec2::Y);
+        if parted(walls, p, f) {
+            if d < TOUCH {
+                p = walk(walls, p, way * (TOUCH - d).min(SHOVE));
+            }
             continue;
         }
-        let way = (p - f).normalize_or(Vec2::Y);
+        if d >= ROOM {
+            continue;
+        }
         let by = (ROOM - d).min(SHOVE).max(TOUCH - d);
         let q = walk(walls, p, way * by);
         // (a wall behind it: round the fighter, the side with more room)
@@ -317,9 +323,11 @@ mod tests {
             p = (0..60).fold(p, |p, _| clear(p, &[start], &[], &walls));
             assert!(p.distance(start) > TOUCH - 0.02, "{p}");
         }
-        // a wall between: it stays
+        // a wall between: it stays, or moves off from one right at the wall, never to its side
         let p = Vec3::new(0.0, 0.0, 1.3);
-        assert_eq!(clear(p, &[Vec3::new(0.0, 0.0, 0.8)], &[], &walls), p);
+        assert_eq!(clear(p, &[Vec3::new(0.0, 0.0, 0.6)], &[], &walls), p);
+        let q = (0..9).fold(p, |q, _| clear(q, &[Vec3::new(0.0, 0.0, 0.95)], &[Vec3::new(0.0, 1.5, 1.2)], &walls));
+        assert!(q.z > 1.69 && q.z < 1.72, "{q}");
         // a lying fighter's feet
         let q = (0..9).fold(Vec3::ZERO, |q, _| clear(q, &[Vec3::X], &[Vec3::X * 0.1], &[]));
         assert!((q.distance(Vec3::X * 0.1) - LIMB).abs() < 0.01, "{q}");
