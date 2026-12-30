@@ -231,6 +231,8 @@ struct ReplayRun {
     passes_left: u32,
     /// Tekken Tag: the live frames after the last pass, the last shot staying on.
     live: u32,
+    /// Practice's COMBO REPLAY: the fight goes on after it.
+    instant: bool,
 }
 
 /// How the result phase ends (0x8003D27C).
@@ -839,6 +841,12 @@ impl Bout {
                     self.skipped = self.skip;
                     self.skip = false;
                     self.game.show(None);
+                    if r.instant {
+                        (self.replay, self.skipped) = (None, false);
+                        self.game.camera_mode = CameraMode::Fight;
+                        (self.phase, self.phase_frame) = (Phase::Fight, 0);
+                        return;
+                    }
                     self.start_result(winner);
                     return;
                 }
@@ -956,7 +964,7 @@ impl Bout {
             return self.start_result(winner);
         }
         let passes = self.game.fight.ball.as_ref().map_or(tag.map_or(1, |t| t.1.max(1)), |b| b.replay_passes.max(1));
-        let run = ReplayRun { pos: 2 * start, end: 2 * len - 2, start: 2 * start, passes_left: passes - 1, live: tag.map_or(0, |t| t.2) };
+        let run = ReplayRun { pos: 2 * start, end: 2 * len - 2, start: 2 * start, passes_left: passes - 1, live: tag.map_or(0, |t| t.2), instant: false };
         self.replay = Some(run);
         self.game.show(Some((start, false)));
         // Ball keeps the live director through the replay
@@ -965,6 +973,24 @@ impl Bout {
         self.game.step_camera_only();
         self.phase = Phase::Replay { winner };
         self.phase_frame = 0;
+    }
+
+    /// Practice's COMBO REPLAY (0x80031E48 with its length): the last `frames` recorded, at least the K.O. replay's
+    /// fewest, as that one is shown; the fight goes on after it.
+    pub fn instant_replay(&mut self, frames: usize) {
+        let len = self.game.recorded.len();
+        if self.phase != Phase::Fight || len < 2 {
+            return;
+        }
+        let least = self.game.camera.data().end.replay.min_frames as usize;
+        let frames = if frames < least && len >= least + 3 { least } else { frames };
+        let start = len.saturating_sub(frames).min(len - 2);
+        self.replay = Some(ReplayRun { pos: 2 * start, end: 2 * len - 2, start: 2 * start, passes_left: 0, live: 0, instant: true });
+        self.game.show(Some((start, false)));
+        self.game.camera_mode = CameraMode::Replay;
+        self.replay_shot();
+        self.game.step_camera_only();
+        (self.phase, self.phase_frame) = (Phase::Replay { winner: None }, 0);
     }
 
     /// A replay shot (variants alternate, B first).

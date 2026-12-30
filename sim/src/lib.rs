@@ -1861,6 +1861,11 @@ impl Fighter {
         next.is_some_and(|to| self.moves(gd, to.bank).moves.get(to.index).is_some_and(|m| m.posture.raw & 0x204 != 0))
     }
 
+    /// Struck into the current move (+0x8A).
+    pub fn is_reacting(&self) -> bool {
+        self.reacting
+    }
+
     /// Struck into the current move (+0x8A): whether the practice dummy presses its quick roll now (0x800B84CC): nothing
     /// queued yet, a move with a flight whose links have a roll (type 0x1C). None: in a move of its own.
     pub fn may_quick_roll(&self, gd: &GameData) -> Option<bool> {

@@ -1997,7 +1997,12 @@ impl App {
         }
         self.hud.reset(&info);
         // (Tekken Tag's practice: a free fight, its menus not done)
-        let practice = (mode == Some(Mode::Practice) && self.roster.ttt.is_none()).then(|| practice::Practice::new(practice::PracticeData::load(&self.roster.screens)));
+        let practice = (mode == Some(Mode::Practice) && self.roster.ttt.is_none()).then(|| {
+            let mut p = practice::Practice::new(practice::PracticeData::load(&self.roster.screens));
+            p.names = names.clone().map(|n| n.to_uppercase());
+            p.movesets = [0, 1].map(|i| bout.game.fight.fighters[i].moveset.moveset_id.unwrap_or(-1));
+            p
+        });
         // the copying character (its voice row: sound.json's) picked with down held as the fight loads is wooden
         // (0x8002AA3C: pad bit 0x4000)
         let copy_row = self.sound.as_ref().and_then(|s| s.copy_row());
@@ -3895,6 +3900,10 @@ impl App {
                 pads = [play.map_or(held[0], |(_, pad)| pad), held[1]];
             }
         }
+        let mut combo_pad = None;
+        if let Some(p) = fight.practice.as_mut().filter(|_| fight.bout.phase == Phase::Fight) {
+            combo_pad = p.combo_step(select, &fight.bout.game.fight);
+        }
         // the practice dummy: its TRAINING DUMMY action, the second pad (CONTROLLER) or the CPU (VS CPU)
         if let (Some(p), None) = (fight.practice.as_ref(), p2_script) {
             let f = &fight.bout.game.fight;
@@ -3914,6 +3923,10 @@ impl App {
             dummy.countered = p.counters();
             if p.cpu().is_none() {
                 dummy.guard_input = p.dummy_guards();
+            }
+            // (COMBO TRAINING's combo on its player's pad)
+            if let Some((side, pad)) = combo_pad {
+                pads[side] = pad;
             }
         }
         // Force's co-op partner: the second player's pad (or the P2 script); 3P and 4P theirs
@@ -4125,7 +4138,14 @@ impl App {
         if let Some(p) = fight.practice.as_mut() {
             // a side acts on its own again (its own moves, not a reaction) once its combo is over
             let neutral = std::array::from_fn(|i| fight.bout.game.fight.fighters[i].current.bank == tekken_sim::data::Bank::Own);
-            p.hits(&fight.bout.game.fight.hits, neutral);
+            // (nothing is struck while a replay shows; the last hits are still there)
+            if fight.bout.phase == Phase::Fight {
+                p.hits(&fight.bout.game.fight.hits, neutral);
+                let f = &fight.bout.game.fight;
+                if let Some(frames) = p.replay_step(select, practice::stands(&f.fighters[0], &f.data)) {
+                    fight.bout.instant_replay(frames);
+                }
+            }
         }
         if let Some(v) = self.vfx.as_mut() {
             match fight.bout.replay_frame() {
@@ -8178,7 +8198,12 @@ impl App {
         // practice: START (or Esc) opens its menu; the menu takes the keys while open
         if let Some(p) = fight.practice.as_mut() {
             if !p.open {
-                if matches!(key, Key::Start | Key::Back) {
+                // (COMBO REPLAY: START ends it)
+                if fight.bout.replay_frame().is_some() {
+                    if key == Key::Start {
+                        fight.bout.skip();
+                    }
+                } else if key == Key::Start || (key == Key::Back && !(select && p.takes_select())) {
                     p.open_menu();
                 }
                 return true;
@@ -9800,7 +9825,7 @@ impl App {
                                 _ => {}
                             }
                         }
-                        if let Some(p) = &f.practice {
+                        if let Some(p) = f.practice.as_ref().filter(|_| f.bout.replay_frame().is_none()) {
                             let view = art::Screen::fit(ctx.content_rect());
                             let window = ctx.content_rect();
                             let project = |m: glam::Vec3| project_point(&cam, size, window, &view, m);
