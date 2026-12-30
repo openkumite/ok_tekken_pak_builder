@@ -425,6 +425,8 @@ struct T4Run {
     choice: Option<t4front::Choice>,
     /// P1's START held on the last step (PRACTICE leaves on a new press); P2's (TEAM BATTLE's challenger).
     start_held: bool,
+    /// THEATER's EMBU: the button that chose it, or any since, still down.
+    embu_held: bool,
     /// SELECT held on the pause menu's frame before.
     select_held: bool,
     join_held: bool,
@@ -3647,19 +3649,27 @@ impl App {
                 }
                 return;
             }
-            // the attract demo: over after its time or its round, a button or START to MODE SELECT (PCSX2)
-            let demo = self.t4.as_ref().and_then(|r| r.choice.as_ref()).is_some_and(|c| c.mode == t4front::Mode::Demo);
+            // the attract demo: over after its time or its round, a button or START to MODE SELECT (PCSX2); THEATER's EMBU
+            // to THEATER's next show
+            let shown = self.t4.as_ref().and_then(|r| r.choice.as_ref()).map(|c| c.mode);
+            let embu = shown.filter(|m| matches!(m, t4front::Mode::Embu(_)));
+            let demo = shown == Some(t4front::Mode::Demo) || embu.is_some();
             if demo {
                 let p = controls::merge(sp1.unwrap_or(pads[0]), sp2.unwrap_or(pads[1]));
-                let pressed = p.start || p.buttons != 0;
+                let down = p.start || p.buttons != 0;
+                // (an EMBU's: not the press that chose it)
+                let pressed = down && !(embu.is_some() && self.t4.as_ref().is_some_and(|r| r.embu_held));
+                if let Some(r) = self.t4.as_mut() {
+                    r.embu_held = down;
+                }
                 if pressed || self.t4.as_ref().is_some_and(|r| r.fight.attract_black() > 1.0) {
                     self.t4 = None;
                     self.scene = None;
                     if let Some(f) = self.t4front.as_mut() {
-                        if pressed {
+                        if pressed && embu.is_none() {
                             f.mode_select();
                         } else {
-                            f.after_match(t4front::Mode::Demo, None, [0, 0]);
+                            f.after_match(embu.unwrap_or(t4front::Mode::Demo), None, [0, 0]);
                         }
                     }
                     if let Some(a) = self.audio.as_mut() {
@@ -6133,7 +6143,7 @@ impl App {
             // (its music, from the intros on)
             let demo = choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
             let front = self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front));
-            let track = front.and_then(|f| f.fight_song(stage, demo)).or_else(|| ttt::t4_music(&self.assets.root, stage));
+            let track = front.and_then(|f| f.fight_song(stage, choice.as_ref().map(|c| c.mode))).or_else(|| ttt::t4_music(&self.assets.root, stage));
             fight.attract = demo;
             fight.survival = choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Survival);
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
@@ -6162,6 +6172,9 @@ impl App {
                 fight.fight.guard_damage = self.t4front.as_ref().is_some_and(|f| f.guard_damage(c.mode));
                 let carry = self.t4front.as_ref().map_or([None; 2], |f| f.carry());
                 fight.start_health = carry.map(|h| h.unwrap_or(fight.max_health));
+            }
+            if let Some(t4front::Mode::Embu(n)) = choice.as_ref().map(|c| c.mode) {
+                fight.embu(n)?;
             }
             let mut names = [None, None];
             for (k, record) in ttt.iter().enumerate().filter_map(|(k, r)| Some((k, (*r)?))) {
@@ -6193,6 +6206,7 @@ impl App {
                 won: 0,
                 choice,
                 start_held: true,
+                embu_held: true,
                 select_held: true,
                 join_held: true,
                 rounds: Vec::new(),
