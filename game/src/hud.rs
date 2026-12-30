@@ -401,6 +401,20 @@ pub struct Hud {
     pub state: HudState,
     /// The camera's projection (metres to clip space), for texts over the 3D scene; set by the app each frame.
     pub view_proj: Option<glam::Mat4>,
+    /// Over the fighters, not behind them ([`shadow_on_bars`]); set by the app each frame.
+    pub over: bool,
+}
+
+/// A camera at `eye` looking `down` (radians) so steeply that the floor within a shadow's reach of the fighters
+/// (`far`: the distance along the floor to what it looks at, metres) comes up to the bars' rows: a shadow, drawn over what
+/// lies behind the fighters, would black the bars out (the overhead shot of a knocked-out loser).
+pub fn shadow_on_bars(eye_y: f32, down: f32, fov_y: f32, far: f32) -> bool {
+    /// How far a shadow falls from its fighter at most, metres.
+    const REACH: f32 = 6.0;
+    // the lowest row of the bars, names and round marks: 90 of 480, from the middle up
+    let row = ((1.0 - 2.0 * 90.0 / 480.0) * (fov_y / 2.0).tan()).atan();
+    let angle = down - row;
+    angle > 0.0 && (angle >= std::f32::consts::FRAC_PI_2 || eye_y / angle.tan() < far + REACH)
 }
 
 /// What the HUD counts step by step (a replay's seek copies keep it: the bars and the run's time as they were).
@@ -440,7 +454,7 @@ struct BallHud {
 
 impl Hud {
     pub fn new(data: HudData) -> Self {
-        Self { data, t3: None, state: HudState::default(), view_proj: None }
+        Self { data, t3: None, state: HudState::default(), view_proj: None, over: false }
     }
 
     /// The run's fighting time so far (frames).
@@ -732,8 +746,11 @@ impl Hud {
             self.draw_ball(&painter, &v, art, &d.ball);
         }
         under(&painter, &scene);
-        // everything above is drawn behind the fighters (the game's 2D list B); the round texts are in front
-        kumite_sdk::egui::behind(&painter);
+        // everything above is drawn behind the fighters (the game's 2D list B; not where their shadows would cover it);
+        // the round texts are in front
+        if !self.over {
+            kumite_sdk::egui::behind(&painter);
+        }
         let painter = front(ctx, &v);
         if info.demo {
             d.demo.draw(&painter, &v, art);
@@ -1480,6 +1497,18 @@ pub fn t4_banners_tinted(painter: &egui::Painter, v: &View, art: &Art, root: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bars go over the fighters' shadows when the camera looks straight down on them, and stay behind the
+    /// fighters in the fight's own views.
+    #[test]
+    fn the_bars_go_over_a_shadow_seen_from_above() {
+        let fov = 31f32.to_radians();
+        // the overhead shot, a fight's low camera, a high one whose floor meets the bars far behind the fighters
+        assert!(shadow_on_bars(3.0, 85f32.to_radians(), fov, 0.3));
+        assert!(!shadow_on_bars(1.3, 4f32.to_radians(), fov, 4.0));
+        assert!(!shadow_on_bars(2.5, 12f32.to_radians(), fov, 5.0));
+        assert!(shadow_on_bars(4.0, 45f32.to_radians(), fov, 4.0));
+    }
 
     /// A blow's lost health stands 15 frames and is gone after 45, not while paused; a round won lights after 30 with
     /// its flare; a new round's full bar leaves nothing behind.

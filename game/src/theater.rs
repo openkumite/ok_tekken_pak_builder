@@ -102,6 +102,15 @@ impl TheaterData {
         v["names"][i].as_str().unwrap_or_default().to_string()
     }
 
+    /// The header over the cell `on`: an extra fighter's ending names its own game (its second line, TEKKEN 2) in place
+    /// of this one, as TEKKEN 2 MOVIE THEATER.
+    fn title(&self, title: &str, on: Option<&Entry>) -> String {
+        match on.filter(|e| e.mask >> 32 != 0).and_then(|e| e.lines[1].as_deref()) {
+            Some(game) => title.replacen("TEKKEN 3", game, 1),
+            None => title.to_string(),
+        }
+    }
+
     /// Movie `p`'s file is there.
     pub fn there(&self, p: usize) -> bool {
         self.there.get(p).copied().unwrap_or(false)
@@ -413,7 +422,8 @@ impl Theater {
             let d = (a & 31) as f32 * (sw / 16.0) / 2.0;
             cx += if a & 0x100 == 0 { d } else { -d };
         }
-        let t = h["title"][title].as_str().unwrap_or_default();
+        let t = self.data.title(h["title"][title].as_str().unwrap_or_default(), self.cell(self.cursor).filter(|_| self.music.is_none()));
+        let t = t.as_str();
         let colour = num(&h["title_colours"][title]) as u32;
         printf(painter, v, art, 1, &[6, colour], cx - art.text_w(1, t) / 2.0, y, t);
         let push = h["push"].as_str().unwrap_or_default();
@@ -900,6 +910,26 @@ mod tests {
         let p = d.params(20).unwrap();
         assert!(p.looped && p.frames == 1002 && p.file == 18);
         assert_eq!(d.params(14).unwrap().captions.len(), 1);
+    }
+
+    /// With everything unlocked no cell is left locked, and the music player is there; with a fresh save they are not.
+    #[test]
+    fn every_ending_is_there_when_all_are_unlocked() {
+        let Some(d) = data().map(Arc::new) else { return };
+        assert!(d.entries.iter().flatten().all(|e| d.status(e, u64::MAX, u32::MAX).is_some()));
+        assert!(Theater::new(d.clone(), u64::MAX, u32::MAX).all && !Theater::new(d, 0, 0).all);
+    }
+
+    /// The header goes with the cell the cursor is on: the Tekken 2 fighters' endings are TEKKEN 2's.
+    #[test]
+    fn the_title_names_the_endings_game() {
+        let Some(d) = data() else { return };
+        let title = "  %cTEKKEN 3 MOVIE THEATER";
+        for e in d.entries.iter().flatten() {
+            let expect = if e.mask >> 32 != 0 { "  %cTEKKEN 2 MOVIE THEATER" } else { title };
+            assert_eq!(d.title(title, Some(e)), expect, "{:?}", e.lines);
+        }
+        assert_eq!(d.title(title, None), title);
     }
 
     /// The extra fighters end with their own movies, by costume: two costumes' differ for some (one

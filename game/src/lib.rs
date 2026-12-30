@@ -5797,12 +5797,7 @@ impl App {
                 self.start_demo();
             }
             Outcome::Attract => self.request_title(),
-            Outcome::OpenTheater => {
-                if let Some(t) = self.roster.theater.clone() {
-                    self.screen =
-                        Some(Screen::Theater(Box::new(theater::Theater::new(t.clone(), theater::TheaterData::locks(self.records.endings, self.records.endings_extra), self.records.alternate))));
-                }
-            }
+            Outcome::OpenTheater => self.open_theater(save::unlock_all_characters()),
             Outcome::Theater(e) => self.theater_event(e),
             Outcome::OpenReplays => self.replays = Some(replay_view::Browser::new(self.assets.fingerprint(), None)),
             Outcome::OpenGraphics(difficulty) => {
@@ -5874,6 +5869,13 @@ impl App {
         }
         let movie = s["movie"].as_str().and_then(|f| std::path::Path::new(f).file_stem()?.to_str()?.parse().ok());
         self.screen = Some(if s["presents"] == true { Screen::Presents { frame: 0, next: movie.map_or(menu::AttractNext::Embu, menu::AttractNext::Movie) } } else { Screen::title() });
+    }
+
+    /// THEATER MODE with every ending there (`all`: the app's setting, on unless switched off), or those the save saw.
+    fn open_theater(&mut self, all: bool) {
+        let Some(t) = self.roster.theater.clone() else { return };
+        let (seen, alt) = if all { (u64::MAX, u32::MAX) } else { (theater::TheaterData::locks(self.records.endings, self.records.endings_extra), self.records.alternate) };
+        self.screen = Some(Screen::Theater(Box::new(theater::Theater::new(t, seen, alt))));
     }
 
     /// What the Theater asked for: a movie (the Theater comes back after it), the music player's track, the exit.
@@ -9196,6 +9198,9 @@ impl App {
             let proj = cam.projection(r.aspect());
             let view = cam.view();
             self.hud.view_proj = Some(proj * view);
+            let (look, flat) = (cam.target - cam.eye, glam::Vec2::new(cam.target.x - cam.eye.x, cam.target.z - cam.eye.z));
+            let down = -look.normalize_or_zero().y.clamp(-1.0, 1.0).asin();
+            self.hud.over = cam.shadow.is_some() && hud::shadow_on_bars(cam.eye.y, down, cam.fov_y, flat.length());
         }
         if self.debug.no_shadows {
             (cam.shadow, blobs) = (None, Vec::new());
