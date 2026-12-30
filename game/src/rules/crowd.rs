@@ -126,6 +126,14 @@ pub struct Walker {
     budget: i32,
     gone: bool,
     pub seed: u32,
+    /// How it gives way to the fight (Tekken 4's, 0x254AE0), and the round it stands on its spot for.
+    pub dodge: Option<super::dodge::Dodge>,
+    round: Option<u32>,
+    /// It has moved off its spot this round: where it is is where its hips are.
+    free: bool,
+    /// Where each of a Tekken 4 crowd's (model, motion)'s frames has the hips (x, z of its root, m).
+    /// Shared: a replay's snapshots copy the walker.
+    pub paths: std::sync::Arc<BTreeMap<(usize, usize), Vec<glam::Vec2>>>,
     /// Each (model, motion)'s frames, of the models it can show (none: one not loaded, which holds it).
     pub frames: BTreeMap<(usize, usize), i32>,
 }
@@ -179,16 +187,28 @@ impl Walker {
             budget: -1,
             gone: false,
             seed,
+            dodge: super::dodge::Dodge::new(&p["dodge"]),
+            round: None,
+            free: false,
+            paths: Default::default(),
             frames: BTreeMap::new(),
         };
         me.restart();
         me
     }
 
-    /// Tekken 4's fight in start area `area` about `middle` (0x1A84E0): it stands on its spot there (none: where it was),
-    /// facing the fight.
-    pub fn stand(&mut self, area: usize, middle: Vec3) {
-        if self.spots.is_empty() || self.area == Some(area) {
+    /// Tekken 4's fight in start area `area` about `middle`, its round `round` (0x1A84E0): it stands on its spot there
+    /// (none: where it was), facing the fight.
+    pub fn stand(&mut self, area: usize, round: u32, middle: Vec3) {
+        let moved = self.round.replace(round) != Some(round) && self.free;
+        if moved {
+            self.free = false;
+            if let Some(d) = &mut self.dodge {
+                d.reset();
+            }
+            self.restart();
+        }
+        if self.spots.is_empty() || self.area == Some(area) && !moved {
             return;
         }
         self.area = Some(area);
@@ -196,6 +216,69 @@ impl Walker {
         let to = middle - self.at;
         self.heading = to.x.atan2(to.z).to_degrees();
         (self.pos, self.turn) = (self.at, 0.0);
+    }
+
+    /// Where its root is off the hips' place this frame (its own axes, turned to the arena).
+    fn off(&self) -> Vec3 {
+        let p = self.paths.get(&(self.model, self.motion)).and_then(|p| p.get(self.frame.max(0) as usize)).copied().unwrap_or_default();
+        glam::Quat::from_rotation_y((self.heading + self.turn).to_radians()) * Vec3::new(p.x, 0.0, p.y)
+    }
+
+    /// Where its hips are (m, at its floor's height).
+    pub fn hips(&self) -> Vec3 {
+        if self.free {
+            self.pos
+        } else {
+            self.pos + self.off()
+        }
+    }
+
+    /// Where it is is where its hips are: its motion's root is not to be drawn as well.
+    pub fn in_place(&self) -> bool {
+        self.free
+    }
+
+    /// A frame of giving way to the fight about `middle` (after [`Self::step`]): what it does, its turn and how far its
+    /// motion takes it, and out of every fighter's way. `floor`: the height at a place.
+    pub fn give_way(&mut self, a: &super::dodge::Around, middle: Vec3, floor: impl Fn(Vec3) -> Option<f32>) {
+        use super::dodge;
+        if self.gone || self.wait > 0 || self.paths.is_empty() || self.motion == FLINCH {
+            return;
+        }
+        let at = self.hips();
+        let mut to = at;
+        if let Some(mut d) = self.dodge.take() {
+            d.look(at, a);
+            if d.playing.is_none()
+                && let Some(m) = d.advance()
+            {
+                (self.pos, self.free) = (at, true);
+                (self.motion, self.frame) = (m, 0);
+            }
+            if self.free {
+                let was = (self.heading + self.turn).to_radians();
+                self.turn += (d.turn(at, was, middle) - was).to_degrees();
+            }
+            if d.playing.is_some()
+                && self.frame > 0
+                && let Some(p) = self.paths.get(&(self.model, self.motion))
+            {
+                let f = |k: i32| p.get(k as usize).copied().unwrap_or_default();
+                let by = f(self.frame) - f(self.frame - 1);
+                let by = glam::Quat::from_rotation_y((self.heading + self.turn).to_radians()) * Vec3::new(by.x, 0.0, by.y);
+                let q = dodge::walk(a.walls, glam::Vec2::new(at.x, at.z), glam::Vec2::new(by.x, by.z));
+                to = Vec3::new(q.x, at.y, q.y);
+            }
+            self.dodge = Some(d);
+        }
+        to = dodge::clear(to, a.fighters, a.limbs, a.walls);
+        if to != at {
+            (self.pos, self.free) = (to, true);
+            // (up or down a step, not onto what stands over it)
+            if let Some(y) = floor(to).filter(|y| (y - to.y).abs() < 0.5) {
+                self.pos.y = y;
+            }
+        }
     }
 
     /// Underground's spectators (Tekken 4): the crowd cheers now, bodies fall at `falls` (m). Then back to its script.
@@ -257,7 +340,10 @@ impl Walker {
 
     /// The script from its start (0x3D8908): back where it stands, its wait and start frame at random.
     fn restart(&mut self) {
-        (self.pos, self.turn, self.step) = (self.at, 0.0, 0);
+        self.step = 0;
+        if !self.free {
+            (self.pos, self.turn) = (self.at, 0.0);
+        }
         self.loops.clear();
         self.wait = self.between(self.wait_range);
         self.frame = self.between(self.start_range);
@@ -308,9 +394,17 @@ impl Walker {
 
     /// Its motion ended (0x3D8D38 decides, 0x3D8E30 does it).
     fn end(&mut self) {
+        if let Some(d) = self.dodge.as_mut().filter(|d| d.playing.is_some()) {
+            match d.advance() {
+                Some(m) => (self.motion, self.frame) = (m, 0),
+                None => self.restart(),
+            }
+            return;
+        }
         if self.motion == FLINCH {
             // (a new motion goes on from where the hips are, as a fighter's: 0x183514)
-            self.at -= glam::Quat::from_rotation_y((self.heading + self.turn).to_radians()) * Vec3::Z * RECOIL;
+            let back = glam::Quat::from_rotation_y((self.heading + self.turn).to_radians()) * Vec3::Z * RECOIL;
+            (self.at, self.pos) = (self.at - back, self.pos - back);
         }
         if self.motion == FLINCH || CHEER.contains(&self.motion) {
             return self.restart();
@@ -484,11 +578,48 @@ mod tests {
             "script": [], "spots": [[1.0, 0.0, 0.0], [8.0, 0.0, 0.0], null]});
         let mut w = Walker::new(&p, &json!({}), &json!([]), 1);
         w.frames = [((0, 3), 100)].into();
-        w.stand(1, Vec3::ZERO);
+        w.stand(1, 1, Vec3::ZERO);
         assert_eq!(w.now().map(|n| (n.2, n.3)), Some((Vec3::new(8.0, 0.0, 0.0), -90.0)));
         // (no spot in area 2: it stays, facing the fight there)
-        w.stand(2, Vec3::new(20.0, 0.0, 0.0));
+        w.stand(2, 2, Vec3::new(20.0, 0.0, 0.0));
         assert_eq!(w.now().map(|n| (n.2, n.3)), Some((Vec3::new(8.0, 0.0, 0.0), 90.0)));
+    }
+
+    #[test]
+    fn it_gives_way_and_stands_on_its_spot_again_next_round() {
+        use super::super::dodge::Around;
+        let p = json!({"at": [0.0, 0.0, 0.0], "heading": 0.0, "motions": [9], "wait": [0, 0], "start": [0, 0], "repeat": -1, "script": [],
+            "spots": [[0.0, 0.0, 0.0]], "dodge": {"back": [1, 2], "away": [3, 4, 5], "hold": 1}});
+        let mut w = Walker::new(&p, &json!({}), &json!([]), 1);
+        let way = |by: f32| (0..10).map(|k| glam::Vec2::new(0.0, by * k as f32)).collect::<Vec<_>>();
+        w.frames = [1, 2, 3, 4, 5, 9].map(|m| ((0, m), 10)).into();
+        w.paths = std::sync::Arc::new([(1, -0.02), (2, -0.03), (3, -0.05), (4, -0.1), (5, -0.05), (9, 0.0)].map(|(m, by)| ((0, m), way(by))).into());
+        w.stand(0, 1, Vec3::Z * 9.0);
+        let run = |w: &mut Walker, z: f32| {
+            w.step();
+            let (f, at) = ([Vec3::new(0.0, 1.0, z)], [w.hips()]);
+            w.give_way(&Around { fighters: &f, limbs: &[], wide: false, room: 0.0, people: &at, me: 0, walls: &[] }, Vec3::Z * z, |_| Some(0.0));
+            w.hips().z
+        };
+        // nobody near: still on its spot, on its own motion
+        (0..30).for_each(|_| _ = run(&mut w, 9.0));
+        assert_eq!((w.motion, w.in_place(), w.hips()), (9, false, Vec3::ZERO));
+        // a fighter walks up at 5 cm a frame: it is always clear of it, and its hips never jump
+        let mut last = 0.0;
+        for k in 0..200 {
+            let f = 9.0 - 0.05 * k as f32;
+            let z = run(&mut w, f);
+            assert!(f - z > 0.6, "frame {k}: {z} {f}");
+            assert!((z - last).abs() < 0.12, "frame {k}: {last} to {z}");
+            last = z;
+        }
+        assert!(w.in_place() && last < -2.5);
+        // the fight goes: its motion ends, it stands where it is
+        (0..60).for_each(|_| _ = run(&mut w, 30.0));
+        assert_eq!(w.motion, 9);
+        assert!((w.hips().z - last).abs() < 1.5);
+        w.stand(0, 2, Vec3::Z * 9.0);
+        assert_eq!((w.motion, w.in_place(), w.hips()), (9, false, Vec3::ZERO));
     }
 
     #[test]

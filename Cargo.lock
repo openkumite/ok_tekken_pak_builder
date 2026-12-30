@@ -3364,7 +3364,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tekken4_converter?branch=main#0b1946cffff5963f607a89aac8eedbe2850dc7c4"
+source = "git+https://github.com/openkumite/ok_tekken4_converter?branch=main#ff435ce3b704f3aeb63c0d7f4aa553fed11efcba"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -3377,7 +3377,7 @@ dependencies = [
 
 [[package]]
 name = "ok_tekken_pak_builder"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -4836,7 +4836,7 @@ dependencies = [
 
 [[package]]
 name = "tekken_pak"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "claxon",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "tekken_sim"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "glam",

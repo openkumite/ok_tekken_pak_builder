@@ -53,6 +53,7 @@ mod tagrun;
 mod theater;
 pub mod ttt;
 mod video;
+mod weld;
 
 use kumite_net::{direct, online};
 pub(crate) use kumite_sdk::gpu;
@@ -110,6 +111,8 @@ pub struct Scene {
     /// the fight's place mm, alpha).
     pub debris: Vec<(u32, Vec<DebrisCopy>)>,
     pub flying: Vec<(u32, glam::Mat4, f32)>,
+    /// A Tekken 4 arena's flying objects ([`Scene::t4_objects`]): one of each one's meshes in `moving` and its joint.
+    pub objects_at: Vec<(usize, usize)>,
     /// TEKKEN FORCE's doors: their nodes' places from where they stand shut (node id, matrix mm) and those drawn so
     /// (`brk`'s mesh, its matrix).
     pub doors: Vec<(u32, glam::Mat4)>,
@@ -363,6 +366,9 @@ impl Person {
         let mut shift = root * (self.walker.scale() - 1.0);
         if turned {
             shift.z -= 2.0 * root.z;
+        }
+        if self.walker.in_place() {
+            (shift.x, shift.z) = (-root.x, -root.z);
         }
         let shift = glam::Mat4::from_translation(shift);
         for m in &mut pose {
@@ -1283,6 +1289,7 @@ impl Scene {
             force_name: None,
             force_texts: vec![],
             flying: vec![],
+            objects_at: vec![],
             doors: vec![],
             doors_drawn: HashMap::new(),
             channels: vec![],
@@ -1404,17 +1411,25 @@ impl Scene {
     /// do not follow a replay's seeking; upgrade: the fight's frame counter.
     /// Where a Tekken 4 arena's flying objects (Building's helicopters) are now, by their nodes `.._objN_slot1` (m).
     fn t4_objects(&self) -> Vec<glam::Vec3> {
+        let at = |&(m, k): &(usize, usize)| {
+            let MovingKind::Track { chain, place, .. } = &self.moving.get(m)?.kind else { return None };
+            Some(ok_pak_assets::Joint::chain_with(chain.get(..=k)?, self.frame, *place, self.eye, &|_| None).w_axis.truncate())
+        };
+        self.objects_at.iter().filter_map(at).collect()
+    }
+
+    /// Which of `moving` those are, by their joints' names (looked for once: a fight asks where they are each step).
+    fn find_t4_objects(&mut self) {
         let mut seen: Vec<&str> = vec![];
-        let mut out = vec![];
-        for m in &self.moving {
-            let MovingKind::Track { chain, place, .. } = &m.kind else { continue };
+        self.objects_at.clear();
+        for (i, m) in self.moving.iter().enumerate() {
+            let MovingKind::Track { chain, .. } = &m.kind else { continue };
             let Some(k) = chain.iter().position(|j| j.name.contains("_obj") && j.name.ends_with("_slot1")) else { continue };
             if !seen.contains(&chain[k].name.as_str()) {
                 seen.push(&chain[k].name);
-                out.push(ok_pak_assets::Joint::chain_with(&chain[..=k], self.frame, *place, self.eye, &|_| None).w_axis.truncate());
+                self.objects_at.push((i, k));
             }
         }
-        out
     }
 
     pub fn animate(&mut self, r: &Renderer) {
@@ -2432,7 +2447,10 @@ impl SceneSource<'_> {
             scene.wind = self.stage_json(stage).filter(|s| s["wind"].is_object()).map(|s| tekken::weather::Wind::new(&s["wind"]));
         }
         match arcade.unwrap_or_else(|| self.assets.stage(stage)) {
-            Ok(st) => {
+            Ok(mut st) => {
+                if ttt::t4_file(stage).is_some() {
+                    st.sky.iter_mut().for_each(weld::weld);
+                }
                 let sky_image = st.sky_picture.as_ref().map(|p| p.image);
                 let tex: Vec<_> = st
                     .textures
@@ -2587,6 +2605,7 @@ impl SceneSource<'_> {
                     Some(Moving { mesh, kind })
                 };
                 scene.moving = st.sky.iter().enumerate().filter_map(moving).collect();
+                scene.find_t4_objects();
                 // (the breakable objects' nodes, hidden until their script shows them)
                 scene.brk = (st.sky.iter().enumerate()).filter_map(|(k, m)| Some((k, (m.brk?, (m.motion.is_none() && m.fade.is_none()).then(|| conv(m)), false)))).collect();
                 scene.broken = tekken_sim::breaks::Breaks::from_pack(&st.t4_breaks).hidden().collect();
@@ -2735,6 +2754,7 @@ impl SceneSource<'_> {
             let Some(motions) = p["motions"].as_array() else { continue };
             let mut motions: Vec<u64> = motions.iter().filter_map(serde_json::Value::as_u64).collect();
             motions.extend(tekken::crowd::reactions(stage as u16, &motions));
+            motions.extend(tekken::dodge::Dodge::new(&p["dodge"]).iter().flat_map(|d| d.motions().map(|m| m as u64).collect::<Vec<_>>()));
             let mut bodies = vec![];
             for k in wears(p) {
                 let ch = models.entry(k).or_insert_with(|| {
@@ -2783,9 +2803,18 @@ impl SceneSource<'_> {
             // (each its own random numbers, the same each time the arena loads)
             let mut walker = tekken::crowd::Walker::new(p, &json["walk"], &json["scales"], out.len() as u32 + 1);
             walker.watches = ttt::t4_file(stage).is_some() && tekken::crowd::watches(stage as u16, &motions);
+            let mut paths = std::collections::BTreeMap::new();
             for (k, ch, _, clips, _) in &bodies {
                 walker.frames.extend(clips.iter().map(|(&m, &c)| ((*k, m), ch.clips.get(c).map_or(1, |c| c.frames.max(1) as i32))));
+                // (a Tekken 4 arena's: where each frame has the hips, the Z turned as `Person::posed` draws it)
+                if let Some(root) = ch.nodes.iter().position(|n| n.parent.is_none()).filter(|_| ttt::t4_file(stage).is_some()) {
+                    paths.extend(clips.iter().map(|(&m, &c)| {
+                        let n = ch.clips.get(c).map_or(1, |c| c.frames.max(1));
+                        ((*k, m), (0..n).map(|f| ch.pose(c, f, false)[root].w_axis).map(|w| glam::Vec2::new(w.x, -w.z)).collect())
+                    }));
+                }
             }
+            walker.paths = paths.into();
             out.push(Person { bodies, walker, hidden: Default::default() });
         }
         out
@@ -3032,7 +3061,7 @@ impl App {
                 let cheer = std::mem::replace(&mut s.cheers, t.fight.roar.hits) < t.fight.roar.hits;
                 let falls = t.fight.falls();
                 for p in &mut s.people {
-                    p.walker.stand(t.fight.area, t.fight.middle());
+                    p.walker.stand(t.fight.area, t.fight.round, t.fight.middle());
                     p.walker.react(cheer, &falls);
                 }
             }
@@ -3065,6 +3094,15 @@ impl App {
                 thunder = sounds;
             }
             if let Some(t) = self.t4.as_ref() {
+                // (each gives way to the fighters from where all stood)
+                let ([fighters, limbs], wide) = t.fight.crowded();
+                let people: Vec<glam::Vec3> = s.people.iter().map(|p| p.walker.hips()).collect();
+                let walls = s.walls.as_ref().map_or(&[][..], |w| &w.segments[..]);
+                let floor = |at: glam::Vec3| Some(s.floor.as_ref()?.top(at * tekken::UNITS)? / tekken::UNITS);
+                let room = tekken::dodge::room(t.fight.stage as u16);
+                for (me, p) in s.people.iter_mut().enumerate() {
+                    p.walker.give_way(&tekken::dodge::Around { fighters: &fighters, limbs: &limbs, wide, room, people: &people, me, walls }, t.fight.middle(), floor);
+                }
                 let hips = t.fight.hips();
                 let seen: Vec<glam::Vec3> = (0..2).filter(|&k| !t.fight.hidden[k]).map(|k| hips[k]).collect();
                 s.people.iter_mut().for_each(|p| p.watch(&seen));
