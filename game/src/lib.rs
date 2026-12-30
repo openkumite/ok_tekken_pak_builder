@@ -5288,6 +5288,11 @@ impl App {
     /// The boss-change scene: started when the bout stops for it, one frame per step, then the swap.
     fn step_cutscene(&mut self) {
         if self.fight.as_ref().is_some_and(|f| f.cutscene.is_none()) {
+            // (Time Attack goes straight to the swap: 0x80050968)
+            if self.fight.as_ref().and_then(|f| f.setup.as_ref()).is_some_and(|s| s.mode == Mode::TimeAttack) {
+                self.finish_cutscene();
+                return;
+            }
             if let Err(e) = self.start_cutscene() {
                 log::error!("the boss-change scene: {e:#}");
                 self.finish_cutscene();
@@ -5346,6 +5351,8 @@ impl App {
             return;
         };
         let (round, wins) = (fight.bout.round, fight.bout.wins);
+        // (Time Attack's new fight starts its clock from the stages before: this stage's time so far goes on)
+        let clock = self.hud.run_frames();
         let mut ladder = fight.ladder.clone();
         if let Some(l) = ladder.get_mut(setup.level) {
             *l = data.becomes; // a continue retries the one it became
@@ -5356,6 +5363,7 @@ impl App {
         if let Some(f) = self.fight.as_mut() {
             f.bout.resume_match(round, wins);
         }
+        self.hud.state.run_frames = clock;
     }
 
     /// A menu key from the player (keyboard, gamepad, `--keys`). False: it leaves the game.
