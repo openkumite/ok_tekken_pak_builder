@@ -433,6 +433,11 @@ impl Practice {
         self.mode as usize
     }
 
+    /// HIT ANALYSIS (item 5 in every sub-menu): the fighters lit green while they can take a command, red while not (0x800B66B8).
+    pub fn analysis(&self) -> bool {
+        self.values[self.mode_index()][5] == 1
+    }
+
     /// ATTACK DATA (item 4 in every sub-menu).
     fn attack_data(&self) -> bool {
         self.values[self.mode_index()][4] == 1
@@ -1133,6 +1138,25 @@ mod tests {
     }
 
     /// The bout shows its last frames again and the fight goes on, the fighters where they were.
+    #[test]
+    fn hit_analysis_tells_who_is_free() {
+        let Ok(a) = ok_pak_assets::Assets::new(crate::test_assets()) else { return };
+        let mut g = tekken::Game::load(&a, [71, 71]).expect("the fighters");
+        for _ in 0..30 {
+            g.step([Pad::default(); 2]);
+        }
+        let free = |g: &tekken::Game| g.fight.fighters[0].free(&g.fight.data);
+        assert!(free(&g), "standing");
+        g.step([Pad { buttons: 8, ..Pad::default() }, Pad::default()]);
+        let kick: Vec<bool> = (0..60)
+            .map(|_| {
+                g.step([Pad::default(); 2]);
+                free(&g)
+            })
+            .collect();
+        assert!(!kick[3] && kick[59], "a kick is not free, its end is: {kick:?}");
+    }
+
     #[test]
     fn an_instant_replay_returns_to_the_fight() {
         use tekken::bout::{Bout, Phase};
