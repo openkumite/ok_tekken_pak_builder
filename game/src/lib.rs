@@ -3900,14 +3900,19 @@ impl App {
             let f = &fight.bout.game.fight;
             let low = f.fighters[0].current_move(&f.data).attack_mask.mask == 0x10F;
             let d = &f.fighters[1];
-            let down = p.data.inactive_moveset.is_none_or(|m| d.moveset.moveset_id != Some(m)) && d.next_is_lying(&f.data);
+            let active = p.data.inactive_moveset.is_none_or(|m| d.moveset.moveset_id != Some(m));
+            let down = active && d.next_is_lying(&f.data);
+            let roll = d.may_quick_roll(&f.data).filter(|_| active).map(|can| can && f.frame & 1 == 1);
             pads[1] = if p.dummy_on_pad2() {
                 kb2
             } else if p.cpu().is_some() {
                 Pad::default()
             } else {
-                p.dummy_pad(f.facing_right(1), low, down)
+                p.dummy_pad(f.facing_right(1), low, down, roll)
             };
+            if p.cpu().is_none() {
+                fight.bout.game.fight.fighters[1].guard_input = p.dummy_guards();
+            }
         }
         // Force's co-op partner: the second player's pad (or the P2 script); 3P and 4P theirs
         if fight.bout.game.fight.partner.is_some() {

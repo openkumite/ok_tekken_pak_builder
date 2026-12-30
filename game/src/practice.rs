@@ -229,7 +229,8 @@ const STAND_GUARD: usize = 2;
 const CROUCH_GUARD: usize = 3;
 const GUARD_ALL: usize = 4;
 const AUTO_GUARD: usize = 5;
-// (6, 7: QUICK ROLL DOWN / UP)
+const QUICK_ROLL_DOWN: usize = 6;
+const QUICK_ROLL_UP: usize = 7;
 const CONTROLLER: usize = 8;
 
 pub struct Practice {
@@ -311,6 +312,12 @@ impl Practice {
         self.dummy() == CONTROLLER
     }
 
+    /// The dummy guards without a direction (+0xCA): AUTO GUARD (0x800B82B8) and CONTROLLER (0x800B4264) alone; the
+    /// others take every hit they hold no guard against.
+    pub fn dummy_guards(&self) -> bool {
+        matches!(self.dummy(), AUTO_GUARD | CONTROLLER)
+    }
+
     pub fn open_menu(&mut self) {
         self.open = true;
         self.changed = false;
@@ -375,11 +382,16 @@ impl Practice {
 
     /// The dummy's pad (freestyle actions, 0x800B81A8); `facing_right`: the dummy faces +x; `low`: the attacker's
     /// current move hits low; `down`: the dummy's next move is a lying one, so it holds up to get up instead of
-    /// its action (0x800B82E4, every action; not for `inactive_moveset`): the quick rolls too, which take it unless
-    /// juggled (+0x8A), when 0x800B84CC presses their roll.
-    /// shortcut: the quick rolls' roll (0x800B84CC) is not done, they only get up; do it once +0x8A is tracked.
-    pub fn dummy_pad(&self, facing_right: bool, low: bool, down: bool) -> Pad {
+    /// its action (0x800B82E4, every action; not for `inactive_moveset`). `roll`: struck, whether a quick roll's buttons
+    /// are down on this frame (every other one while the move can roll, 0x800B84CC); the quick rolls hold up only
+    /// when it is None.
+    pub fn dummy_pad(&self, facing_right: bool, low: bool, down: bool, roll: Option<bool>) -> Pad {
         let back = |p: Pad| if facing_right { Pad { left: true, ..p } } else { Pad { right: true, ..p } };
+        if let (Some(press), QUICK_ROLL_DOWN | QUICK_ROLL_UP) = (roll, self.dummy()) {
+            // (down: 3+4, 0x60; up: 1+2, 0x90)
+            let buttons = if self.dummy() == QUICK_ROLL_DOWN { 0b1100 } else { 0b0011 };
+            return Pad { buttons: if press { buttons } else { 0 }, ..Pad::default() };
+        }
         if down {
             return Pad { up: true, ..Pad::default() };
         }
@@ -646,10 +658,10 @@ mod tests {
         let mut p = Practice::new(d);
         for value in STAND..CONTROLLER {
             p.values[0][2] = value;
-            assert!(p.dummy_pad(true, false, true).up, "dummy {value}");
+            assert!(p.dummy_pad(true, false, true, None).up, "dummy {value}");
         }
         p.values[0][2] = CROUCH;
-        assert!(p.dummy_pad(true, false, false).down && !p.dummy_pad(true, false, false).up);
+        assert!(p.dummy_pad(true, false, false, None).down && !p.dummy_pad(true, false, false, None).up);
     }
 
     /// Knocked down (lying face up, common alias 153), the dummy gets up in every TRAINING DUMMY action: it holds up
@@ -667,12 +679,77 @@ mod tests {
             let mut up = None;
             for k in 0..60 {
                 let f = &g.fight;
-                let pad = p.dummy_pad(f.facing_right(1), false, f.fighters[1].next_is_lying(&f.data));
+                let pad = p.dummy_pad(f.facing_right(1), false, f.fighters[1].next_is_lying(&f.data), None);
                 g.step([Pad::default(), pad]);
                 up = up.or((!lying(&g)).then_some(k));
             }
             assert!(up.is_some_and(|k| k <= 2) && !lying(&g), "dummy {value}: up at {up:?}");
         }
+    }
+
+    /// Paul's d/f+2 at the dummy: only the ones that guard take no damage.
+    #[test]
+    fn only_a_guarding_dummy_blocks() {
+        let (Some(d), Ok(a)) = (data(), ok_pak_assets::Assets::new(crate::test_assets())) else { return };
+        let mut p = Practice::new(d);
+        for value in STAND..=CONTROLLER {
+            p.values[0][2] = value;
+            let mut g = tekken::Game::load(&a, [71, 71]).expect("Paul");
+            let full = g.fight.fighters[1].health;
+            for k in 0..200 {
+                g.fight.fighters[1].guard_input = p.dummy_guards();
+                let f = &g.fight;
+                let near = (f.fighters[0].root() - f.fighters[1].root()).length() / tekken::UNITS < 1.3;
+                let own = match k % 12 {
+                    0 if near => Pad { right: true, down: true, buttons: 2, ..Pad::default() },
+                    _ => Pad { right: !near, ..Pad::default() },
+                };
+                let pad = if value == CONTROLLER { Pad::default() } else { p.dummy_pad(f.facing_right(1), false, false, None) };
+                g.step([own, pad]);
+            }
+            // (a mid: crouching does not guard it)
+            let guards = matches!(value, STAND_GUARD | GUARD_ALL | AUTO_GUARD | CONTROLLER);
+            assert_eq!(g.fight.fighters[1].health == full, guards, "dummy {value}");
+        }
+    }
+
+    /// Launched, the QUICK ROLL dummies press their roll on every other frame and roll as they land, each to its side;
+    /// the standing one lies there first.
+    #[test]
+    fn a_launched_dummy_quick_rolls() {
+        let (Some(d), Ok(a)) = (data(), ok_pak_assets::Assets::new(crate::test_assets())) else { return };
+        let mut p = Practice::new(d);
+        let mut ends = Vec::new();
+        for value in [STAND, QUICK_ROLL_DOWN, QUICK_ROLL_UP] {
+            p.values[0][2] = value;
+            let mut g = tekken::Game::load(&a, [71, 71]).expect("Paul");
+            let (mut pressed, mut reacted, mut moves) = (0, false, Vec::new());
+            for k in 0..240u64 {
+                g.fight.fighters[1].guard_input = p.dummy_guards();
+                let f = &g.fight;
+                let (d, gd) = (&f.fighters[1], &f.data);
+                let roll = d.may_quick_roll(gd).map(|can| can && f.frame & 1 == 1);
+                reacted |= roll.is_some();
+                let pad = p.dummy_pad(f.facing_right(1), false, d.next_is_lying(gd), roll);
+                pressed += u32::from(pad.buttons != 0);
+                // the attacker: up to him, then d/f+2, the launcher
+                let near = (f.fighters[0].root() - d.root()).length() / tekken::UNITS < 1.3;
+                let own = match k {
+                    0..90 if !near && !reacted => Pad { right: true, ..Pad::default() },
+                    _ if near && !reacted && k % 12 == 0 => Pad { right: true, down: true, buttons: 2, ..Pad::default() },
+                    _ => Pad::default(),
+                };
+                let anim = d.current_move(gd).anim.clone();
+                if reacted && moves.last() != Some(&anim) {
+                    moves.push(anim);
+                }
+                g.step([own, pad]);
+            }
+            assert!(reacted, "the launcher hits");
+            assert_eq!(pressed > 0, value != STAND, "dummy {value}: {pressed} {moves:?}");
+            ends.push(moves);
+        }
+        assert!(ends[0] != ends[1] && ends[1] != ends[2] && ends[0] != ends[2], "each gets up its own way: {ends:?}");
     }
 
     #[test]
