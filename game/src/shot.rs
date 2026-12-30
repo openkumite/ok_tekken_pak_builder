@@ -134,7 +134,7 @@ pub fn begin(app: &mut App, args: &[String]) -> Result<Steps> {
                 (_, 1) => (bits(&th["some"]), 0),
                 _ => (0, 0),
             };
-            app.outcome(Outcome::OpenTheater);
+            app.open_theater(false);
             if let Some(Screen::Theater(t)) = app.screen.as_mut()
                 && m == "theater-music"
             {

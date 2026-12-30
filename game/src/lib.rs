@@ -5288,6 +5288,11 @@ impl App {
     /// The boss-change scene: started when the bout stops for it, one frame per step, then the swap.
     fn step_cutscene(&mut self) {
         if self.fight.as_ref().is_some_and(|f| f.cutscene.is_none()) {
+            // (Time Attack goes straight to the swap: 0x80050968)
+            if self.fight.as_ref().and_then(|f| f.setup.as_ref()).is_some_and(|s| s.mode == Mode::TimeAttack) {
+                self.finish_cutscene();
+                return;
+            }
             if let Err(e) = self.start_cutscene() {
                 log::error!("the boss-change scene: {e:#}");
                 self.finish_cutscene();
@@ -5346,6 +5351,8 @@ impl App {
             return;
         };
         let (round, wins) = (fight.bout.round, fight.bout.wins);
+        // (Time Attack's new fight starts its clock from the stages before: this stage's time so far goes on)
+        let clock = self.hud.run_frames();
         let mut ladder = fight.ladder.clone();
         if let Some(l) = ladder.get_mut(setup.level) {
             *l = data.becomes; // a continue retries the one it became
@@ -5356,6 +5363,7 @@ impl App {
         if let Some(f) = self.fight.as_mut() {
             f.bout.resume_match(round, wins);
         }
+        self.hud.state.run_frames = clock;
     }
 
     /// A menu key from the player (keyboard, gamepad, `--keys`). False: it leaves the game.
@@ -5797,12 +5805,7 @@ impl App {
                 self.start_demo();
             }
             Outcome::Attract => self.request_title(),
-            Outcome::OpenTheater => {
-                if let Some(t) = self.roster.theater.clone() {
-                    self.screen =
-                        Some(Screen::Theater(Box::new(theater::Theater::new(t.clone(), theater::TheaterData::locks(self.records.endings, self.records.endings_extra), self.records.alternate))));
-                }
-            }
+            Outcome::OpenTheater => self.open_theater(save::unlock_all_characters()),
             Outcome::Theater(e) => self.theater_event(e),
             Outcome::OpenReplays => self.replays = Some(replay_view::Browser::new(self.assets.fingerprint(), None)),
             Outcome::OpenGraphics(difficulty) => {
@@ -5874,6 +5877,13 @@ impl App {
         }
         let movie = s["movie"].as_str().and_then(|f| std::path::Path::new(f).file_stem()?.to_str()?.parse().ok());
         self.screen = Some(if s["presents"] == true { Screen::Presents { frame: 0, next: movie.map_or(menu::AttractNext::Embu, menu::AttractNext::Movie) } } else { Screen::title() });
+    }
+
+    /// THEATER MODE with every ending there (`all`: the app's setting, on unless switched off), or those the save saw.
+    fn open_theater(&mut self, all: bool) {
+        let Some(t) = self.roster.theater.clone() else { return };
+        let (seen, alt) = if all { (u64::MAX, u32::MAX) } else { (theater::TheaterData::locks(self.records.endings, self.records.endings_extra), self.records.alternate) };
+        self.screen = Some(Screen::Theater(Box::new(theater::Theater::new(t, seen, alt))));
     }
 
     /// What the Theater asked for: a movie (the Theater comes back after it), the music player's track, the exit.
@@ -9196,6 +9206,9 @@ impl App {
             let proj = cam.projection(r.aspect());
             let view = cam.view();
             self.hud.view_proj = Some(proj * view);
+            let (look, flat) = (cam.target - cam.eye, glam::Vec2::new(cam.target.x - cam.eye.x, cam.target.z - cam.eye.z));
+            let down = -look.normalize_or_zero().y.clamp(-1.0, 1.0).asin();
+            self.hud.over = cam.shadow.is_some() && hud::shadow_on_bars(cam.eye.y, down, cam.fov_y, flat.length());
         }
         if self.debug.no_shadows {
             (cam.shadow, blobs) = (None, Vec::new());

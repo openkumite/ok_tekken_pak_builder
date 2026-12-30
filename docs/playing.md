@@ -110,6 +110,9 @@ adds them. The fingerprint (online play) is the same either way: it covers no mu
 The Tekken 3 conversion takes about a minute and 1.7 GB; Tekken 2 adds about 1.7 GB, Counter-Strike 0.1 GB, the first Tekken's arenas 20 MB. Packs can
 be added, converted again or removed later.
 
+Every fighter and every ending is open from the start: Tekken 3's Theater has them all, the Tekken 2 fighters' under
+TEKKEN 2 MOVIE THEATER. With the app's UNLOCK ALL CHARACTERS off, Theater shows the endings you have seen.
+
 To save room, a game's page lets you skip what the game plays without, each with the room it saves: the ending
 movies (an arcade clear goes straight to the staff roll; Theater greys them), the opening movie (the title comes at
 once), the other movies (Tekken 3's prologue, Tekken Tag's arcade movie) and the music (fights play silent). All of
