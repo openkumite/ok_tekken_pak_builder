@@ -3252,6 +3252,8 @@ pub struct HitEvent {
     pub victim: usize,
     /// Victim's health afterwards (whole points).
     pub health: i32,
+    /// It took the victim's last health: a later one on the beaten fighter is not a K.O. again.
+    pub finishing: bool,
     /// A throw's (or hold's) damage (timed property 0x0B, +0xCC), not a strike.
     pub throw: bool,
 }
@@ -4695,6 +4697,7 @@ impl Fight {
             let anim = self.fighters[i].current_move(gd).anim.clone();
             let ball = self.ball_court();
             let v = &mut self.fighters[1 - i];
+            let stood = v.health > 0;
             if !ball {
                 v.health = (v.health - damage * ONE).clamp(0, v.max_health);
             }
@@ -4722,6 +4725,7 @@ impl Fight {
                 point,
                 victim: 1 - i,
                 health: v.health / ONE,
+                finishing: stood && v.health <= 0,
                 throw: true,
             });
         }
@@ -5222,6 +5226,7 @@ impl Fight {
             if !blocked && !chip_ko && !ki[a] && !ki[v] && self.angry(a) {
                 damage = damage * gd.tag.angry_tenths / 10;
             }
+            let stood = self.fighters[v].health > 0;
             // Ball: the hit plays but takes no health (0x800446C0 gives it back); health stays within 0..max
             if !self.ball_court() {
                 let fv = &mut self.fighters[v];
@@ -5418,6 +5423,7 @@ impl Fight {
                 point,
                 victim: v,
                 health: self.fighters[v].health / ONE,
+                finishing: stood && self.fighters[v].health <= 0,
                 throw: false,
             });
         }

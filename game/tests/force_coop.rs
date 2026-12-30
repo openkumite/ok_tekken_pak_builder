@@ -175,6 +175,7 @@ fn the_widened_melees_hits_are_heard() {
         point: Default::default(),
         victim: 6,
         health: 0,
+        finishing: true,
         throw: false,
     };
     bout.game.fight.hits = vec![hit];
