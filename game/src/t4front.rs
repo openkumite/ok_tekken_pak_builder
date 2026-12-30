@@ -4993,8 +4993,8 @@ impl Front {
             Screen::Rankings { heading, by, .. } => self.ranking_rows(heading, by),
             _ => vec![],
         };
-        // (THEATER's rows by button as its panel draws them: circle, cross, square, triangle)
-        let pressed = [8u8, 4, 1, 2].iter().position(|&b| pads[0].buttons & b != 0 && self.prev[0].buttons & b == 0);
+        // (THEATER's rows by button as its panel draws them: circle, cross, triangle, square)
+        let pressed = [8u8, 4, 2, 1].iter().position(|&b| pads[0].buttons & b != 0 && self.prev[0].buttons & b == 0);
         self.seed = self.seed.wrapping_add(1);
         let ok = if cpu { [ok[0], ok[0]] } else { ok };
         self.prev = raw;
@@ -9446,6 +9446,15 @@ mod tests {
             assert_eq!(f.theater_rows(RANDOM_CELL)[0].2, [Show::Movie(OPENING)]);
             assert_eq!(f.theater_rows(4)[2].2, [Show::Movie(23), Show::Pages(36), Show::Movie(24)]);
         }
+        // (the third row is triangle's, as the panel's picture says: cell 4's epilogue)
+        if !f.a.cells.is_empty() {
+            f.screen = Screen::Theater { row: 0, cell: Some(4), open: 0, frame: 0 };
+            press(&mut f, button(2));
+            assert_eq!(f.movie, Some(23));
+            f.movie = None;
+            f.theater = None;
+        }
+        f.screen = Screen::Theater { row: 0, cell: None, open: 0, frame: 0 };
         press(&mut f, Pad { down: true, ..Pad::default() });
         press(&mut f, button(1));
         if f.a.songs.is_empty() {
