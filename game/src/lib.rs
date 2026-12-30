@@ -698,7 +698,16 @@ fn analysis_vertices(v: &[ok_pak_assets::SkinVertex], analysed: bool) -> Vec<Ski
 /// own instead.
 fn tag_analysis_vertices(v: &[ok_pak_assets::SkinVertex], analysed: bool) -> Vec<SkinVertex> {
     let look = |l: [f32; 4]| if analysed && (l[1] == 0.0 || l[1] == 3.0) { [l[0], 5.0, 1.0, 0.0] } else { l };
-    v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: look(v.look) }).collect()
+    // (a PS1 vertex without a normal: lit from above)
+    let normal = |n: [f32; 3]| if analysed && n == [0.0; 3] { [0.0, 1.0, 0.0] } else { n };
+    v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: normal(v.normal), look: look(v.look) }).collect()
+}
+
+/// A PS1 arena's light as a model's own (HIT ANALYSIS, 0x8003A1C8: `ambient` in place of the arena's): its material in
+/// the lights' colours and its fill from above the second light.
+fn ps1_analysis_light(l: gpu::StageLight, ambient: glam::Vec3) -> gpu::StageLight {
+    let none = (glam::Vec3::ZERO, glam::Vec3::Y);
+    gpu::StageLight { ambient: l.material * ambient, key: l.material * l.key, more: Some([(l.material * l.fill, glam::Vec3::Y), none]), ..l }
 }
 
 /// Copy the face animation's rectangles into a fighter's texture where `face` differs from what it shows (`shown`): the
@@ -8544,7 +8553,8 @@ impl App {
                 }
                 // Tekken Tag practice's HIT ANALYSIS (0x37BB70): each fighter's ambient light red, or green while it is
                 // free. (A tag brings in another model: each slot's as last set)
-                let analysis = fight.ttt_practice.as_ref().zip(self.roster.ttt.as_deref()).is_some_and(|(p, d)| p.analysis(d));
+                // Tekken 3's (0x800B66B8) the same with its own colours.
+                let analysis = fight.ttt_practice.as_ref().zip(self.roster.ttt.as_deref()).is_some_and(|(p, d)| p.analysis(d)) || fight.practice.as_ref().is_some_and(|p| p.analysis());
                 if cutscene.is_none() && (analysis || scene.analysed.get().is_some()) {
                     let now: [(usize, bool); 2] = std::array::from_fn(|i| (game.bodies[i].model_record, analysis));
                     for (i, model) in gpu_models.iter().take(2).enumerate() {
@@ -8552,8 +8562,14 @@ impl App {
                             r.update_vertices(model, 0, &tag_analysis_vertices(&game.bodies[i].character.vertices, analysis));
                         }
                         let free = game.fight.fighters[i].free(&game.fight.data);
-                        let ambient = if free { glam::Vec3::Y } else { glam::Vec3::X } * (255.0 / 128.0);
-                        r.set_model_light(model, scene.light.filter(|_| analysis).map(|l| kumite_sdk::gpu::StageLight { ambient, ..l }));
+                        let ambient = if free { glam::Vec3::Y } else { glam::Vec3::X };
+                        r.set_model_light(
+                            model,
+                            stage_light(scene).filter(|_| analysis).map(|l| match l.more {
+                                Some(_) => gpu::StageLight { ambient: ambient * (255.0 / 128.0), ..l },
+                                None => ps1_analysis_light(l, ambient * (250.0 / 256.0)),
+                            }),
+                        );
                     }
                     scene.analysed.set(Some(now));
                 }
@@ -10469,12 +10485,19 @@ pub fn theater_camera(eye: glam::Vec3, target: glam::Vec3, fov_y: f32, scene: &S
     cam
 }
 
+/// The scene's light, its pulsing fill as now.
+fn stage_light(scene: &Scene) -> Option<gpu::StageLight> {
+    scene.light.map(|l| match l.pulse {
+        Some((a, b, step)) => gpu::StageLight { fill: glam::Vec3::from(pulse_colour(a, b, step, scene.frame).map(|c| f32::from(c) / 256.0)), ..l },
+        None => l,
+    })
+}
+
 pub fn scene_lighting(cam: &mut Camera, scene: &Scene) {
-    cam.light = scene.light;
-    if let Some(l) = cam.light.as_mut()
-        && let Some((a, b, step)) = l.pulse
-    {
-        l.fill = glam::Vec3::from(pulse_colour(a, b, step, scene.frame).map(|c| f32::from(c) / 256.0));
+    cam.light = stage_light(scene);
+    // (HIT ANALYSIS on a PS1 arena: the fighters lit by their models' own lights)
+    if let (Some(l), Some([(_, true), _])) = (cam.light.as_mut(), scene.analysed.get()) {
+        l.more.get_or_insert([(glam::Vec3::ZERO, glam::Vec3::Y); 2]);
     }
     // (a bolt of arena 4's lightning near the screen's centre: lights 0 and 1 with x and z negated, 0x353758)
     if let (Some(l), true) = (cam.light.as_mut(), scene.weather.as_ref().is_some_and(|w| w.lit())) {

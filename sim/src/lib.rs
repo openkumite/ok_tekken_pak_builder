@@ -2179,7 +2179,7 @@ impl Fighter {
         f.first_cancel(gd).is_some()
     }
 
-    /// Whether some command would be taken now, whichever it is (Tekken Tag's 0x37E670: practice's HIT ANALYSIS): the
+    /// Whether some command would be taken now, whichever it is (Tekken Tag's 0x37E670, Tekken 3's 0x800B3040: practice's HIT ANALYSIS): the
     /// current move's list, or within the END look-ahead's window the END destination's from its frame 1.
     pub fn free(&self, gd: &GameData) -> bool {
         let moves = self.moves(gd, self.current.bank);
@@ -2205,9 +2205,11 @@ impl Fighter {
             sub.iter().take_while(|e| e.kind != CancelKind::Return)
         });
         for c in entries {
-            let locked = c.transition & 0x3F == TRANSITION_GETUP && self.getup_lock > 0;
+            let locked = gd.tag_moves && c.transition & 0x3F == TRANSITION_GETUP && self.getup_lock > 0;
             let plain = c.cmd == 0x10 && c.cond == 0 && c.transition == 2;
-            if self.frame < c.win_start || self.frame > c.win_end || !self.passes_gate(c.req) || (0x45..=0x4B).contains(&c.cond) || plain {
+            // (Tekken 3: no condition from 0x45 on, no get-up lock, any entry a command)
+            let reversal = if gd.tag_moves { (0x45..=0x4B).contains(&c.cond) } else { c.cond >= 0x45 };
+            if self.frame < c.win_start || self.frame > c.win_end || !self.passes_gate(c.req) || reversal || plain {
                 continue;
             }
             if (0x3A..=0x3C).contains(&c.cond) {
@@ -2217,7 +2219,7 @@ impl Fighter {
                 continue;
             }
             // (the END entry's: no command)
-            return c.transition != TRANSITION_USE_END;
+            return !gd.tag_moves || c.transition != TRANSITION_USE_END;
         }
         false
     }
