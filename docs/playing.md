@@ -60,8 +60,8 @@ keeps each member’s costume between fights.
 
 In Tekken 3's Practice, START opens the menu. **COMBO TRAINING** shows a combo's buttons, and SELECT plays it on the
 dummy (a pak built before the combos were added has none). **COMBO REPLAY** shows a combo of 4, 5 or 6 hits and more
-again in slow motion; on MANUAL, SELECT shows the last seconds again. START ends the replay. SELECT is Backspace on a
-keyboard.
+again in slow motion; on MANUAL, SELECT shows the last seconds again. START ends the replay. **HIT ANALYSIS** lights
+a fighter green while they can act and red while they can't. SELECT is Backspace on a keyboard.
 
 The title and 3D character select screens loop their background movies from the converted disc.
 Tag Brawl opens with all four fighter intros. Press Start or an attack button to skip them.
