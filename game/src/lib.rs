@@ -134,7 +134,7 @@ pub struct Scene {
     /// Force: the sky is the backdrop wall, standing at this z (m).
     pub wall_z: Option<f32>,
     /// An arcade stage: the sky is its model (`sky_cull`: its back faces not drawn), before the 2D panorama
-    /// `sky_picture` (how it follows the camera, its texture and size, a white texture for its plain colours).
+    /// `sky_picture` (how it follows the camera, its slices and size, a white texture for its plain colours).
     pub sky_model: bool,
     pub sky_cull: bool,
     /// Tekken Tag's arena (`drum_depth: "floor"`): drawn on the frame's sRGB bytes, as the GS does.
@@ -145,7 +145,7 @@ pub struct Scene {
     pub env_turn: Option<f32>,
     /// A Tekken 4 arena's place (ok_pak_assets::Stage::t4_place).
     pub t4_place: glam::Mat4,
-    pub sky_picture: Option<(ok_pak_assets::SkyPicture, Arc<gpu::Texture>, [f32; 2], Arc<gpu::Texture>)>,
+    pub sky_picture: Option<(ok_pak_assets::SkyPicture, Vec<SkySlice>, [f32; 2], Arc<gpu::Texture>)>,
     /// The full-screen fill behind the stage (sRGB; one stage's sky blue, black elsewhere).
     pub background: [u8; 3],
     /// The room a Tekken 4 COMMAND LIST demonstration plays in ([`Scene::demo_room`]).
@@ -2416,13 +2416,17 @@ impl SceneSource<'_> {
         }
         match arcade.unwrap_or_else(|| self.assets.stage(stage)) {
             Ok(st) => {
+                let sky_image = st.sky_picture.as_ref().map(|p| p.image);
                 let tex: Vec<_> = st
                     .textures
                     .iter()
                     .enumerate()
                     .map(|(i, t)| {
-                        // shortcut: a picture wider than this GPU's textures (an arcade sky on a GPU of 4096) is left
-                        // out, a white texel in its place; upgrade: the converter's sky in slices
+                        // (an arcade sky, up to 5120 wide, is in slices of its own)
+                        if sky_image == Some(i) {
+                            return r.texture(1, 1, &[255; 4]);
+                        }
+                        // a picture wider than this GPU's textures is left out, a white texel in its place
                         if t.width.max(t.height) > r.max_texture() {
                             log::warn!("stage {stage}: a {} x {} texture is more than this GPU takes ({}): left out", t.width, t.height, r.max_texture());
                             return r.texture(1, 1, &[255; 4]);
@@ -2626,7 +2630,6 @@ impl SceneSource<'_> {
                 scene.z_guard = st.sky_floor_depth && stage != 12 && st.walls.is_none();
                 scene.sky_picture = st
                     .sky_picture
-                    .filter(|p| st.textures.get(p.image).is_some_and(|t| t.width.max(t.height) <= r.max_texture()))
                     // (a sky held at max_y has its top never shown in the arcade: above it here the top row's colour)
                     .map(|mut p| {
                         if let (Some(_), Some(t)) = (p.max_y, st.textures.get(p.image)) {
@@ -2637,7 +2640,11 @@ impl SceneSource<'_> {
                         }
                         p
                     })
-                    .and_then(|p| Some((p, tex.get(p.image)?.clone(), st.textures.get(p.image).map(|t| [t.width as f32, t.height as f32])?, r.texture(1, 1, &[255; 4]))));
+                    .and_then(|p| {
+                        let t = st.textures.get(p.image)?;
+                        let slices = sky_slices(t.width).map(|at| SkySlice { texture: r.texture(at[1] - at[0] + 2, t.height, &sky_slice(&t.rgba, t.width, at)), at }).collect();
+                        Some((p, slices, [t.width as f32, t.height as f32], r.texture(1, 1, &[255; 4])))
+                    });
                 scene.background = st.background;
                 (scene.camera_drum, scene.floor_patch, scene.floor_levels, scene.fog) = (st.camera_drum, st.floor_patch, st.floor_levels, st.fog);
                 scene.floor_shading = st.floor_shading.clone();
@@ -10817,11 +10824,30 @@ fn demo_backdrop(r: &Renderer) -> Vec<(Arc<gpu::Texture>, Vec<StaticVertex>)> {
     vec![(r.texture(1, 1, &[255; 4]), vec![a, c, b, b, c, d])]
 }
 
+/// A part of an arcade sky's columns, `at[0]..at[1]`: the skies are up to 5120 wide, more than many phones' textures.
+pub struct SkySlice {
+    pub texture: Arc<gpu::Texture>,
+    pub at: [u32; 2],
+}
+
+/// The slices of a sky `width` wide: textures of at most 2048 with a column of the neighbours' on either side.
+fn sky_slices(width: u32) -> impl Iterator<Item = [u32; 2]> {
+    const WIDE: usize = 2046;
+    (0..width).step_by(WIDE).map(move |x| [x, (x + WIDE as u32).min(width)])
+}
+
+/// A slice's pixels, the columns next to it on either side too (the sky goes round), which its edges are filtered with.
+fn sky_slice(rgba: &[u8], width: u32, [from, to]: [u32; 2]) -> Vec<u8> {
+    let w = width as usize;
+    let columns = || std::iter::once(from as usize + w - 1).chain(from as usize..=to as usize);
+    rgba.chunks_exact(4 * w).flat_map(|row| columns().flat_map(|x| row.iter().skip(x % w * 4).take(4).copied())).collect()
+}
+
 /// An arcade stage's sky for the camera (`SkyPicture`): the panorama scrolled by the yaw and moved by the pitch, the
 /// plain colours above and below it, as the renderer's backdrop (the 4:3 picture's space; rows of its 480, columns
 /// of its 512).
 fn sky_backdrop(cam: &Camera, scene: &Scene) -> Vec<(Arc<gpu::Texture>, Vec<StaticVertex>)> {
-    let Some((p, picture, [w, h], white)) = scene.sky_picture.as_ref() else { return Vec::new() };
+    let Some((p, slices, [w, h], white)) = scene.sky_picture.as_ref() else { return Vec::new() };
     let f = (cam.target - cam.eye).normalize_or_zero();
     let turn = 4096.0 / std::f32::consts::TAU;
     let (yaw, pitch) = (f.x.atan2(-f.z) * turn, -f.y.clamp(-1.0, 1.0).asin() * turn);
@@ -10832,28 +10858,34 @@ fn sky_backdrop(cam: &Camera, scene: &Scene) -> Vec<(Arc<gpu::Texture>, Vec<Stat
     let y = sky_row(p, pitch);
     // (x to either side of the picture: a window up to four times as wide)
     const SIDE: f32 = 4.0;
-    let quad = |rows: [f32; 2], u: [f32; 2], v: [f32; 2], colour: [f32; 3]| -> Vec<StaticVertex> {
-        let at = |x: f32, k: usize| StaticVertex {
-            pos: [x, 1.0 - rows[k] / 240.0, 0.0],
-            uv: [if x < 0.0 { u[0] } else { u[1] }, v[k]],
-            color: [colour[0], colour[1], colour[2], 1.0],
-            cell: [0.0; 4],
-            normal: [0.0; 4],
-        };
-        vec![at(-SIDE, 0), at(-SIDE, 1), at(SIDE, 0), at(SIDE, 0), at(-SIDE, 1), at(SIDE, 1)]
+    let quad = |rows: [f32; 2], x: [f32; 2], u: [f32; 2], v: [f32; 2], colour: [f32; 3]| -> Vec<StaticVertex> {
+        let at = |i: usize, k: usize| StaticVertex { pos: [x[i], 1.0 - rows[k] / 240.0, 0.0], uv: [u[i], v[k]], color: [colour[0], colour[1], colour[2], 1.0], cell: [0.0; 4], normal: [0.0; 4] };
+        vec![at(0, 0), at(0, 1), at(1, 0), at(1, 0), at(0, 1), at(1, 1)]
     };
-    // (a colour of the game's, as the textures' are: to the linear light the picture is drawn in)
-    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    let plain = |c: [u8; 3]| c.map(|x| lin(x as f32 / 255.0));
+    // (as they are: an arcade scene's colours are multiplied as sRGB, `Camera::sky_scene`)
+    let plain = |c: [u8; 3]| c.map(|x| f32::from(x) / 255.0);
     let mut out = Vec::new();
-    let column = |x: f32| (scroll + (x + 1.0) * 256.0) / w;
     if let (Some(c), true) = (p.top, y > 0.0) {
-        out.push((white.clone(), quad([0.0, y], [0.5; 2], [0.5; 2], plain(c))));
+        out.push((white.clone(), quad([0.0, y], [-SIDE, SIDE], [0.5; 2], [0.5; 2], plain(c))));
     }
-    out.push((picture.clone(), quad([y, y + h], [column(-SIDE), column(SIDE)], [0.0, 1.0], [1.0; 3])));
+    // the turns of the picture in view, slice by slice
+    let turn_of = |x: f32| ((scroll + (x + 1.0) * 256.0) / w).floor() as i32;
+    for s in slices {
+        let wide = (s.at[1] - s.at[0]) as f32;
+        let mut quads = Vec::new();
+        for n in turn_of(-SIDE)..=turn_of(SIDE) {
+            let x = s.at.map(|c| (n as f32 * w + c as f32 - scroll) / 256.0 - 1.0);
+            if x[1] > -SIDE && x[0] < SIDE {
+                quads.extend(quad([y, y + h], x, [1.0 / (wide + 2.0), (wide + 1.0) / (wide + 2.0)], [0.0, 1.0], [1.0; 3]));
+            }
+        }
+        if !quads.is_empty() {
+            out.push((s.texture.clone(), quads));
+        }
+    }
     // (to the screen's foot: the floor below row 360 is off the screen when the camera looks up)
     if let (Some(c), true) = (p.bottom, y + h < 480.0) {
-        out.push((white.clone(), quad([(y + h).max(0.0), 480.0], [0.5; 2], [0.5; 2], plain(c))));
+        out.push((white.clone(), quad([(y + h).max(0.0), 480.0], [-SIDE, SIDE], [0.5; 2], [0.5; 2], plain(c))));
     }
     out
 }
@@ -11051,6 +11083,28 @@ enum Waiting {
 
 #[cfg(test)]
 mod tests {
+    /// Every column of an arcade sky is in one slice, on a texture any GPU takes, its neighbours' beside it.
+    #[test]
+    fn a_wide_sky_is_whole_in_slices() {
+        for width in [64u32, 2046, 2047, 4608, 5120] {
+            let rgba: Vec<u8> = (0..2 * width).flat_map(|k| k.to_le_bytes()).collect();
+            let pixel = |x: u32, y: u32| (y * width + x % width).to_le_bytes();
+            let mut next = 0;
+            for at in super::sky_slices(width) {
+                assert_eq!(at[0], next);
+                next = at[1];
+                let (wide, slice) = (at[1] - at[0] + 2, super::sky_slice(&rgba, width, at));
+                assert!(wide <= 2048);
+                assert_eq!(slice.len() as u32, wide * 2 * 4);
+                for (k, p) in slice.as_chunks::<4>().0.iter().enumerate() {
+                    let (x, y) = (k as u32 % wide, k as u32 / wide);
+                    assert_eq!(*p, pixel(at[0] + width + x - 1, y), "width {width}, slice {at:?}, column {x}");
+                }
+            }
+            assert_eq!(next, width);
+        }
+    }
+
     #[test]
     fn t4_force_keeps_out_of_order_controllers_on_their_own_seats() {
         use super::t4_force_join_order;
