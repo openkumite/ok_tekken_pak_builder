@@ -53,6 +53,7 @@ mod tagrun;
 mod theater;
 pub mod ttt;
 mod video;
+mod weld;
 
 use kumite_net::{direct, online};
 pub(crate) use kumite_sdk::gpu;
@@ -110,6 +111,8 @@ pub struct Scene {
     /// the fight's place mm, alpha).
     pub debris: Vec<(u32, Vec<DebrisCopy>)>,
     pub flying: Vec<(u32, glam::Mat4, f32)>,
+    /// A Tekken 4 arena's flying objects ([`Scene::t4_objects`]): one of each one's meshes in `moving` and its joint.
+    pub objects_at: Vec<(usize, usize)>,
     /// TEKKEN FORCE's doors: their nodes' places from where they stand shut (node id, matrix mm) and those drawn so
     /// (`brk`'s mesh, its matrix).
     pub doors: Vec<(u32, glam::Mat4)>,
@@ -1283,6 +1286,7 @@ impl Scene {
             force_name: None,
             force_texts: vec![],
             flying: vec![],
+            objects_at: vec![],
             doors: vec![],
             doors_drawn: HashMap::new(),
             channels: vec![],
@@ -1404,17 +1408,25 @@ impl Scene {
     /// do not follow a replay's seeking; upgrade: the fight's frame counter.
     /// Where a Tekken 4 arena's flying objects (Building's helicopters) are now, by their nodes `.._objN_slot1` (m).
     fn t4_objects(&self) -> Vec<glam::Vec3> {
+        let at = |&(m, k): &(usize, usize)| {
+            let MovingKind::Track { chain, place, .. } = &self.moving.get(m)?.kind else { return None };
+            Some(ok_pak_assets::Joint::chain_with(chain.get(..=k)?, self.frame, *place, self.eye, &|_| None).w_axis.truncate())
+        };
+        self.objects_at.iter().filter_map(at).collect()
+    }
+
+    /// Which of `moving` those are, by their joints' names (looked for once: a fight asks where they are each step).
+    fn find_t4_objects(&mut self) {
         let mut seen: Vec<&str> = vec![];
-        let mut out = vec![];
-        for m in &self.moving {
-            let MovingKind::Track { chain, place, .. } = &m.kind else { continue };
+        self.objects_at.clear();
+        for (i, m) in self.moving.iter().enumerate() {
+            let MovingKind::Track { chain, .. } = &m.kind else { continue };
             let Some(k) = chain.iter().position(|j| j.name.contains("_obj") && j.name.ends_with("_slot1")) else { continue };
             if !seen.contains(&chain[k].name.as_str()) {
                 seen.push(&chain[k].name);
-                out.push(ok_pak_assets::Joint::chain_with(&chain[..=k], self.frame, *place, self.eye, &|_| None).w_axis.truncate());
+                self.objects_at.push((i, k));
             }
         }
-        out
     }
 
     pub fn animate(&mut self, r: &Renderer) {
@@ -2432,7 +2444,10 @@ impl SceneSource<'_> {
             scene.wind = self.stage_json(stage).filter(|s| s["wind"].is_object()).map(|s| tekken::weather::Wind::new(&s["wind"]));
         }
         match arcade.unwrap_or_else(|| self.assets.stage(stage)) {
-            Ok(st) => {
+            Ok(mut st) => {
+                if ttt::t4_file(stage).is_some() {
+                    st.sky.iter_mut().for_each(weld::weld);
+                }
                 let sky_image = st.sky_picture.as_ref().map(|p| p.image);
                 let tex: Vec<_> = st
                     .textures
@@ -2587,6 +2602,7 @@ impl SceneSource<'_> {
                     Some(Moving { mesh, kind })
                 };
                 scene.moving = st.sky.iter().enumerate().filter_map(moving).collect();
+                scene.find_t4_objects();
                 // (the breakable objects' nodes, hidden until their script shows them)
                 scene.brk = (st.sky.iter().enumerate()).filter_map(|(k, m)| Some((k, (m.brk?, (m.motion.is_none() && m.fade.is_none()).then(|| conv(m)), false)))).collect();
                 scene.broken = tekken_sim::breaks::Breaks::from_pack(&st.t4_breaks).hidden().collect();
