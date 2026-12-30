@@ -242,12 +242,15 @@ impl Walker {
     /// motion takes it, and out of every fighter's way. `floor`: the height at a place.
     pub fn give_way(&mut self, a: &super::dodge::Around, middle: Vec3, floor: impl Fn(Vec3) -> Option<f32>) {
         use super::dodge;
-        if self.gone || self.wait > 0 || self.paths.is_empty() || self.motion == FLINCH {
+        if self.gone || self.wait > 0 || self.paths.is_empty() {
             return;
         }
         let at = self.hips();
         let mut to = at;
-        if let Some(mut d) = self.dodge.take() {
+        // (one flinching goes on with that, and is moved off all the same)
+        if self.motion != FLINCH
+            && let Some(mut d) = self.dodge.take()
+        {
             d.look(at, a);
             if d.playing.is_none()
                 && let Some(m) = d.advance()
