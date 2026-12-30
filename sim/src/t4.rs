@@ -2273,6 +2273,11 @@ impl Fighter {
         [self.pair != 0 || l.word(self.mv, 10).unwrap_or(0) & 0x20 != 0, self.counter || !self.volumes(l).is_empty()]
     }
 
+    /// In a throw or my attack's counter window (+0x14C, +0x261): what the crowd gives more room (0x254E90).
+    pub fn engaged(&self) -> bool {
+        self.pair != 0 || self.counter
+    }
+
     /// A bone's place as the volumes keep it (integers, toward zero). `last`: the point read before (bone 0 first):
     /// 0x6F and 0x72 on leave the pointer where it was. Bones 8, 12, 16, 20 are where 0x187808's hand and foot took
     /// them, by their limb's aim (the hands' and feet's IK reach it), then 0x1B4488 takes the aim's x / z back off when it

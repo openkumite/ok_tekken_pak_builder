@@ -13,6 +13,7 @@ pub mod arena_motion;
 pub mod bout;
 pub mod bowl;
 pub mod crowd;
+pub mod dodge;
 pub mod embu;
 pub mod ending;
 pub mod face;

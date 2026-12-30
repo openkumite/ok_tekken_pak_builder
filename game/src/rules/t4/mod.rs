@@ -1163,6 +1163,18 @@ impl T4Fight {
         })
     }
 
+    /// The hips and the heads, hands and feet (m) of everybody who fights and shows, and whether one of the two is in a
+    /// throw or its attack's counter window: what the crowd gives way to ([`tekken::dodge`]).
+    pub fn crowded(&self) -> ([Vec<Vec3>; 2], bool) {
+        let two = self.shown().p.iter().zip(self.hidden).filter(|p| !p.1).map(|p| p.0);
+        let mates = self.brawl.iter().flat_map(|b| (0..2).map(|k| &b.melee.actors[2 * k + 1]));
+        let all: Vec<_> = two.chain(mates).collect();
+        let m = |v: [f32; 3]| Vec3::from(v) / tekken::UNITS;
+        let hips = all.iter().map(|p| m(p.hips)).collect();
+        let limbs = all.iter().flat_map(|p| [4, 8, 12, 16, 20].map(|b| m(p.bone(b)))).collect();
+        ([hips, limbs], self.shown().p.iter().any(|p| p.engaged()))
+    }
+
     /// Where a body falls or is thrown (m): the hips of each fighter in a move of +0x28 bit 5 (requirement 0x68).
     pub fn falls(&self) -> Vec<Vec3> {
         let f = self.shown();

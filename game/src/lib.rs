@@ -367,6 +367,9 @@ impl Person {
         if turned {
             shift.z -= 2.0 * root.z;
         }
+        if self.walker.in_place() {
+            (shift.x, shift.z) = (-root.x, -root.z);
+        }
         let shift = glam::Mat4::from_translation(shift);
         for m in &mut pose {
             *m = shift * *m;
@@ -2751,6 +2754,7 @@ impl SceneSource<'_> {
             let Some(motions) = p["motions"].as_array() else { continue };
             let mut motions: Vec<u64> = motions.iter().filter_map(serde_json::Value::as_u64).collect();
             motions.extend(tekken::crowd::reactions(stage as u16, &motions));
+            motions.extend(tekken::dodge::Dodge::new(&p["dodge"]).iter().flat_map(|d| d.motions().map(|m| m as u64).collect::<Vec<_>>()));
             let mut bodies = vec![];
             for k in wears(p) {
                 let ch = models.entry(k).or_insert_with(|| {
@@ -2799,9 +2803,18 @@ impl SceneSource<'_> {
             // (each its own random numbers, the same each time the arena loads)
             let mut walker = tekken::crowd::Walker::new(p, &json["walk"], &json["scales"], out.len() as u32 + 1);
             walker.watches = ttt::t4_file(stage).is_some() && tekken::crowd::watches(stage as u16, &motions);
+            let mut paths = std::collections::BTreeMap::new();
             for (k, ch, _, clips, _) in &bodies {
                 walker.frames.extend(clips.iter().map(|(&m, &c)| ((*k, m), ch.clips.get(c).map_or(1, |c| c.frames.max(1) as i32))));
+                // (a Tekken 4 arena's: where each frame has the hips, the Z turned as `Person::posed` draws it)
+                if let Some(root) = ch.nodes.iter().position(|n| n.parent.is_none()).filter(|_| ttt::t4_file(stage).is_some()) {
+                    paths.extend(clips.iter().map(|(&m, &c)| {
+                        let n = ch.clips.get(c).map_or(1, |c| c.frames.max(1));
+                        ((*k, m), (0..n).map(|f| ch.pose(c, f, false)[root].w_axis).map(|w| glam::Vec2::new(w.x, -w.z)).collect())
+                    }));
+                }
             }
+            walker.paths = paths.into();
             out.push(Person { bodies, walker, hidden: Default::default() });
         }
         out
@@ -3048,7 +3061,7 @@ impl App {
                 let cheer = std::mem::replace(&mut s.cheers, t.fight.roar.hits) < t.fight.roar.hits;
                 let falls = t.fight.falls();
                 for p in &mut s.people {
-                    p.walker.stand(t.fight.area, t.fight.middle());
+                    p.walker.stand(t.fight.area, t.fight.round, t.fight.middle());
                     p.walker.react(cheer, &falls);
                 }
             }
@@ -3081,6 +3094,15 @@ impl App {
                 thunder = sounds;
             }
             if let Some(t) = self.t4.as_ref() {
+                // (each gives way to the fighters from where all stood)
+                let ([fighters, limbs], wide) = t.fight.crowded();
+                let people: Vec<glam::Vec3> = s.people.iter().map(|p| p.walker.hips()).collect();
+                let walls = s.walls.as_ref().map_or(&[][..], |w| &w.segments[..]);
+                let floor = |at: glam::Vec3| Some(s.floor.as_ref()?.top(at * tekken::UNITS)? / tekken::UNITS);
+                let room = tekken::dodge::room(t.fight.stage as u16);
+                for (me, p) in s.people.iter_mut().enumerate() {
+                    p.walker.give_way(&tekken::dodge::Around { fighters: &fighters, limbs: &limbs, wide, room, people: &people, me, walls }, t.fight.middle(), floor);
+                }
                 let hips = t.fight.hips();
                 let seen: Vec<glam::Vec3> = (0..2).filter(|&k| !t.fight.hidden[k]).map(|k| hips[k]).collect();
                 s.people.iter_mut().for_each(|p| p.watch(&seen));
