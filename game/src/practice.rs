@@ -634,6 +634,7 @@ mod tests {
             point: glam::Vec3::ZERO,
             victim,
             health: 100,
+            finishing: false,
             throw: false,
         }
     }

@@ -2641,6 +2641,11 @@ impl SceneSource<'_> {
                 scene.background = st.background;
                 (scene.camera_drum, scene.floor_patch, scene.floor_levels, scene.fog) = (st.camera_drum, st.floor_patch, st.floor_levels, st.fog);
                 scene.floor_shading = st.floor_shading.clone();
+                // (the PlayStation's King arena alone draws its sky before the floor, so nothing hides the copies beyond
+                // the original's 10 x 10 tiles round the fighters: without this its ring went on for ever)
+                if st.sky_first && scene.floor_patch.is_none() {
+                    scene.floor_patch = st.floor_shading.as_ref().map(|l| [l.tile as f32 / 1000.0, 10.0]);
+                }
                 if let Some((m, at)) = st.strip.as_ref().filter(|(m, _)| !m.indices.is_empty()) {
                     // the strip flat on the screen, as the original's sprites: x in its texels, y 0..1 its height
                     // (the stage's fill above it); `stage_view` places it. Four turns: two as the original repeats

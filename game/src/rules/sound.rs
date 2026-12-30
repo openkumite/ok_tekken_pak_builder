@@ -690,12 +690,15 @@ impl SoundData {
             if hits.iter().any(|h| h.victim == i && !h.blocked) || (fighter.chain < 0 && started) {
                 out.push(Sound::off(0));
             }
-            // the K.O. (+0xDE): a category-2 voice (0x80040F0C)
+            // the K.O. (+0xDE): a category-2 voice (0x80040F0C), once: a hit on the beaten fighter draws its rand() but
+            // is not heard
             if !second && hits.iter().any(|h| h.victim == i && h.health <= 0) {
                 let k = self.voices.get(row).map_or(0, |v| v.0[2]);
                 if k > 0 {
                     let c = ((rand(&mut state.seed) & 0xFF) as usize * k) >> 8;
-                    out.extend(self.entry(0x4000 | c as u16, row, banks[i]));
+                    if hits.iter().any(|h| h.victim == i && h.finishing) {
+                        out.extend(self.entry(0x4000 | c as u16, row, banks[i]));
+                    }
                     voiced_now = true;
                 }
             }
@@ -1260,11 +1263,13 @@ impl Tag {
             let voice_row = self.rows.get(row);
             // (+0x8: a voice played this frame)
             let mut voiced = false;
-            // the K.O. (+0x138): a category-2 voice, then the fighter is silent (+0xB6)
+            // the K.O. (+0x138): a category-2 voice, then the fighter is silent (+0xB6; its rand() is drawn all the same)
             if hits.iter().any(|h| h.victim == i && h.health <= 0 && !h.blocked) {
                 let k = voice_row.map_or(0, |r| r.counts[2]);
                 let c = ((rand(&mut state.seed) & 0xFF) as usize * k) >> 8;
-                out.extend(self.voice(row, 2, c).and_then(|v| self.sound(v, bank, arena, false)));
+                if hits.iter().any(|h| h.victim == i && h.finishing) {
+                    out.extend(self.voice(row, 2, c).and_then(|v| self.sound(v, bank, arena, false)));
+                }
                 voiced = true;
             }
             let silent = fighter.health <= 0;
@@ -1376,5 +1381,32 @@ impl Tag {
             state.voice_lock[i] = state.voice_lock[i].saturating_sub(1);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::parse_script;
+
+    /// A fighter screams at the hit that takes the last health, and not at those on the ground after it.
+    #[test]
+    fn a_beaten_fighter_screams_once() {
+        let Ok(assets) = Assets::new(crate::test_assets()).map_err(|e| eprintln!("skipping: {e:#}")) else { return };
+        let data = Arc::new(SoundData::load(&assets).unwrap());
+        let mut g = Game::load(&assets, [71, 71]).unwrap();
+        g.sound = Some(Box::new(FightSound::new(data.clone(), ["m071".into(), "m071".into()], [1, 1], SoundState::default())));
+        g.fight.fighters[1].health = 1 << 16;
+        g.fight.fighters[1].guard_input = false;
+        let screams: Vec<PathBuf> = (0..data.voices[1].0[2]).filter_map(|c| data.entry(0x4000 | c as u16, 1, "m071")).map(|s| s.file).collect();
+        assert!(!screams.is_empty());
+        let (mut hits, mut heard) = (0, 0);
+        for pad in parse_script(&["f*40,1,n*20", &"f*12,d*6,d+4,n*30,".repeat(8), "n"].join(",").replace(",,", ",")).unwrap() {
+            g.step([pad, Default::default()]);
+            hits += g.fight.hits.iter().filter(|h| h.victim == 1 && h.health <= 0).count();
+            heard += g.sound.iter().flat_map(|s| &s.heard).filter(|s| screams.contains(&s.file)).count();
+        }
+        assert!(hits > 1, "{hits} hits: some on the beaten fighter");
+        assert_eq!(heard, 1, "after {hits} hits");
     }
 }

@@ -497,10 +497,12 @@ mod tests {
         let _ = screen.key(0, Key::Up);
         assert_eq!(screen.controls.pads[0].command(PadButton::R1), Command::Buttons(tekken_sim::input::TAG));
         screen.hold([Some(&[]), None]);
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let view = View::fit(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.)));
             screen.draw(&ui.ctx().layer_painter(egui::LayerId::background()), &view, &art);
         });
+        // (never drawn: egui's debug build wants that said)
+        out.textures_delta.clear();
         let labels: Vec<_> = out
             .shapes
             .iter()

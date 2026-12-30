@@ -119,6 +119,7 @@ pub(super) fn land(h: &Contact, a: &mut Side, v: &mut Side, seen: [&View; 2]) ->
             ki: false,
             point: h.point * tekken::UNITS,
             health: seen[1].health - if h.blocked { 0 } else { h.attack.damage },
+            finishing: !h.blocked && seen[1].health > 0 && seen[1].health <= h.attack.damage,
             throw: false,
         });
     }

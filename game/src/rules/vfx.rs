@@ -1479,6 +1479,7 @@ mod tests {
             point: Vec3::Y * UNITS,
             victim: 1,
             health: 0,
+            finishing: false,
             throw: false,
         };
         let mut o = tekken_sim::objects::Objects::default();
