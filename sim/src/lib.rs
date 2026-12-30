@@ -1861,6 +1861,14 @@ impl Fighter {
         next.is_some_and(|to| self.moves(gd, to.bank).moves.get(to.index).is_some_and(|m| m.posture.raw & 0x204 != 0))
     }
 
+    /// Struck into the current move (+0x8A): whether the practice dummy presses its quick roll now (0x800B84CC): nothing
+    /// queued yet, a move with a flight whose links have a roll (type 0x1C). None: in a move of its own.
+    pub fn may_quick_roll(&self, gd: &GameData) -> Option<bool> {
+        let (mv, cancels) = (self.current_move(gd), &self.moves(gd, self.current.bank).cancels);
+        let mut links = cancels.get(mv.cancel_start..).into_iter().flatten().take_while(|c| c.kind != CancelKind::End);
+        self.reacting.then(|| self.queued.is_none() && mv.bytes_18.jump_start != 0 && links.any(|c| c.transition == 0x1C))
+    }
+
     /// The current move goes on into itself, by itself or in a ring of up to three: a stance, a crouch, lying.
     pub fn is_resting(&self, gd: &GameData) -> bool {
         let mut at = Some(self.current);
