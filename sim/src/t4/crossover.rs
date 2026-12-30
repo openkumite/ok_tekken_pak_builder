@@ -455,7 +455,8 @@ impl Fighter {
                 // A blow is answered as Tekken 4's own of its height are: a low's
                 // buckle or trip never answers a mid.
                 let other = level(l.word(i as u32, 2).unwrap_or(0) as u16) != hit.attack.level;
-                let falls = !hit.blocked && (down != hit.attack.knockdown || !down && lies(l, r));
+                // (who guards a foreign blow stays up: of the disc's reactions to a guarded one some fall)
+                let falls = down != (hit.attack.knockdown && !hit.blocked) || !down && lies(l, r);
                 let score = ((d & 0x3fff) as i32 - damage).abs() + if falls { 1000 } else { 0 } + if other { 10_000 } else { 0 };
                 Some((score, r, class, cr, rec))
             })

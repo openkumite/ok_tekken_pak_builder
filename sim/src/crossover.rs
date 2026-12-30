@@ -235,7 +235,7 @@ impl Fight {
                 let to = f.resolve(alias)?;
                 let reaction = f.moves(gd, to.bank).moves.get(to.index)?;
                 let down = reaction.bytes_18.jump_start != 0 || reaction.posture.raw & posture::LYING != 0;
-                Some(((m.damage - native_damage).abs() + if down != hit.attack.knockdown && !hit.blocked { 1000 } else { 0 }, alias, to, m.reaction.index, m.hitstop))
+                Some(((m.damage - native_damage).abs() + if down != (hit.attack.knockdown && !hit.blocked) { 1000 } else { 0 }, alias, to, m.reaction.index, m.hitstop))
             })
             .min_by_key(|c| c.0);
         let airborne = f.air.is_some() || f.airborne_flag(gd);
