@@ -5186,8 +5186,12 @@ impl Fight {
             // close range (record +0x34): its own reaction and 1.5x damage without zone scaling
             let close = gd.reactions.close_range.entries.get(mv.close_range).filter(|c| mv.close_range != 0 && distance < c.max_distance as f32);
             let mut blocked = blocked;
-            let forced = self.fighters[v].countered && !airborne && self.fighters[v].juggle == 0;
-            let counter = !blocked && (in_startup[v] || ki[0] || ki[1] || forced);
+            // practice's COUNTER ATTACKS: Tekken 3's makes a counter hit of any on a victim not reeling yet, once the
+            // damage is worked out (0x800444CC: +0x8A clear), so without its bonus; Tekken Tag's before it
+            let fv = &self.fighters[v];
+            let forced = fv.countered && if gd.tag_moves { !airborne && fv.juggle == 0 } else { !fv.reacting };
+            let raised = !blocked && (in_startup[v] || ki[0] || ki[1] || forced && gd.tag_moves);
+            let counter = raised || !blocked && forced;
             // chip (0x80044BD8): with GUARD DAMAGE on, or from a charging attacker; a chip KO becomes a clean hit
             // but keeps the chip's damage (0x80044730)
             let chip = blocked && (self.guard_damage || ki[a]);
@@ -5205,7 +5209,7 @@ impl Fight {
             } else {
                 mv.damage * gd.zone_percent.get(zone).copied().unwrap_or(100) / 100
             };
-            if counter {
+            if raised {
                 // D * 12/10 + (3 * (3 * |victim's move damage| / 10) / 10) * f / max(startup, f), truncating each
                 // step (0x80044C94; Tekken Tag's bonus has one 3 / 10, 0x3720C8: `counter_bonus`); during a ki charge
                 // the bonus is 0.3 * |victim's move damage| (Tekken Tag's: of the hit's own, 0x3724E8)
@@ -5213,7 +5217,7 @@ impl Fight {
                 let f = self.fighters[v].frame as i32;
                 let dv = vm.damage.abs();
                 let startup = vm.active[0] as i32;
-                let bonus = if ki[0] || ki[1] || forced {
+                let bonus = if ki[0] || ki[1] || forced && gd.tag_moves {
                     (if gd.tag_moves { damage } else { dv }) * 3 / 10
                 } else {
                     gd.counter_bonus.iter().fold(dv, |x, k| x * k / 10) * f / if startup == 0 || startup < f { f.max(1) } else { startup }

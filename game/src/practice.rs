@@ -318,6 +318,11 @@ impl Practice {
         matches!(self.dummy(), AUTO_GUARD | CONTROLLER)
     }
 
+    /// COUNTER ATTACKS (1P FREESTYLE's alone, 0x800B39F8): the hits on the dummy are counter hits.
+    pub fn counters(&self) -> bool {
+        self.mode == PracticeMode::Freestyle && self.values[0][3] == 1
+    }
+
     pub fn open_menu(&mut self) {
         self.open = true;
         self.changed = false;
@@ -711,6 +716,33 @@ mod tests {
             let guards = matches!(value, STAND_GUARD | GUARD_ALL | AUTO_GUARD | CONTROLLER);
             assert_eq!(g.fight.fighters[1].health == full, guards, "dummy {value}");
         }
+    }
+
+    /// COUNTER ATTACKS: Paul's d/f+2 on the standing dummy is a counter hit, for the damage of a plain one.
+    #[test]
+    fn counter_attacks_make_counter_hits() {
+        let (Some(d), Ok(a)) = (data(), ok_pak_assets::Assets::new(crate::test_assets())) else { return };
+        let mut p = Practice::new(d);
+        let mut first = |on: usize| {
+            p.values[0][3] = on;
+            let mut g = tekken::Game::load(&a, [71, 71]).expect("Paul");
+            g.fight.fighters[1].guard_input = p.dummy_guards();
+            g.fight.fighters[1].countered = p.counters();
+            for k in 0..200 {
+                let f = &g.fight;
+                let near = (f.fighters[0].root() - f.fighters[1].root()).length() / tekken::UNITS < 1.3;
+                let own = if near && k % 12 == 0 { Pad { right: true, down: true, buttons: 2, ..Pad::default() } } else { Pad { right: !near, ..Pad::default() } };
+                g.step([own, Pad::default()]);
+                if let Some(h) = g.fight.hits.iter().find(|h| h.victim == 1) {
+                    return (h.counter, h.damage);
+                }
+            }
+            panic!("no hit");
+        };
+        let (plain, countered) = (first(0), first(1));
+        assert!(!plain.0 && countered.0 && plain.1 == countered.1 && plain.1 > 0, "{plain:?} {countered:?}");
+        p.mode = PracticeMode::ComboTraining;
+        assert!(!p.counters());
     }
 
     /// Launched, the QUICK ROLL dummies press their roll on every other frame and roll as they land, each to its side;
