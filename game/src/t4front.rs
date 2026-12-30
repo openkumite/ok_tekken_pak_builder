@@ -112,6 +112,12 @@ struct Assets {
     font: Value,
     /// STORY BATTLE's 24-pixel font 7 (Null in a pack without it: its pages in the help font).
     font7: Value,
+    /// THEATER's MUSIC list: its serif font 8 (the help font in a pack without it) and its rows, each a name and its song
+    /// (front.json's `theater_songs`; empty in a pack before it).
+    font8: Value,
+    /// THEATER's cells, each its rows by button.
+    cells: Vec<Vec<TheaterRow>>,
+    songs: Vec<(String, Track)>,
     messages: Vec<String>,
     vs: Value,
     music: Value,
@@ -558,6 +564,12 @@ pub(crate) fn force_label_side(preferred: f32, anchor: f32, width: f32, aspect: 
 }
 
 /// `line`'s width in help font `f`'s advances (a space 8).
+/// The song of `m` (front.json's `music`): its file, back to its loop point at its end where it has one.
+fn song_track(root: &Path, m: &Value) -> Option<Track> {
+    let at = m["loop_start"].as_f64();
+    m["file"].as_str().map(|f| Track { looped: at.is_some(), loop_at: at.unwrap_or(0.0), ..Track::plain(&root.join(f), false) })
+}
+
 /// The files of a list of pictures.
 fn files(pictures: &Value) -> Vec<String> {
     pictures.as_array().into_iter().flatten().filter_map(|p| p["file"].as_str().map(str::to_string)).collect()
@@ -2464,6 +2476,8 @@ pub struct Front {
     pub training: Training,
     /// THEATER's command list under way (0x210000: a page set, a movie) and its cell to come back to.
     theater: Option<(usize, std::collections::VecDeque<Show>)>,
+    /// THEATER's MUSIC page.
+    jukebox: Jukebox,
     /// TAG BRAWL's setup done (taken by the app), 3P's and 4P's pads (the app's, each step) and their last.
     pub brawl: Option<crate::tagrun::TagSetup>,
     pub online: bool,
@@ -2472,6 +2486,67 @@ pub struct Front {
     more_prev: [Pad; 2],
     /// EXTRA FIGHTERS' fighters (the app's, from the Tekken Tag Tournament pack; none: no such row nor page).
     pub extras: Vec<ExtraFighter>,
+}
+
+/// THEATER's MUSIC page (update 0x2116F8, its list 0x2145C8): the cursor over the songs and EXIT after them, the list's
+/// first row, the song playing (0x211500), the frames since it was picked, how long up or down has been held.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Jukebox {
+    open: bool,
+    cursor: usize,
+    top: usize,
+    playing: Option<usize>,
+    age: u32,
+    held: u32,
+}
+
+/// The songs MUSIC's list shows at once, 24 lines apart.
+const SONG_ROWS: usize = 11;
+
+impl Jukebox {
+    /// Up or down (`step`; `fresh` just pressed, else held: again after 20 frames, then every 4, 0x1977D0, but not round
+    /// the list's end), over `songs` rows and EXIT; did the cursor move?
+    fn turn(&mut self, step: Option<bool>, fresh: bool, songs: usize) -> bool {
+        let Some(down) = step else {
+            self.held = 0;
+            return false;
+        };
+        self.held = if fresh { 1 } else { self.held + 1 };
+        let end = self.cursor == if down { songs } else { 0 };
+        if !fresh && (end || self.held < 20 || self.held % 4 != 0) {
+            return false;
+        }
+        self.cursor = match (down, end) {
+            (true, true) => 0,
+            (false, true) => songs,
+            (true, false) => self.cursor + 1,
+            (false, false) => self.cursor - 1,
+        };
+        // (EXIT, under the list, leaves the list at its end)
+        let last = self.cursor.min(songs.saturating_sub(1));
+        self.top = self.top.clamp((last + 1).saturating_sub(SONG_ROWS), last);
+        true
+    }
+}
+
+/// A row of a THEATER cell: its kind, the story whose ending opens it (-1: open) and what it shows.
+type TheaterRow = (u8, i64, Vec<Show>);
+
+/// THEATER's 20 cells from front.json's `theater_cells`.
+fn theater_cells(doc: &Value) -> Vec<Vec<TheaterRow>> {
+    let show = |v: &Value| {
+        let n = v[1].as_u64()? as usize;
+        match v[0].as_u64()? {
+            0 | 1 => Some(Show::Pages(n)),
+            2 => Some(Show::Movie(n)),
+            _ => None,
+        }
+    };
+    let row = |v: &Value| {
+        let shows: Vec<Show> = v[2].as_array()?.iter().filter_map(show).collect();
+        (!shows.is_empty()).then_some((v[0].as_u64()? as u8, v[1].as_i64()?, shows))
+    };
+    doc["theater_cells"].as_array().into_iter().flatten().map(|c| c.as_array().into_iter().flatten().filter_map(row).collect()).collect()
 }
 
 /// What THEATER's command list shows next: a page set (0 / 1), a movie (2).
@@ -2872,6 +2947,9 @@ impl Front {
             command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             font: doc["font"].clone(),
             font7: doc["font7"].clone(),
+            font8: doc.get("font8").unwrap_or(&doc["font"]).clone(),
+            cells: theater_cells(&doc),
+            songs: doc["theater_songs"].as_array().into_iter().flatten().filter_map(|r| Some((r[0].as_str()?.to_string(), song_track(root, &r[1])?))).collect(),
             messages: doc["messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             vs: doc["vs"].clone(),
             music: doc["music"].clone(),
@@ -2928,6 +3006,7 @@ impl Front {
             practice: [0, 0, 0, 1, 0],
             training: Training::default(),
             theater: None,
+            jukebox: Jukebox::default(),
             brawl: None,
             online: false,
             replays: false,
@@ -2961,10 +3040,9 @@ impl Front {
         self.mode_select_at(self.row);
     }
 
-    /// MODE SELECT, the cursor on [`ITEMS`]' `cursor`.
-    /// MODE SELECT's rows: THEATER the tenth once open (0x1EC820: the save's +0x75).
+    /// MODE SELECT's rows: THEATER the tenth once open (0x1EC820: the save's +0x75), or with everything unlocked.
     fn theater_open(&self) -> bool {
-        self.progress.theater
+        self.progress.theater || crate::save::unlock_all_characters()
     }
 
     fn mode_rows(&self) -> usize {
@@ -4723,30 +4801,14 @@ impl Front {
         (starts, end)
     }
 
-    /// THEATER's cell `c` (the select's grid: cell 8 the openings, else a fighter's story): its rows by button, each its
-    /// kind (0 prologue, 1 epilogue, 2 movie) and what it shows; a story's once one of its movies was seen.
-    /// shortcut: the cells' lists by the stories' (`story.json`), not Europe's table (NTSC 0x312AC0 not located), and a
-    /// story's rows open by its movies seen; upgrade from the PAL table.
-    fn theater_rows(&self, c: usize) -> Vec<(u8, Vec<Show>)> {
-        if c == RANDOM_CELL {
-            return (0..2).map(|m| (2, vec![Show::Movie(m)])).collect();
-        }
-        let num = |v: &Value| v.as_u64().map(|n| n as usize);
-        let Some(slot) = CELL_ROSTER.get(c).copied().flatten().and_then(|r| self.fighters.get(r).copied().flatten()) else { return Vec::new() };
-        let st = &self.a.story;
-        let Some(rec) = num(&st["story_of_slot"][4 * slot]).map(|i| &st["stories"][i]) else { return Vec::new() };
-        let list = |k: &str| rec[k].as_array().map(|a| a.iter().filter_map(num).collect::<Vec<_>>()).unwrap_or_default();
-        let (pages, movies) = (list("pages"), list("movies"));
-        if !movies.iter().any(|&m| self.progress.movies & 1 << m != 0) {
-            return Vec::new();
-        }
-        let mut rows: Vec<(u8, Vec<Show>)> = pages.first().map(|&p| (0, vec![Show::Pages(p)])).into_iter().collect();
-        if pages.len() > 1 {
-            rows.push((1, pages[1..].iter().map(|&p| Show::Pages(p)).collect()));
-        }
-        rows.extend(movies.iter().map(|&m| (2, vec![Show::Movie(m)])));
-        rows.truncate(4);
-        rows
+    /// THEATER's cell `c` (PAL 0x313AA0, front.json's `theater_cells`): its rows by button, each its kind (0 prologue,
+    /// 1 epilogue, 2 movie), whether it is open (an epilogue once one of its movies was seen, or with everything
+    /// unlocked; else dim, 0x2104F0) and what it shows in turn.
+    /// shortcut: the openings' cell's EMBU rows (kind 3) are not offered.
+    fn theater_rows(&self, c: usize) -> Vec<(u8, bool, &[Show])> {
+        let seen = |shows: &[Show]| shows.iter().any(|s| matches!(s, Show::Movie(m) if self.progress.movies & 1 << m != 0));
+        let open = |row: &TheaterRow| row.1 < 0 || crate::save::unlock_all_characters() || seen(&row.2);
+        self.a.cells.get(c).into_iter().flatten().map(|row| (row.0, open(row), &row.2[..])).collect()
     }
 
     /// THEATER's next show of its command list (0x210000), else THEATER again at its cell.
@@ -4771,6 +4833,33 @@ impl Front {
                 (self.music, self.music_new) = (None, true);
             }
         }
+    }
+
+    /// A frame of THEATER's MUSIC page (0x211500): a song played, stopped, or back to the left menu (which stops it).
+    /// shortcut: a song without a loop leaves the disc turning at its end; upgrade: the player's end told to the front.
+    fn step_jukebox(&mut self, step: Option<bool>, fresh: bool, play: bool, stop: bool, back: bool) {
+        self.jukebox.age = self.jukebox.age.saturating_add(1);
+        if self.jukebox.turn(step, fresh, self.a.songs.len()) {
+            self.se(11);
+        }
+        let song = self.a.songs.get(self.jukebox.cursor).map(|s| s.1.clone());
+        let exit = play && song.is_none();
+        if back || exit {
+            self.se(8);
+            self.jukebox = if exit { Jukebox::default() } else { Jukebox { open: false, ..self.jukebox } };
+            self.stop_song();
+        } else if play {
+            (self.jukebox.playing, self.jukebox.age) = (Some(self.jukebox.cursor), 0);
+            (self.music, self.music_new) = (song, true);
+        } else if stop {
+            self.stop_song();
+        }
+    }
+
+    /// THEATER's song stopped (0x211470).
+    fn stop_song(&mut self) {
+        self.jukebox.playing = None;
+        (self.music, self.music_new) = (None, true);
     }
 
     /// The subtitles of movie `m` (`t4/video/movies.json`): (first picture, one past the last, layout flags, text).
@@ -4817,9 +4906,7 @@ impl Front {
 
     /// Song `key` of the pack's music (front.json): its file, back to its loop point at its end where it has one.
     pub fn song(&self, key: &str) -> Option<Track> {
-        let m = &self.a.music[key];
-        let at = m["loop_start"].as_f64();
-        m["file"].as_str().map(|f| Track { looped: at.is_some(), loop_at: at.unwrap_or(0.0), ..Track::plain(&self.a.root.join(f), false) })
+        song_track(&self.a.root, &self.a.music[key])
     }
 
     /// Song `key` from now on; without it (a pack before it had it) the music stays.
@@ -4958,9 +5045,15 @@ impl Front {
         // THEATER (theater.js's 0x213518): the left menu's rows up / down; MOVIE opens the grid, EXIT or cross back to
         // MODE SELECT; in the grid the cursor moves over the 4 x 5 cells (left of the first column back to the menu), a
         // button plays its row's command list
-        // shortcut: MUSIC and REPLAY only sound (not modelled, as t4conv's); EMBU rows are not offered
+        // shortcut: EMBU rows are not offered
         if let Screen::Theater { row, cell, open, frame } = self.screen {
             let (open, frame) = (open.saturating_sub(1), frame + 1);
+            if self.jukebox.open {
+                let (fresh, held) = (up[0] || down[0], pads[0].up || pads[0].down);
+                self.step_jukebox(held.then_some(pads[0].down), fresh, ok[0] || circle, triangle, back[0]);
+                self.screen = Screen::Theater { row, cell, open, frame };
+                return;
+            }
             let (row, cell) = match cell {
                 None if up[0] || down[0] => {
                     self.se(11);
@@ -4970,9 +5063,20 @@ impl Front {
                     self.se(8);
                     (row, Some(RANDOM_CELL))
                 }
+                None if (ok[0] || right[0]) && row == 1 && !self.a.songs.is_empty() => {
+                    self.se(8);
+                    self.jukebox.open = true;
+                    (row, None)
+                }
                 None if back[0] || ok[0] && row == 3 => {
                     self.se(8);
                     return self.mode_select_at(THEATER_ITEM);
+                }
+                // (REPLAY: OpenKumite's saved matches; closed, MODE SELECT's THEATER again)
+                None if ok[0] && row == 2 => {
+                    self.replays = true;
+                    self.se(8);
+                    (row, None)
                 }
                 None if ok[0] => {
                     self.se(8);
@@ -4998,9 +5102,9 @@ impl Front {
                     (row, Some(to))
                 }
                 Some(c) => {
-                    if let Some(shows) = pressed.and_then(|k| self.theater_rows(c).into_iter().nth(k)) {
+                    if let Some(shows) = pressed.and_then(|k| self.theater_rows(c).get(k).filter(|r| r.1).map(|r| r.2.to_vec())) {
                         self.se(9);
-                        self.theater = Some((c, shows.1.into()));
+                        self.theater = Some((c, shows.into()));
                         return self.theater_next();
                     }
                     (row, Some(c))
@@ -6035,7 +6139,7 @@ impl Front {
         let title_x = a.theater.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
         t(5, Look { dx: title_x * k - 204.0 * (1.0 - k) - title_x, ..Look::default() });
         // the left menu
-        let menu = cell.is_none();
+        let menu = cell.is_none() && !self.jukebox.open;
         let pulse = ((frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
         for r in 0..4 {
             t(1010 + r as i32, Look::default());
@@ -6057,6 +6161,9 @@ impl Front {
             }
         }
         t(2051, Look { alpha: Some(if row == 3 { 2.0 } else { 1.0 }), ..Look::default() });
+        if row == 1 {
+            self.draw_jukebox(painter, v, art, pulse);
+        }
         if row != 0 {
             return;
         }
@@ -6096,8 +6203,9 @@ impl Front {
         }
         let top = |id: i32| a.theater.nodes.get(&id).map_or(0.0, |n| n.verts.iter().map(|c| 224.0 - (c.x * n.m[0][1] + c.y * n.m[1][1] + n.m[3][1])).fold(f32::MAX, f32::min));
         let (mut pro, mut epi) = (0, 0);
-        for (r, (kind, _)) in self.theater_rows(c).iter().enumerate() {
-            let at = |id: i32| t(id, Look { dy: ROW_Y[r] - top(id), alpha: Some(dim), ..Look::default() });
+        for (r, (kind, open, _)) in self.theater_rows(c).iter().enumerate() {
+            let lit = if *open { dim } else { dim / 2.0 };
+            let at = |id: i32| t(id, Look { dy: ROW_Y[r] - top(id), alpha: Some(lit), ..Look::default() });
             at(1030 + r as i32);
             if c == RANDOM_CELL {
                 at(1040 + r as i32);
@@ -6116,6 +6224,68 @@ impl Front {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// THEATER's MUSIC page (0x211110; its nodes set 448 lines up at the set-up, 0x212ED0), dim while the menu has the
+    /// cursor: the list, the cursor's bar pulsing as `pulse`, EXIT, the buttons' PLAY and STOP, the player's lamps and
+    /// disc, and the song playing coming in from the right.
+    fn draw_jukebox(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, pulse: f32) {
+        const SEL_DIM: [f32; 4] = [0.392, 0.188, 0.0, 0.5];
+        const DIM: [f32; 4] = [0.25, 0.25, 0.25, 0.5];
+        const UP: f32 = -448.0;
+        let (a, j) = (&self.a, self.jukebox);
+        if a.songs.is_empty() {
+            return;
+        }
+        let lit = if j.open { 1.0 } else { 0.5 };
+        let (norm, sel) = if j.open { (NORM, SEL) } else { (DIM, SEL_DIM) };
+        let t = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.theater, id, Look { dy: look.dy + UP, ..look });
+        let on_exit = j.cursor >= a.songs.len();
+        for r in 0..SONG_ROWS {
+            t(1080 + r as i32, Look::default());
+            t(2040 + r as i32, Look { alpha: Some(if j.top + r == j.cursor { 2.0 * lit } else { lit }), ..Look::default() });
+        }
+        t(1062, Look::default());
+        t(1063, Look { color: Some(if on_exit { sel } else { norm }), ..Look::default() });
+        let line = if on_exit { 1062 } else { 1080 + (j.cursor - j.top) as i32 };
+        if let (true, Some(l), Some(bar)) = (j.open, a.theater.nodes.get(&line), a.theater.nodes.get(&1070)) {
+            t(1070, Look { dy: bar.m[3][1] - (l.m[3][1] + 5.0), alpha: Some(0.3 + 0.7 * pulse), ..Look::default() });
+        }
+        for id in [1038, 1039, 2032, 2033] {
+            t(id, Look { color: Some(norm), ..Look::default() });
+        }
+        // the lamps: PLAY's triangle and STOP's square, unlit under the lit one
+        let at = |id: i32| a.theater.nodes.get(&id).map(|n| ([320.0 + n.m[3][0], 224.0 - (n.m[3][1] - UP)], n.verts[0].rgba));
+        if let Some(([x, y], c)) = at(2002) {
+            let tri = [[x - 9.0, y + 12.0], [x - 9.0, y - 12.0], [x + 11.0, y], [x + 11.0, y]];
+            quad(painter, v, art, &a.root, None, tri, [0.0; 4], [c[0], c[1], c[2]].map(|k| k * 256.0), c[3] * 2.0, "additive");
+        }
+        t(2004, Look::default());
+        t(if j.playing.is_some() { 2003 } else { 2005 }, Look::default());
+        // the disc (file 1402's node 2000, a square of four corners), 12 degrees a frame, and its blue quarter's 48
+        let turn = if j.playing.is_some() { j.age as f32 } else { 0.0 };
+        if let (Some(([x, y], _)), Some(disc)) = (at(2000), a.theater.pictures.get(2)) {
+            let spun = |corners: [[f32; 2]; 4], step: f32| {
+                let (sn, cs) = (turn * step).to_radians().sin_cos();
+                corners.map(|[cx, cy]| [x + cx * cs - cy * sn, y + cx * sn + cy * cs])
+            };
+            let whole = spun([[-12.0, -12.0], [12.0, -12.0], [-12.0, 12.0], [12.0, 12.0]], 12.0);
+            quad(painter, v, art, &a.root, Some((&disc.file, disc.size)), whole, [0.0, 0.0, 24.0, 24.0], [norm[0] * 256.0; 3], 1.0, "additive");
+            if let (true, Some((_, c))) = (j.playing.is_some(), at(2001)) {
+                let quarter = spun([[0.0, -12.0], [12.0, -12.0], [0.0, 0.0], [12.0, 0.0]], 48.0);
+                quad(painter, v, art, &a.root, Some((&disc.file, disc.size)), quarter, [12.0, 0.0, 24.0, 12.0], [c[0], c[1], c[2]].map(|k| k * 256.0), 1.0, "additive");
+            }
+        }
+        // the names in font 8, colour 7, the cursor's 16, and the song playing in 2, a space (8 pixels) nearer a frame
+        let mut screen = painter.clone();
+        screen.set_clip_rect(egui::Rect::from_min_max(self::at(v, 0.0, 0.0), self::at(v, 640.0, 448.0)));
+        let text = |msg: &str, x: f32, y: f32, colour: usize| font_text(&screen, v, art, &a.root, &a.font8, msg, (x, y), lit, colour, |_, _, _| 0.0);
+        for (r, (k, (name, _))) in a.songs.iter().enumerate().skip(j.top).take(SONG_ROWS).enumerate() {
+            text(name, 226.0, 97.0 + 24.0 * r as f32, if k == j.cursor { 16 } else { 7 });
+        }
+        if let (Some((name, _)), true) = (j.playing.and_then(|k| a.songs.get(k)), j.age > 0) {
+            text(&format!("Play -- {name} --"), 206.0 + 8.0 * 56u32.saturating_sub(j.age) as f32, 97.0 + 24.0 * SONG_ROWS as f32, 2);
         }
     }
 
@@ -9237,6 +9407,67 @@ mod tests {
     }
 
     #[test]
+    fn the_music_list_follows_its_cursor() {
+        let mut j = Jukebox::default();
+        let (down, up) = (Some(true), Some(false));
+        // (the last song at the list's foot, EXIT under it, then round)
+        (0..20).for_each(|_| assert!(j.turn(down, true, 21)));
+        assert_eq!((j.cursor, j.top), (20, 10));
+        assert!(j.turn(down, true, 21));
+        assert_eq!((j.cursor, j.top), (21, 10));
+        assert!(j.turn(down, true, 21));
+        assert_eq!((j.cursor, j.top), (0, 0));
+        assert!(j.turn(up, true, 21));
+        assert_eq!((j.cursor, j.top), (21, 10));
+        // (held: 20 frames, then every 4, stopping at the end)
+        j = Jukebox::default();
+        let moved: Vec<u32> = (1..=120).filter(|&n| j.turn(down, n == 1, 21)).collect();
+        assert_eq!((moved[..4].to_vec(), moved.len(), j.cursor), (vec![1, 20, 24, 28], 21, 21));
+        assert!(!j.turn(None, false, 21) && j.held == 0);
+    }
+
+    #[test]
+    fn theater_plays_its_songs_and_opens_every_story() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        f.boot = BOOT;
+        let press = |f: &mut Front, p: Pad| {
+            (0..20).for_each(|_| f.step([Pad::default(); 2], false));
+            f.step([p, Pad::default()], false);
+        };
+        let button = |b| Pad { buttons: b, ..Pad::default() };
+        f.mode_select_at(THEATER_ITEM);
+        press(&mut f, button(1));
+        assert!(matches!(f.screen, Screen::Theater { row: 0, cell: None, .. }));
+        if !f.a.cells.is_empty() {
+            let rows: Vec<usize> = (0..20).map(|c| f.theater_rows(c).iter().filter(|r| r.1).count()).collect();
+            // (two stories in cells 0 and 4; the openings without their EMBU rows)
+            assert_eq!(rows, [4, 2, 2, 2, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+            assert_eq!(f.theater_rows(RANDOM_CELL)[0].2, [Show::Movie(OPENING)]);
+            assert_eq!(f.theater_rows(4)[2].2, [Show::Movie(23), Show::Pages(36), Show::Movie(24)]);
+        }
+        press(&mut f, Pad { down: true, ..Pad::default() });
+        press(&mut f, button(1));
+        if f.a.songs.is_empty() {
+            return eprintln!("skipped: a pack without THEATER's songs");
+        }
+        assert_eq!(f.a.songs.len(), 21);
+        for (name, song) in &f.a.songs {
+            assert!(song.file.exists(), "{name}'s song is missing");
+        }
+        assert!(f.jukebox.open);
+        press(&mut f, button(8));
+        assert!(f.music_changed() && f.music.is_some() && f.jukebox.playing == Some(0));
+        press(&mut f, button(2));
+        assert!(f.music_changed() && f.music.is_none() && f.jukebox.playing.is_none());
+        press(&mut f, button(1));
+        press(&mut f, button(4));
+        assert!(!f.jukebox.open && f.music.is_none() && matches!(f.screen, Screen::Theater { row: 1, .. }));
+        press(&mut f, button(4));
+        assert!(matches!(f.screen, Screen::Mode { cursor: THEATER_ITEM, .. }));
+    }
+
+    #[test]
     fn options_open_from_mode_select_and_set_the_fights_rules() {
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
         let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
@@ -9246,13 +9477,13 @@ mod tests {
             f.step([p, Pad::default()], false);
         };
         let (ok, down, right, back) = (Pad { buttons: 1, ..Pad::default() }, Pad { down: true, ..Pad::default() }, Pad { right: true, ..Pad::default() }, Pad { buttons: 4, ..Pad::default() });
-        // (no STORY BATTLE cleared: THEATER unlisted, OPTIONS the last row)
+        // (everything unlocked: THEATER the tenth row)
         f.title();
         assert!(f.at_title());
         f.mode_select_at(0);
         assert!(f.at_title());
-        (0..9).for_each(|_| press(&mut f, down));
-        assert!(matches!(f.screen, Screen::Mode { cursor: 0, .. }), "nine rows");
+        (0..10).for_each(|_| press(&mut f, down));
+        assert!(matches!(f.screen, Screen::Mode { cursor: 0, .. }), "ten rows");
         f.mode_select_at(8);
         press(&mut f, ok);
         assert!(matches!(f.screen, Screen::Options { page: 0, cursor: 0, .. }));
@@ -9268,8 +9499,6 @@ mod tests {
         assert_eq!(f.game_rules(Mode::Survival), None);
         press(&mut f, back);
         assert!(matches!(f.screen, Screen::Mode { cursor: 8, .. }));
-        // (a STORY BATTLE cleared, save +0x75: THEATER the tenth row)
-        f.progress.theater = true;
         press(&mut f, down);
         assert!(matches!(f.screen, Screen::Mode { cursor: THEATER_ITEM, .. }));
         // (a mode left or the title: the row it was entered from)

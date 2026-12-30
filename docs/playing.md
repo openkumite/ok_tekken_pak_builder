@@ -52,6 +52,10 @@ In local Tag Brawl, press Right Shift or numpad Enter to join as player two on t
 Press Space or Enter as player one to start the match. Right Shift and numpad Enter also
 let player two join a local Tekken Force run. These are the default keyboard bindings.
 
+THEATRE is open from the start, with every fighter's prologue and epilogue: the panel beside the grid names the
+button for each. Its MUSIC page plays the game's 21 songs and REPLAY opens the saved matches. With the app's UNLOCK
+ALL CHARACTERS off, THEATRE opens after a cleared story and the epilogues you have not seen are dim.
+
 Each fighter’s costume can be selected once per lineup in all Tekken 4 modes. If two buttons
 select the same outfit, locking one also reserves the other. A duplicate stays unconfirmed.
 Choose a different outfit or fighter, or undo the earlier pick to release its outfit.
@@ -168,7 +172,7 @@ the fingerprint.
 
 ## Replays
 
-In Tekken 4, press Right on **SURVIVAL** to open **REPLAYS**. Each device saves online VS and
+In Tekken 4, press Right on **SURVIVAL** to open **REPLAYS** (or choose **REPLAY** in THEATRE). Each device saves online VS and
 Tag Brawl matches, each Team Battle pairing and each Force stage separately. You can watch a later
 stage directly. Replays preserve teams, CPU assignments, starting score, team health and inputs
 corrected by rollback.
