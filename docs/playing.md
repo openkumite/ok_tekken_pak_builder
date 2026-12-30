@@ -58,6 +58,11 @@ Choose a different outfit or fighter, or undo the earlier pick to release its ou
 In local VS, Practice and Training, try right kick for the alternate outfit. Team Battle
 keeps each member’s costume between fights.
 
+In Tekken 3's Practice, START opens the menu. **COMBO TRAINING** shows a combo's buttons, and SELECT plays it on the
+dummy (a pak built before the combos were added has none). **COMBO REPLAY** shows a combo of 4, 5 or 6 hits and more
+again in slow motion; on MANUAL, SELECT shows the last seconds again. START ends the replay. SELECT is Backspace on a
+keyboard.
+
 The title and 3D character select screens loop their background movies from the converted disc.
 Tag Brawl opens with all four fighter intros. Press Start or an attack button to skip them.
 A knockout replay follows the final hit at half speed. Press Start to skip the replay.

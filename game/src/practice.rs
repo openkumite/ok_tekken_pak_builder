@@ -101,6 +101,94 @@ pub struct PracticeData {
     pub inactive_moveset: Option<i64>,
     /// The pack has the command lists (format 20).
     commands: bool,
+    replay_hint: Text,
+    combos: Combos,
+}
+
+/// COMBO TRAINING's combos (`hud.practice.combos`, 0x800B25F8; none in an older pack) and how they show.
+#[derive(Clone, Debug, Default)]
+struct Combos {
+    by_moveset: std::collections::HashMap<i64, Vec<Vec<Input>>>,
+    /// The menu's PLAYER's name's x, and TYPE's value without combos.
+    name_x: f32,
+    none: String,
+    /// The keys' row (0x800B7648): x, step, y, the most shown.
+    row: [f32; 3],
+    most: usize,
+    page: [u32; 2],
+    /// By direction, clockwise from up (0 none): uv, mirrored in x, in y.
+    directions: Vec<[u32; 4]>,
+    direction_size: [u32; 2],
+    /// To come, played.
+    direction_cluts: [[u32; 2]; 2],
+    key_size: [u32; 2],
+    /// The key's u, its ring's, their v.
+    key_uv: [u32; 3],
+    key_clut: [u32; 2],
+    ring_cluts: [[u32; 2]; 2],
+    blink: u32,
+    /// PLAY = SELECT, and PLAY while it plays.
+    play: Text,
+    playing: Text,
+}
+
+/// A combo's step: its buttons and direction as facing right (the PS1 pad's bits: triangle, circle, cross, square; up,
+/// forward, down, back) and its frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Input {
+    buttons: u8,
+    direction: u8,
+    frames: u32,
+}
+
+impl Input {
+    fn pad(self, facing_right: bool) -> Pad {
+        let bit = |v: u8, k: u8| v >> k & 1;
+        let (forward, back) = (bit(self.direction, 1) != 0, bit(self.direction, 3) != 0);
+        Pad {
+            up: bit(self.direction, 0) != 0,
+            down: bit(self.direction, 2) != 0,
+            right: if facing_right { forward } else { back },
+            left: if facing_right { back } else { forward },
+            // (1 square, 2 triangle, 3 cross, 4 circle)
+            buttons: bit(self.buttons, 3) | bit(self.buttons, 0) << 1 | bit(self.buttons, 2) << 2 | bit(self.buttons, 1) << 3,
+            ..Pad::default()
+        }
+    }
+}
+
+impl Combos {
+    fn load(p: &Value) -> Self {
+        let (c, m) = (&p["combos"], &p["menus"][2]["items"]);
+        let (k, key) = (&c["keys"], &c["keys"]["key"]);
+        let input = |i: &Value| Input { buttons: u(&i[0]) as u8, direction: u(&i[1]) as u8, frames: u(&i[2]) };
+        let list = |v: &Value| v.as_array().into_iter().flatten().cloned().collect::<Vec<_>>();
+        // (the hints stand where COMBO REPLAY's does)
+        let hint = |v: &Value| Text { text: v["text"].as_str().unwrap_or_default().to_string(), colour: u(&v["colour"]), ..Text::from(&p["hud"]["replay_hint"]) };
+        Self {
+            by_moveset: c["by_moveset"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(set, v)| Some((set.parse().ok()?, list(v).iter().map(|combo| list(combo).iter().map(input).collect()).collect())))
+                .collect(),
+            name_x: n(&m[2]["name_x"]),
+            none: m[3]["none"].as_str().unwrap_or_default().to_string(),
+            row: [n(&k["x"]), n(&k["dx"]), n(&k["y"])],
+            most: u(&k["most"]) as usize,
+            page: xy(&k["page"]),
+            directions: list(&k["directions"]).iter().map(|d| [0, 1, 2, 3].map(|i| u(&d[i]))).collect(),
+            direction_size: [u(&k["w"]), u(&k["h"])],
+            direction_cluts: [0, 1].map(|i| xy(&k["direction_cluts"][i])),
+            key_size: [u(&key["w"]), u(&key["h"])],
+            key_uv: [u(&key["u"]), u(&key["ring_u"]), u(&key["v"])],
+            key_clut: xy(&key["clut"]),
+            ring_cluts: [0, 1].map(|i| xy(&key["ring_cluts"][i])),
+            blink: u(&c["blink"]),
+            play: hint(&c["play"]),
+            playing: hint(&c["playing"]),
+        }
+    }
 }
 
 impl PracticeData {
@@ -173,6 +261,8 @@ impl PracticeData {
             intro: Text::from(&screens["hud"]["intro"]["practice"]),
             inactive_moveset: p["dummy"]["inactive_moveset"].as_i64(),
             commands: screens["hud"]["commands"]["lists"].is_object(),
+            replay_hint: Text::from(&h["replay_hint"]),
+            combos: Combos::load(p),
         }
     }
 }
@@ -195,6 +285,31 @@ pub enum Action {
     PlayerSelect,
     /// RESET: back to the main menu.
     Reset,
+}
+
+/// Standing (0x800B83C0): in the stance, which some sway through (Eddy: aliases 3 to 5), or a move that leads to itself.
+pub fn stands(f: &tekken_sim::Fighter, gd: &tekken_sim::GameData) -> bool {
+    f.queued().is_none() && !f.is_reacting() && ((3..=5).contains(&f.alias) || f.current_move(gd).next.alias == f.alias)
+}
+
+/// A direction's bits as its place clockwise from up (0x800B6D44), 0 none.
+fn clockwise(direction: u8) -> usize {
+    [0, 1, 3, 2, 5, 0, 4, 0, 7, 8, 0, 0, 6].get(usize::from(direction)).copied().unwrap_or(0)
+}
+
+/// A combo's keys as they show: each new direction, then each new press, with their step.
+fn keys(combo: &[Input]) -> Vec<(usize, u8, u8)> {
+    let (mut out, mut was) = (Vec::new(), Input::default());
+    for (k, i) in combo.iter().enumerate() {
+        if i.direction != 0 && i.direction != was.direction {
+            out.push((k, i.direction, 0));
+        }
+        if i.buttons & !was.buttons != 0 {
+            out.push((k, 0, i.buttons));
+        }
+        was = *i;
+    }
+    out
 }
 
 /// The hits taken by one side (0x800B3A84's 32-byte record).
@@ -233,7 +348,30 @@ const QUICK_ROLL_DOWN: usize = 6;
 const QUICK_ROLL_UP: usize = 7;
 const CONTROLLER: usize = 8;
 
+/// COMBO TRAINING's demo (0x800B3328's states).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Demo {
+    /// Waiting for SELECT; the last one's keys blink for these frames (0x800B34B8).
+    #[default]
+    Ready,
+    Ended(u32),
+    /// SELECT: until the fighter stands (0x800B3778).
+    Settling,
+    /// The step played, and its frames left (0x800B7D84).
+    Playing(usize, u32),
+}
+
 pub struct Practice {
+    /// The fighters' names (COMBO PLAYER's).
+    pub names: [String; 2],
+    /// Their move sets (their combos), and the demo of `values[2][2]`'s combo `values[2][3]`.
+    pub movesets: [i64; 2],
+    demo: Demo,
+    select: bool,
+    /// COMBO REPLAY (0x800B8730): the frames since the last one, those since the player last stood, the dummy's combo.
+    since_replay: usize,
+    since_free: usize,
+    combo: u32,
     pub data: PracticeData,
     pub mode: PracticeMode,
     /// The menu is open (the fight is paused).
@@ -267,6 +405,13 @@ impl Practice {
         values[1][4] = 1;
         let startup = data.startup;
         Self {
+            names: Default::default(),
+            movesets: [-1; 2],
+            demo: Demo::default(),
+            select: false,
+            since_replay: 0,
+            since_free: 0,
+            combo: 0,
             data,
             mode: PracticeMode::Freestyle,
             open: false,
@@ -323,7 +468,83 @@ impl Practice {
         self.mode == PracticeMode::Freestyle && self.values[0][3] == 1
     }
 
+    /// COMBO PLAYER's combos.
+    fn combos(&self) -> &[Vec<Input>] {
+        self.data.combos.by_moveset.get(&self.movesets[self.values[2][2].min(1)]).map_or(&[], Vec::as_slice)
+    }
+
+    /// COMBO TRAINING each fight frame: SELECT plays COMBO PLAYER's combo of COMBO TYPE, once that fighter stands
+    /// (0x800B3328); a hit on them ends it. The pad it plays, and whose.
+    pub fn combo_step(&mut self, select: bool, f: &tekken_sim::Fight) -> Option<(usize, Pad)> {
+        // (the others' SELECT is COMBO REPLAY's)
+        if self.mode != PracticeMode::ComboTraining {
+            return None;
+        }
+        let pressed = !std::mem::replace(&mut self.select, select) && select;
+        let side = self.values[2][2].min(1);
+        let fighter = &f.fighters[side];
+        let combo = self.combos().get(self.values[2][3])?;
+        let mut pad = Pad::default();
+        match self.demo {
+            Demo::Ready | Demo::Ended(_) if pressed => self.demo = Demo::Settling,
+            Demo::Ended(n) => self.demo = if n > 1 { Demo::Ended(n - 1) } else { Demo::Ready },
+            Demo::Ready => {}
+            Demo::Settling => {
+                pad.up = fighter.next_is_lying(&f.data);
+                if !pad.up && stands(fighter, &f.data) {
+                    self.demo = Demo::Playing(0, combo.first().map_or(0, |i| i.frames));
+                }
+                return Some((side, pad));
+            }
+            Demo::Playing(..) if fighter.is_reacting() => self.demo = Demo::Ready,
+            Demo::Playing(at, left) => {
+                let next = if left > 0 { Some((at, left)) } else { combo.get(at + 1).map(|i| (at + 1, i.frames)) };
+                let Some((at, left)) = next else {
+                    self.demo = Demo::Ended(self.data.combos.blink);
+                    return Some((side, pad));
+                };
+                pad = combo[at].pad(f.facing_right(side));
+                self.demo = Demo::Playing(at, left.saturating_sub(1));
+                return Some((side, pad));
+            }
+        }
+        None
+    }
+
+    /// COMBO REPLAY after each fight frame (0x800B8730): the frames to show again, once a combo on the dummy of its
+    /// setting's hits is over, or (MANUAL) on SELECT. `free`: the player stands.
+    pub fn replay_step(&mut self, select: bool, free: bool) -> Option<usize> {
+        const LEAST: usize = 90;
+        const MOST: usize = 300;
+        let was = std::mem::replace(&mut self.combo, self.stats[1].count);
+        let pressed = !std::mem::replace(&mut self.select, select) && select;
+        let ended = if self.combo == 0 { was } else { 0 };
+        self.since_replay = (self.since_replay + 1).min(MOST);
+        self.since_free = if was == 0 && self.combo == 0 && free { 0 } else { self.since_free + 1 };
+        if self.since_replay < LEAST {
+            return None;
+        }
+        let frames = match self.values[self.mode_index()][6] {
+            // (+4, +5 and +6 COMBO)
+            v @ 1..=3 if ended >= v as u32 + 3 => self.since_free + 30,
+            4 if pressed => self.since_replay.min(280),
+            _ => return None,
+        };
+        let frames = frames.min(self.since_replay).clamp(LEAST, MOST);
+        (self.since_replay, self.since_free) = (0, 0);
+        Some(frames - 2)
+    }
+
+    /// SELECT plays the combo (COMBO TRAINING) or shows the last seconds again (COMBO REPLAY's MANUAL).
+    pub fn takes_select(&self) -> bool {
+        match self.mode {
+            PracticeMode::ComboTraining => !self.combos().is_empty(),
+            _ => self.values[self.mode_index()][6] == 4,
+        }
+    }
+
     pub fn open_menu(&mut self) {
+        self.demo = Demo::Ready;
         self.open = true;
         self.changed = false;
         self.cursor_sub = [0; 3];
@@ -463,15 +684,24 @@ impl Practice {
         }
         let m = self.mode_index();
         let items = self.data.menus.get(m).map_or(0, |mm| mm.items.len()).max(1);
+        let combos = self.combos().len();
         let cur = &mut self.cursor_sub[m];
         match key {
             Key::Up => *cur = (*cur + items - 1) % items,
             Key::Down => *cur = (*cur + 1) % items,
             Key::Left | Key::Right => {
-                let len = self.data.menus.get(m).and_then(|mm| mm.items.get(*cur)).map_or(0, |i| if i.ok_cancel { 0 } else { i.values.len() });
+                let len = match (m, *cur) {
+                    (2, 2) => 2,
+                    (2, 3) => combos,
+                    _ => self.data.menus.get(m).and_then(|mm| mm.items.get(*cur)).map_or(0, |i| if i.ok_cancel { 0 } else { i.values.len() }),
+                };
                 if len > 0 {
                     let v = &mut self.values[m][*cur];
                     *v = if key == Key::Right { (*v + 1) % len } else { (*v + len - 1) % len };
+                    // (another COMBO PLAYER: the first of their combos)
+                    if (m, *cur) == (2, 2) {
+                        self.values[2][3] = 0;
+                    }
                     self.changed = true;
                 }
             }
@@ -505,6 +735,9 @@ impl Practice {
             art.text(&painter, &v, t.font, t.colour, t.x, t.y, &t.text, Color32::WHITE);
         }
         self.draw_hud(&painter, &v, art, project);
+        if !self.open && self.startup == 0 {
+            self.draw_combo(&painter, &v, art);
+        }
         if self.open && !self.commands {
             self.draw_menu(&painter, &v, art);
         }
@@ -537,7 +770,19 @@ impl Practice {
                 art.text(painter, v, 0, colour, x, item.y, t, Color32::WHITE);
                 continue;
             }
+            // (COMBO TRAINING's player, by number and name, and type: 0x800B5E10)
+            if (k, m, i) == (1, 2, 2) {
+                let side = self.values[2][2].min(1);
+                art.text(painter, v, 0, colour, x, item.y, &item.text.replace("%d", &(side + 1).to_string()), Color32::WHITE);
+                art.text(painter, v, 0, colour, d.combos.name_x, item.y, &self.names[side], Color32::WHITE);
+                continue;
+            }
             art.text(painter, v, 0, colour, x, item.y, &item.text, Color32::WHITE);
+            if (k, m, i) == (1, 2, 3) {
+                let value = if self.combos().is_empty() { d.combos.none.clone() } else { (self.values[2][3] + 1).to_string() };
+                art.text(painter, v, 0, colour, x + d.value_right - art.text_w(0, &value), item.y, &value, Color32::WHITE);
+                continue;
+            }
             if k == 1 && !item.values.is_empty() {
                 let val = self.values[m][i];
                 let roll = item.value_y.is_some() && (6..=7).contains(&val);
@@ -557,6 +802,49 @@ impl Practice {
                 } else {
                     art.text(painter, v, 0, colour, x0, y, &text, Color32::WHITE);
                 }
+            }
+        }
+    }
+
+    /// The combo's keys (0x800B7648: each direction and button as it comes, the last ones when there are too many),
+    /// those played lit, and the hints (0x800B6248).
+    fn draw_combo(&self, painter: &egui::Painter, v: &View, art: &Art) {
+        let hint = |t: &Text| art.text(painter, v, t.font, t.colour, t.x, t.y, &t.text, Color32::WHITE);
+        let manual = self.mode == PracticeMode::Freestyle && self.values[0][6] == 4;
+        if manual {
+            hint(&self.data.replay_hint);
+        }
+        let c = &self.data.combos;
+        let Some(combo) = self.combos().get(self.values[2][3]).filter(|_| self.mode == PracticeMode::ComboTraining) else { return };
+        match self.demo {
+            Demo::Playing(..) => hint(&c.playing),
+            Demo::Settling => {}
+            _ => hint(&c.play),
+        }
+        let lit = |k: usize| match self.demo {
+            Demo::Playing(at, _) => k <= at,
+            Demo::Ended(n) => n & 0x10 == 0,
+            _ => false,
+        };
+        let keys = keys(combo);
+        let [x, dx, y] = c.row;
+        for (n, &(k, direction, buttons)) in keys[keys.len().saturating_sub(c.most)..].iter().enumerate() {
+            let (x, lit) = (x + dx * n as f32, usize::from(lit(k)));
+            let tex = |uv: [u32; 2], clut: [u32; 2]| Tex { page: c.page, bpp: 4, u: uv[0], v: uv[1], clut: Some(clut) };
+            if direction != 0 {
+                let Some(&[tu, tv, mx, my]) = c.directions.get(clockwise(direction)) else { continue };
+                let [w, h] = c.direction_size;
+                let (wf, hf) = (w as f32, h as f32);
+                let (x, dw) = if mx != 0 { (x + wf, -wf) } else { (x, wf) };
+                let (y, dh) = if my != 0 { (y + hf, -hf) } else { (y, hf) };
+                art.quad(painter, v, &["exe", "r010"], &tex([tu, tv], c.direction_cluts[lit]), w, h, [x, y, dw, dh], [Color32::WHITE; 4]);
+            } else {
+                let ([w, h], [ku, ring, kv]) = (c.key_size, c.key_uv);
+                // (0x800B6C28: square, triangle, cross, circle the CLUT's bits, eight to a row)
+                let b = u32::from(Input { buttons, ..Input::default() }.pad(true).buttons);
+                let clut = [c.key_clut[0] + 16 * (b & 7), c.key_clut[1] + (b >> 3)];
+                art.sprite(painter, v, &["exe", "r010"], &tex([ring, kv], c.ring_cluts[lit]), w, h, x, y, Color32::WHITE);
+                art.sprite(painter, v, &["exe", "r010"], &tex([ku, kv], clut), w, h, x, y, Color32::WHITE);
             }
         }
     }
@@ -743,6 +1031,130 @@ mod tests {
         assert!(!plain.0 && countered.0 && plain.1 == countered.1 && plain.1 > 0, "{plain:?} {countered:?}");
         p.mode = PracticeMode::ComboTraining;
         assert!(!p.counters());
+    }
+
+    /// COMBO TRAINING: SELECT plays the fighter's combos of the original's table on the standing dummy: each lands, and
+    /// the first of Paul's as one combo; then the fighter is the player's again.
+    #[test]
+    fn combos_play_on_the_dummy() {
+        let (Some(d), Ok(a)) = (data(), ok_pak_assets::Assets::new(crate::test_assets())) else { return };
+        if d.combos.by_moveset.is_empty() {
+            return; // (a pack from before the combos)
+        }
+        let mut p = Practice::new(d);
+        p.mode = PracticeMode::ComboTraining;
+        let (mut landed, mut shown) = (Vec::new(), 0);
+        // (a model of each fighter's: Paul, and the others by their move sets)
+        let mut seen = std::collections::HashSet::new();
+        let sets = p.data.combos.by_moveset.len();
+        for model in 0..279 {
+            if landed.iter().map(|l: &(i64, usize, usize)| l.0).collect::<std::collections::HashSet<_>>().len() == sets {
+                break;
+            }
+            let Ok(g) = tekken::Game::load(&a, [model, 71]) else { continue };
+            let set = g.fight.fighters[0].moveset.moveset_id.unwrap_or(-1);
+            if !seen.insert(set) {
+                continue;
+            }
+            p.movesets = [set, -1];
+            for kind in 0..p.combos().len() {
+                p.values[2][3] = kind;
+                p.demo = Demo::Ready;
+                let mut g = tekken::Game::load(&a, [model, 71]).expect("the fighter");
+                let (mut hits, mut played, mut done) = (0, 0, None);
+                for k in 0..900 {
+                    g.fight.fighters[1].guard_input = p.dummy_guards();
+                    let f = &g.fight;
+                    let near = (f.fighters[0].root() - f.fighters[1].root()).length() / tekken::UNITS < 1.2;
+                    let mut pads = [Pad { right: !near && p.demo == Demo::Ready && done.is_none(), ..Pad::default() }, Pad::default()];
+                    let select = near && p.demo == Demo::Ready && done.is_none();
+                    let pad = p.combo_step(select, f);
+                    if let Some((side, pad)) = pad {
+                        assert_eq!(side, 0);
+                        pads[side] = pad;
+                        played += u32::from(matches!(p.demo, Demo::Playing(..)));
+                    }
+                    if matches!(p.demo, Demo::Ended(_)) && done.is_none() {
+                        done = Some(k);
+                    }
+                    g.step(pads);
+                    hits += g.fight.hits.iter().filter(|h| h.victim == 1).count();
+                    if done.is_some_and(|d| k > d + 120) {
+                        break;
+                    }
+                }
+                let frames: u32 = p.combos()[kind].iter().map(|i| i.frames).sum();
+                assert!(done.is_some() && played >= frames, "move set {set}, combo {kind}: {played} of {frames} frames");
+                shown += 1;
+                landed.push((set, kind, hits));
+            }
+        }
+        println!("{landed:?}");
+        assert_eq!(shown, p.data.combos.by_moveset.values().map(Vec::len).sum::<usize>());
+        let missed: Vec<_> = landed.iter().filter(|l| l.2 < 2).collect();
+        assert!(missed.is_empty(), "under two hits: {missed:?}");
+    }
+
+    /// The keys' row: a direction or a press once while it is held; the pad mirrored facing left.
+    #[test]
+    fn combo_inputs_show_and_mirror() {
+        let i = |direction, buttons| Input { buttons, direction, frames: 3 };
+        // down, down-forward, forward, right punch held on, right punch with left kick
+        let combo = [i(0, 0), i(4, 0), i(6, 0), i(2, 0), i(2, 1), i(0, 1), i(0, 5)];
+        assert_eq!(keys(&combo), [(1, 4, 0), (2, 6, 0), (3, 2, 0), (4, 0, 1), (6, 0, 5)]);
+        assert_eq!([4, 6, 2, 8, 0].map(clockwise), [5, 4, 3, 7, 0]);
+        let pad = i(6, 1).pad(true);
+        assert!(pad.down && pad.right && !pad.left && pad.buttons == 2);
+        assert!(i(6, 1).pad(false).left && !i(6, 1).pad(false).right);
+    }
+
+    /// COMBO REPLAY: after a combo of the setting's hits, once it is over; MANUAL on SELECT; not again within 90 frames.
+    #[test]
+    fn a_combo_is_shown_again() {
+        let Some(d) = data() else { return };
+        let mut p = Practice::new(d);
+        let mut run = |setting: usize, hits: u32, select: bool| {
+            (p.values[0][6], p.since_replay, p.combo) = (setting, 0, 0);
+            let mut shown = Vec::new();
+            for k in 0..400 {
+                // (a hit every 20 frames from frame 100)
+                p.stats[1].count = if (100..100 + 20 * hits).contains(&k) { (k - 100) / 20 + 1 } else { 0 };
+                shown.extend(p.replay_step(select && k == 200, k < 90).map(|n| (k, n)));
+            }
+            shown
+        };
+        assert_eq!(run(0, 6, true), []);
+        // (over on frame 180, free up to frame 89: 91 frames and 30)
+        assert_eq!(run(1, 4, false), [(180, 91 + 30 - 2)]);
+        assert_eq!(run(2, 4, false), []);
+        assert_eq!(run(3, 6, false).len(), 1);
+        assert_eq!(run(4, 6, true), [(200, 201 - 2)]);
+        assert_eq!(run(4, 6, false), []);
+    }
+
+    /// The bout shows its last frames again and the fight goes on, the fighters where they were.
+    #[test]
+    fn an_instant_replay_returns_to_the_fight() {
+        use tekken::bout::{Bout, Phase};
+        let Ok(a) = ok_pak_assets::Assets::new(crate::test_assets()) else { return };
+        let mut b = Bout::new(tekken::Game::load(&a, [71, 71]).expect("Paul"), tekken::ai_data(&a).expect("the CPU's data"), 2, false);
+        (b.free, b.cpu) = (true, [None, None]);
+        for _ in 0..200 {
+            b.step([Pad::default(); 2]);
+        }
+        assert_eq!(b.phase, Phase::Fight);
+        let roots = |b: &Bout| [0, 1].map(|i| b.game.fight.fighters[i].root());
+        let at = roots(&b);
+        b.instant_replay(100);
+        let mut n = 0;
+        while b.replay_frame().is_some() {
+            b.step([Pad::default(); 2]);
+            n += 1;
+            assert!(n < 700);
+        }
+        // (at least the K.O. replay's fewest frames, at half speed)
+        assert!((280..=300).contains(&n), "{n}");
+        assert!(b.phase == Phase::Fight && b.game.display.is_none() && roots(&b) == at);
     }
 
     /// Launched, the QUICK ROLL dummies press their roll on every other frame and roll as they land, each to its side;
