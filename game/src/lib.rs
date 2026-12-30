@@ -1000,6 +1000,8 @@ struct App {
     /// the arena it plays on: the last fight's (0x35A45C as it stands, PCSX2 t4eng31: Shinjuku's after a fight there).
     t4_flyby: Option<Vec<[f32; 8]>>,
     t4_last_stage: usize,
+    /// START was held at a Tekken 4 movie's last step (as it opens: the press that opened it).
+    t4_movie_start: bool,
     /// Its own sounds, while a Tekken 4 fight is on it.
     ambience: Option<ambience::Ambience>,
     /// The Tekken 4 arena's song, where a K.O. changes it.
@@ -3271,8 +3273,13 @@ impl App {
             }
         }
         // a Tekken 4 movie: its script's START skips it (the fights' buttons in a story's script leave its endings be)
-        if matches!(self.screen, Some(Screen::Movie(_, menu::AfterMovie::T4))) && !self.script.is_empty() && self.script.remove(0).start {
-            return self.outcome(Outcome::T4Front);
+        // (START from the pads, a new press only: a press comes as a pad's state and as a key, the key up to a step later,
+        // so the START that left a story's page skipped the movie after it too)
+        if matches!(self.screen, Some(Screen::Movie(_, menu::AfterMovie::T4))) {
+            let start = self.player_pads(false, true)[..2].iter().any(|p| p.start);
+            if movie::new_press(&mut self.t4_movie_start, start) || !self.script.is_empty() && self.script.remove(0).start {
+                return self.outcome(Outcome::T4Front);
+            }
         }
         // (Tekken Tag's option pages opened from the pause: the paused game stays under them)
         if self.game_paused()
@@ -3544,7 +3551,7 @@ impl App {
                     Ok(mut m) => {
                         m.subtitles = self.t4front.as_ref().map(|f| f.subtitles(n)).unwrap_or_default();
                         m.across = self.graphics.enhance.wide_hud;
-                        self.screen = Some(Screen::Movie(Box::new(m), menu::AfterMovie::T4));
+                        (self.screen, self.t4_movie_start) = (Some(Screen::Movie(Box::new(m), menu::AfterMovie::T4)), true);
                         return;
                     }
                     Err(e) => log::warn!("Tekken 4 movie {n}: {e:#}"),

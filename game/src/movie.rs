@@ -64,6 +64,12 @@ pub struct Movie {
     caption_tex: RefCell<std::collections::HashMap<String, egui::TextureHandle>>,
 }
 
+/// A button pressed at this step: held now, and not at the last one (`held`, kept up to date).
+pub fn new_press(held: &mut bool, now: bool) -> bool {
+    let before = std::mem::replace(held, now);
+    now && !before
+}
+
 impl Movie {
     /// Movie `index` (video/NN.avi and NN.flac).
     pub fn load(assets: &Path, index: usize) -> Result<Self> {
@@ -335,5 +341,12 @@ mod tests {
                 m.decode(f).unwrap_or_else(|e| panic!("movie {k} frame {f}: {e}"));
             }
         }
+    }
+
+    #[test]
+    fn the_press_that_opened_a_movie_does_not_skip_it() {
+        let mut held = true;
+        let seen: Vec<bool> = [true, true, false, false, true, true, false].into_iter().map(|now| new_press(&mut held, now)).collect();
+        assert_eq!(seen, [false, false, false, false, true, false, false]);
     }
 }
