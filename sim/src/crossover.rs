@@ -207,28 +207,41 @@ impl Fight {
         self.fighters[1].struck = !blocked;
     }
 
+    /// Does a reaction still hold the first fighter?
+    pub fn crossover_reacts(&self) -> bool {
+        let f = &self.fighters[0];
+        f.reacting || f.air.is_some() || f.thrown || f.current_move(&self.data).damage != 0
+    }
+
     /// Map an external strike to the closest native reaction family. This is an
     /// explicit crossover policy; no VF4 reaction identifier is a Tekken alias.
     pub fn crossover_hit(&mut self, hit: &Contact, attacker: Vec3) {
         let gd = &self.data;
         let f = &mut self.fighters[0];
-        let crouch = f.posture(gd) & posture::CROUCHING != 0;
-        let slot = if hit.blocked {
-            10
-        } else if hit.counter {
-            2
-        } else {
-            0
-        } + usize::from(crouch);
+        let stance = f.posture(gd);
+        let crouch = stance & posture::CROUCHING != 0;
+        let quadrant = direction_quadrant(f.yaw, f.root(), attacker * 1000.0);
+        let lying = stance & posture::LYING != 0 && f.air.is_none() && !f.airborne_flag(gd);
+        let slot = match () {
+            _ if hit.blocked => 10 + usize::from(crouch),
+            _ if lying => 12 + usize::from(stance & posture::LYING_FACEDOWN != 0),
+            _ if hit.counter => 2 + usize::from(crouch),
+            _ => [0, 4, 8, 6][quadrant] + usize::from(crouch),
+        };
         let damage = (i64::from(hit.attack.damage) * i64::from(f.max_health) / 10000) as i32;
         if !hit.blocked {
             f.health = f.health.saturating_sub(damage).max(0);
         }
         let native_damage = damage / ONE;
-        let candidate = gd
-            .common
-            .moves
+        // (a blow of this very fighter's, whom a match borrows for whoever is struck: that move's own reaction)
+        let own = |m: &&Move| m.anim == hit.attack.name;
+        let mine = &f.moveset.moves;
+        let known = mine.iter().chain(&gd.common.moves).any(|m| own(&m) && m.damage > 0 && m.damage_type != 1);
+        let candidate = mine
             .iter()
+            .filter(own)
+            .chain(&gd.common.moves)
+            .filter(|m| !known || own(m))
             .filter(|m| m.damage > 0 && m.damage_type != 1 && level(m.attack_mask.mask) == hit.attack.level)
             .filter_map(|m| {
                 let alias = *gd.reactions.entries.get(m.reaction.index)?.victims.get(slot)?;
