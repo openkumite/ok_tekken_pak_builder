@@ -48,6 +48,7 @@ pub mod shell;
 mod shot;
 pub mod t4front;
 mod t4net;
+mod t4song;
 mod tagrun;
 mod theater;
 pub mod ttt;
@@ -995,6 +996,8 @@ struct App {
     t4_last_stage: usize,
     /// Its own sounds, while a Tekken 4 fight is on it.
     ambience: Option<ambience::Ambience>,
+    /// The Tekken 4 arena's song, where a K.O. changes it.
+    t4_song: Option<t4song::Song>,
     /// Tekken Tag's ending playing.
     ttt_ending: Option<EndingRun>,
     /// Tekken Bowl, while it plays.
@@ -2520,7 +2523,10 @@ impl SceneSource<'_> {
                 };
                 if tag {
                     scene.floor_parts = st.meshes.iter().map(|m| floorcells::Part::new(&conv(m))).collect();
-                    scene.sky_parts = st.sky.iter().map(|m| m.motion.is_none().then(|| floorcells::Part::new(&conv(m)))).collect();
+                }
+                // (a Tekken 4 arena's doors and breakable objects move as well)
+                if tag || ttt::t4_file(stage).is_some() {
+                    scene.sky_parts = st.sky.iter().map(|m| (m.motion.is_none() && m.brk.is_none()).then(|| floorcells::Part::new(&conv(m)))).collect();
                 }
                 scene.sky = (st.sky.iter()).map(|m| mesh(m).blended(m.blend).first(heli(m)).ordered(ttt::t4_file(stage).is_some())).collect();
                 // (a Tekken 4 arena's floors as drawn (`Stage::ground`, what the feet stand on) take the fighters' shadows,
@@ -3069,10 +3075,13 @@ impl App {
 
     /// The arena's own sounds under a Tekken 4 fight (a pause does not stop them: 0x19A580 steps both).
     fn step_ambience(&mut self) {
-        let (Some(run), Some(audio)) = (self.t4.as_ref(), self.audio.as_ref()) else {
-            self.ambience = None;
+        let (Some(run), Some(audio)) = (self.t4.as_ref(), self.audio.as_mut()) else {
+            (self.ambience, self.t4_song) = (None, None);
             return;
         };
+        if let Some(track) = self.t4_song.as_mut().and_then(|s| s.step(run.fight.song_cue())) {
+            audio.music(Some(&track));
+        }
         let stage = self.t4_last_stage;
         let a = match &mut self.ambience {
             Some(a) if a.stage == stage => a,
@@ -6161,6 +6170,7 @@ impl App {
             });
             if let Some(a) = self.audio.as_mut() {
                 a.music(track.as_ref());
+                self.t4_song = track.as_ref().and_then(|t| t4song::Song::new(&self.assets.root, &ttt::t4_entry(&self.assets.root, stage)?, t));
             }
             (self.screen, self.fight) = (None, None);
             Ok(())
@@ -8474,9 +8484,9 @@ impl App {
         // Force's door positions and room visibility need this draw's camera,
         // especially on the first frame after jumping straight to a boss.
         let force_stage = self.t4.as_ref().is_some_and(|run| run.fight.force.is_some());
-        // (and a Tekken Tag arena's, those the camera sees: once it is known)
-        let tag_stage = self.roster.ttt.is_some() && self.t4.is_none();
-        if let Some(s) = self.scene.as_mut().filter(|_| !force_stage && !tag_stage) {
+        // (and a Tekken Tag arena's or a Tekken 4 fight's, those the camera sees: once it is known)
+        let seen_stage = !force_stage && (self.roster.ttt.is_some() || self.t4.is_some());
+        if let Some(s) = self.scene.as_mut().filter(|_| !force_stage && !seen_stage) {
             s.animate(r);
         }
         // Tekken Bowl: the ball and the pins where they are (gone: folded away under the floor)
@@ -9053,7 +9063,7 @@ impl App {
             if force_stage {
                 let coop = self.t4.as_ref().and_then(|run| run.fight.force.as_ref()).is_some_and(|f| f.players.len() > 1);
                 s.animate_for_view(r, coop);
-            } else if tag_stage {
+            } else if seen_stage {
                 s.sight = Some(floorcells::Crowd::scenery(&cam, before.as_ref(), r.aspect()));
                 s.animate(r);
             }
@@ -9289,11 +9299,11 @@ impl App {
         // what the replays' list asked for (a click), and the video's options and panel
         let mut browser_action = None;
         let mut dialog_action = None;
-        // (a Tekken Tag arena's: what this camera cannot see is not sent)
+        // (a Tekken Tag or Tekken 4 arena's: what this camera cannot see is not sent)
         let (mut sky, mut statics) = (sky, statics);
-        if let (Some(s), Some(levels)) = (self.scene.as_ref(), &cam.floor_levels) {
+        if let Some(s) = self.scene.as_ref().filter(|s| !s.sky_parts.is_empty()) {
             let before = self.sight.before(self.logic_steps, &cam);
-            if statics.len() == s.floor_parts.len() {
+            if let Some(levels) = cam.floor_levels.as_ref().filter(|_| statics.len() == s.floor_parts.len()) {
                 let shown = floorcells::floor(&cam, before.as_ref(), levels, r.aspect(), &s.floor_parts);
                 statics = statics.into_iter().zip(shown).filter_map(|(m, on)| on.then_some(m)).collect();
             }

@@ -60,6 +60,8 @@ struct Piece {
 #[derive(Clone, Debug, Default)]
 pub struct Debris {
     kinds: Vec<Option<Kind>>,
+    /// The kinds an object's script throws (`kinds` indices).
+    started: std::collections::BTreeSet<usize>,
     models: Vec<(u32, Vec<Node>)>,
     /// Arena space to the fight's: the turn about y, the base (mm).
     place: (Mat3, Vec3),
@@ -92,10 +94,13 @@ impl Debris {
                 (m["id"].as_u64().unwrap_or(0) as u32, nodes)
             })
             .collect();
+        // (`breaks::Breaks`: command 1, effects from 100 on)
+        let commands = (v["records"].as_array().into_iter().flatten()).flat_map(|r| r["keys"].as_array().into_iter().flatten()).flat_map(|k| k.as_array().into_iter().flatten());
+        let started = commands.filter(|c| c[0].as_u64() == Some(1)).filter_map(|c| c[1].as_u64()?.checked_sub(100)?.try_into().ok()).collect();
         let p = &v["place"];
         let (c, s) = (f(&p[3]), f(&p[4]));
         let place = (Mat3::from_cols(Vec3::new(c, 0.0, -s), Vec3::Y, Vec3::new(s, 0.0, c)), Vec3::new(f(&p[0]), f(&p[1]), f(&p[2])));
-        Debris { kinds, models, place, seed: 0x1234_5678, ..Default::default() }
+        Debris { kinds, started, models, place, seed: 0x1234_5678, ..Default::default() }
     }
 
     /// 0x1D48A8: rand() / 2^31, 0..1.
@@ -200,12 +205,12 @@ impl Debris {
         std::mem::take(&mut self.sounds)
     }
 
-    /// The pieces of node `id` that may fly at once: the most copies a kind throws of a model holding it, twice (two
-    /// objects broken together).
+    /// The pieces of node `id` that may fly at once: the most copies a kind some script starts throws of a model holding
+    /// it, twice (two objects broken together). (Statue's kind 0, which none does, would throw 75 of 128 nodes.)
     /// shortcut: more at once go undrawn; upgrade: count the scripts' records of each kind
     pub fn copies(&self, id: u32) -> usize {
         let models: Vec<f32> = self.models.iter().filter(|m| m.1.iter().any(|n| n.0 == id)).map(|m| m.0 as f32).collect();
-        2 * self.kinds.iter().flatten().filter(|k| models.contains(&k.model)).map(|k| k.copies.max(0.0) as usize).max().unwrap_or(0)
+        2 * self.started.iter().filter_map(|&k| self.kinds.get(k)?.as_ref()).filter(|k| models.contains(&k.model)).map(|k| k.copies.max(0.0) as usize).max().unwrap_or(0)
     }
 
     /// Node `id`'s point `p` (the fight's place, mm, as the arena draws it whole) in its own space (0x23F3C0 draws the
@@ -228,6 +233,24 @@ impl Debris {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only what a script starts is drawn ahead: Statue's kind 0, 75 copies of a model its objects throw once, is not.
+    #[test]
+    fn copies_of_what_scripts_start() {
+        let kind = |model: f32, copies: f32| {
+            serde_json::json!({"model": model, "sphere": false, "scale": [1.0, 1.0, 1.0], "alpha": [1.0, 1.0], "size": [1.0, 1.0],
+                "bounces": 7, "copies": copies, "life": [120, 30], "off": [0.0, 0.0, 0.0], "gravity": 2.8, "speed": 16.0, "speed_rand": 9.6,
+                "dir": [0.0, 0.0], "spread": 0.0, "spin": 0.0, "rest": -0.4, "sound": null})
+        };
+        let node = |id: u32| serde_json::json!([id, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]);
+        let d = Debris::from_pack(&serde_json::json!({
+            "records": [{"keys": [[[0, 100], [1, 16]], [[1, 101], [3, 7], [1, 102]]]}],
+            "kinds": [kind(1.0, 75.0), kind(1.0, 1.0), kind(2.0, 5.0)],
+            "debris": [{"id": 1, "nodes": [node(7)]}, {"id": 2, "nodes": [node(8)]}, {"id": 3, "nodes": [node(9)]}],
+            "place": [0.0, 0.0, 0.0, 1.0, 0.0],
+        }));
+        assert_eq!([7, 8, 9].map(|id| d.copies(id)), [2, 10, 0]);
+    }
 
     /// A kind like Shinjuku's booth glass (stage 4, kind 4): each node of its model thrown up and out, falling, bounced
     /// off the floor, gone after its frames; its sound once.
