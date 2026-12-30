@@ -3910,8 +3910,10 @@ impl App {
             } else {
                 p.dummy_pad(f.facing_right(1), low, down, roll)
             };
+            let dummy = &mut fight.bout.game.fight.fighters[1];
+            dummy.countered = p.counters();
             if p.cpu().is_none() {
-                fight.bout.game.fight.fighters[1].guard_input = p.dummy_guards();
+                dummy.guard_input = p.dummy_guards();
             }
         }
         // Force's co-op partner: the second player's pad (or the P2 script); 3P and 4P theirs
