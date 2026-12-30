@@ -285,6 +285,8 @@ pub struct T4Fight {
     /// Each side's move and frame whose sounds have played.
     heard: [(u32, u32); 2],
     voice_wait: [u32; 2],
+    /// Each side has screamed its K.O.: not again for the hits after it, till it stands with health again.
+    screamed: [bool; 2],
     /// The fight's last frames (the replay's) and the replay's camera.
     history: VecDeque<Arc<Fight>>,
     replay_cam: tekken_sim::t4::ReplayCamera,
@@ -701,6 +703,7 @@ impl T4Fight {
             banners: Vec::new(),
             heard: [(0, 0); 2],
             voice_wait: [0; 2],
+            screamed: [false; 2],
             history: VecDeque::new(),
             replay_cam: Default::default(),
             result_cam: None,
@@ -1759,6 +1762,19 @@ impl T4Fight {
         (actors.iter().enumerate()).map(|(a, f)| (f, pad(a), (0..actors.len()).filter(|&b| foe(a, b)).filter_map(&pad).collect())).collect()
     }
 
+    /// What the match asks of the arena's song: its ending from a K.O. on, the song again from the next round's FIGHT! on
+    /// (0x1BBEE8, 0x1BCD08).
+    pub fn song_cue(&self) -> crate::t4song::Cue {
+        use crate::t4song::Cue;
+        let fight = self.ui["timeline"]["fight_voice"].as_u64().unwrap_or(120) as u32;
+        match self.phase {
+            Phase::Over(Some(_), ko, _) if ko != 1 => Cue::Over(self.round),
+            Phase::Start(n) if n >= fight => Cue::Fight,
+            Phase::Fight => Cue::Fight,
+            _ => Cue::None,
+        }
+    }
+
     /// Is the match's result on (its music fades out over 120 frames from here: 0x1BD18C)?
     pub fn match_ending(&self) -> bool {
         let wins = |w: usize| self.brawl.as_ref().map_or(&self.wins[..], |b| &b.wins[..]).get(w).copied().unwrap_or(0);
@@ -1798,6 +1814,7 @@ impl T4Fight {
             // body sounds in this move (+0xF04), 0x8002 no random line (+0xF00), kind 6 nothing (its swing is the body's);
             // the random attack line follows (0x22697c), with the native half-rate gate
             let (mv, frame, alive) = (f.mv, f.frame, f.health > 0);
+            self.screamed[k] &= !alive;
             // (an attack on a breakable object's wall: SE 0x700D)
             if walled {
                 self.se_id(0xD);
@@ -1965,7 +1982,9 @@ impl T4Fight {
             let count = self.data[k].lines.get("4").map_or(0, Vec::len);
             if count != 0 {
                 let i = (self.random() & 255) as usize * count / 256;
-                self.line(k, 4, i as u16);
+                if !std::mem::replace(&mut self.screamed[k], true) {
+                    self.line(k, 4, i as u16);
+                }
             }
         } else if self.random() & 3 != 0 {
             self.random_voice(k, if damage < 20 { 1 } else { 2 });
@@ -2655,6 +2674,28 @@ mod tests {
         }
         let max = |i: usize| off.iter().map(|o| o[i]).fold(0.0, f32::max);
         assert!(off.len() >= 14 && max(0) < 100.0 && max(1) < 30.0 && max(2) < 20.0, "{} frames, eye {} (height {}), look-at {} mm", off.len(), max(0), max(1), max(2));
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: a beaten fighter screams once, however often it is hit after the K.O.; up again,
+    /// the next K.O. has its own scream.
+    #[test]
+    fn a_ko_screams_once() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [0, 1], [1, 1], None, Arc::default()).unwrap();
+        f.phase = Phase::Fight;
+        let screams = |f: &mut T4Fight| {
+            f.sounds.clear();
+            (0..4).for_each(|_| f.damage_voice(1, 20));
+            f.sounds.iter().filter(|s| s.voice == Some(42)).count()
+        };
+        f.fight.p[1].health = 0;
+        assert_eq!(screams(&mut f), 1);
+        assert_eq!(screams(&mut f), 0);
+        f.fight.p[1].health = 100;
+        f.heard = [(u32::MAX, 0); 2];
+        f.move_sounds();
+        f.fight.p[1].health = 0;
+        assert_eq!(screams(&mut f), 1, "the next K.O.");
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: every fighter's COMMAND LIST rows, their demonstrations played against a copy of
@@ -4020,7 +4061,7 @@ mod tests {
         assert!(before.is_some() && side(&f) != before);
         f.set_cpu([false, true], Level { mode: 2, difficulty: 1, stage: 7 });
         assert!(side(&f) == before);
-        f.rounds_to_win = u32::MAX;
+        f.rounds_to_win = 1000;
         let (mut n, mut prev, mut since, mut gap, mut hurt) = (0, 0u16, 0u32, 0u32, 0);
         let mut health = f.fight.p[0].health;
         while n < 3600 {

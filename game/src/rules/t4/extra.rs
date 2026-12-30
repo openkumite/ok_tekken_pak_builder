@@ -868,7 +868,7 @@ mod tests {
         }
         if cpu {
             f.set_cpu([false, true], Level { mode: 2, difficulty: 1, stage: 7 });
-            f.rounds_to_win = u32::MAX;
+            f.rounds_to_win = 1000;
         } else {
             f.fight = Fight::new([&*f.lists[0], &*f.lists[1]], [0.0; 2], 0x4000, 900.0, true);
             f.phase = Phase::Fight;
