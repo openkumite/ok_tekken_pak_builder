@@ -22,6 +22,9 @@ pub(super) mod rig;
 pub(super) mod swing;
 pub mod wind;
 
+/// What hangs from a fighter: hair and sashes, and the cloth of a coat.
+pub type Hang = (Swing, Option<Cloth>);
+
 /// Crossover replay state includes costume attachments anchored in world space.
 #[derive(Clone)]
 pub struct CrossoverSnapshot {
@@ -1137,15 +1140,25 @@ impl T4Fight {
         tekken::t4::rig::apply_helpers(pose, &self.bones[0], &self.parents[0]);
     }
 
-    /// Hair and sashes of fighter 0 in a `pose` (m) that is not their own motion. `hair`: none until then, when they go
-    /// on from where they were; kept by whoever draws them. `step`: a frame later than the last time.
-    pub fn crossover_hang(&self, hair: &mut Option<Swing>, pose: &mut [Mat4], step: bool) {
-        let hair = hair.get_or_insert_with(|| self.swing[0].clone());
+    /// Hair, sashes and cloth of fighter 0 in a `pose` (m) that is not their own motion. `hang`: none until then, when
+    /// they go on from where they were; kept by whoever draws them. `step`: a frame later than the last time.
+    pub fn crossover_hang(&self, hang: &mut Option<Hang>, pose: &mut [Mat4], step: bool) {
+        let (hair, cloth) = hang.get_or_insert_with(|| (self.swing[0].clone(), self.cloth[0].clone()));
         let world = Mat4::from_scale(Vec3::splat(tekken::UNITS / self.crossover_scale));
         if step {
             hair.step(&self.characters[0], &self.bones[0], pose, world, self.floor_y(0));
+            if let Some(c) = cloth {
+                let m = self.bones[0].get(c.bone()).and_then(|&n| pose.get(n)).map_or(world, |m| world * *m);
+                c.step(m, &hair.bodies(), self.floor_y(0), hair.wind);
+            }
         }
         hair.apply(&self.bones[0], pose, world);
+    }
+
+    /// [`Self::cloth_vertices`] of fighter 0: as `hang` has the cloth, else as their own motion does.
+    pub fn crossover_cloth(&self, hang: Option<&Hang>, skin: &[Mat4]) -> Option<(usize, Vec<ok_pak_assets::SkinVertex>)> {
+        let own = self.cloth[0].as_ref();
+        self.hung(0, hang.map_or(own, |h| h.1.as_ref())?, skin)
     }
 
     /// The fight's floor height (mm) under side `k`'s hips.
@@ -1721,14 +1734,18 @@ impl T4Fight {
     /// one's index and the vertices from it to the last (each cloth vertex its particle's place and normal in the
     /// space of the joint it is skinned to, the others as the model has them).
     pub fn cloth_vertices(&self, k: usize, skin: &[Mat4]) -> Option<(usize, Vec<ok_pak_assets::SkinVertex>)> {
-        let (c, ch) = (self.cloth.get(k)?.as_ref()?, self.characters.get(k)?);
+        self.hung(k, self.cloth.get(k)?.as_ref()?, skin)
+    }
+
+    fn hung(&self, k: usize, c: &Cloth, skin: &[Mat4]) -> Option<(usize, Vec<ok_pak_assets::SkinVertex>)> {
+        let ch = self.characters.get(k)?;
         let first = ch.particles.iter().map(|p| p.0).min()?;
         let last = ch.particles.iter().map(|p| p.0).max()?;
         let mut v = ch.vertices.get(first..=last)?.to_vec();
         for &(i, p) in &ch.particles {
             let (Some(out), Some((at, n))) = (v.get_mut(i - first), c.particle(p)) else { continue };
             let Some(inv) = skin.get(usize::from(out.joints[0])).map(|m| m.inverse()) else { continue };
-            out.pos = inv.transform_point3(at / tekken::UNITS).to_array();
+            out.pos = inv.transform_point3(at * self.crossover_scale / tekken::UNITS).to_array();
             out.normal = inv.transform_vector3(n).to_array();
         }
         Some((first, v))

@@ -11091,7 +11091,7 @@ fn mist_quads(sprites: &[tekken::t4::fx::MistSprite], (cols, rows): (u32, u32), 
 }
 
 /// Strips along segments (Devil's beam), as wide across the picture as their half width each side, added.
-fn ribbon_quads<'a>(ribbons: impl Iterator<Item = &'a tekken::vfx::Ribbon>, (cols, rows): (u32, u32), cam: &Camera, add: &mut Vec<StaticVertex>) {
+pub fn ribbon_quads<'a>(ribbons: impl Iterator<Item = &'a tekken::vfx::Ribbon>, (cols, rows): (u32, u32), cam: &Camera, add: &mut Vec<StaticVertex>) {
     for b in ribbons {
         // across the segment as the eye sees it
         let side = (b.to - b.from).cross(cam.eye - (b.from + b.to) * 0.5).normalize_or_zero() * b.half;
