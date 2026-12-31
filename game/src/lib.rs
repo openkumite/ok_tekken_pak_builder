@@ -48,7 +48,7 @@ pub mod shell;
 mod shot;
 pub mod t4front;
 mod t4net;
-mod t4song;
+pub mod t4song;
 mod tagrun;
 mod theater;
 pub mod ttt;
