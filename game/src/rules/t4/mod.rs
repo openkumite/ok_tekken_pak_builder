@@ -34,7 +34,8 @@ pub struct CrossoverSnapshot {
 
 use crate::rules::sound::Sound;
 use crate::rules::t4::cloth::Cloth;
-use crate::rules::t4::swing::{Physics, Swing};
+use crate::rules::t4::swing::Physics;
+pub use crate::rules::t4::swing::Swing;
 use anyhow::{Context, Result};
 use glam::{Mat4, Quat, Vec3};
 use ok_pak_assets::Character;
@@ -1134,6 +1135,17 @@ impl T4Fight {
     /// shoulders, forearms and wrists still need T4's procedural helper solve.
     pub fn crossover_helpers(&self, pose: &mut [Mat4]) {
         tekken::t4::rig::apply_helpers(pose, &self.bones[0], &self.parents[0]);
+    }
+
+    /// Hair and sashes of fighter 0 in a `pose` (m) that is not their own motion. `hair`: none until then, when they go
+    /// on from where they were; kept by whoever draws them. `step`: a frame later than the last time.
+    pub fn crossover_hang(&self, hair: &mut Option<Swing>, pose: &mut [Mat4], step: bool) {
+        let hair = hair.get_or_insert_with(|| self.swing[0].clone());
+        let world = Mat4::from_scale(Vec3::splat(tekken::UNITS / self.crossover_scale));
+        if step {
+            hair.step(&self.characters[0], &self.bones[0], pose, world, self.floor_y(0));
+        }
+        hair.apply(&self.bones[0], pose, world);
     }
 
     /// The fight's floor height (mm) under side `k`'s hips.
