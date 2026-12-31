@@ -2516,7 +2516,7 @@ impl Jukebox {
         };
         self.held = if fresh { 1 } else { self.held + 1 };
         let end = self.cursor == if down { songs } else { 0 };
-        if !fresh && (end || self.held < 20 || self.held % 4 != 0) {
+        if !fresh && (end || self.held < 20 || !self.held.is_multiple_of(4)) {
             return false;
         }
         self.cursor = match (down, end) {

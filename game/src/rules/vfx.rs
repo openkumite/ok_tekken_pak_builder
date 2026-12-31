@@ -754,13 +754,20 @@ impl Vfx {
             let Some((pose, place)) = game.pose_actor(i) else { continue };
             self.aura(i, models.get(i).copied().unwrap_or(0), &|node, x| Some(place.transform_point3(pose.get(node)?.transform_point3(Vec3::X * x))));
         }
-        // Devil's beam (0x378600): from the active window's start to 30 frames past its end, its width narrowing
+        self.beams((0..fight.fighters.len()).map(|i| (i, game, i)));
+    }
+
+    /// Devil's beam (0x378600) of each actor, a game's fighter: from the active window's start to 30 frames past its
+    /// end, its width narrowing.
+    pub fn beams<'a>(&mut self, actors: impl Iterator<Item = (usize, &'a Game, usize)>) {
         self.ribbons.clear();
         self.flares.clear();
-        for (i, f) in fight.fighters.iter().enumerate() {
-            let (pose, place) = game.pose(i);
-            let v = tekken::volumes(&game.bodies[i], &pose, place);
-            let bones = v.bones;
+        for (i, game, k) in actors {
+            let (fight, body) = (&game.fight, &game.bodies[k]);
+            let Some(f) = fight.fighters.get(k) else { continue };
+            let (pose, place) = game.pose(k);
+            let v = tekken::volumes(body, &pose, place);
+            let (bones, model) = (v.bones, body.model_record);
             let [a0, a1] = f.current_move(&fight.data).active.map(|v| v as i32);
             let (k, n) = (f.frame as i32 - a0, a1 - a0 + 30);
             match f.laser(&fight.data, &bones).filter(|_| (0..n).contains(&k)) {
@@ -768,11 +775,11 @@ impl Vfx {
                     // (0x378A28 and 0x378E70, moves 4177, 4179, 4180, set +0xC: the wider beam)
                     let wide = matches!(f.current.index, 4177 | 4179 | 4180);
                     let head = bones.get(2).copied().unwrap_or(p) / UNITS;
-                    self.laser(i, models[i], p / UNITS, q / UNITS, head, (n - k) as f32 / n as f32, wide);
+                    self.laser(i, model, p / UNITS, q / UNITS, head, (n - k) as f32 / n as f32, wide);
                 }
                 None => {
                     self.laser_off(i);
-                    self.t2_beam(models[i], f, &fight.data, v.slots[0].w_axis.truncate());
+                    self.t2_beam(model, f, &fight.data, v.slots[0].w_axis.truncate());
                 }
             }
         }
