@@ -327,6 +327,9 @@ pub struct Costume {
     pub scale: Option<f32>,
     #[serde(default)]
     pub roster: Option<usize>,
+    /// The glb of one no select offers but THEATER's EMBU shows (none in an older pack).
+    #[serde(default)]
+    pub show: Option<String>,
 }
 
 impl MoveList {

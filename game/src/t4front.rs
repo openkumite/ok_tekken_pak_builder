@@ -1124,6 +1124,8 @@ pub enum Mode {
     Demo,
     /// TEKKEN FORCE (0x2A9878 = 9): P1 through a stage's soldiers to its boss ([`crate::rules::t4::force`]).
     Force,
+    /// THEATER's EMBU (0x2A9878 = 10) and which of its two: Jin alone ([`crate::rules::t4::embu`]).
+    Embu(usize),
 }
 
 impl Mode {
@@ -1140,6 +1142,7 @@ impl Mode {
             Mode::Practice => 7,
             Mode::Training => 8,
             Mode::Force => 9,
+            Mode::Embu(_) => 10,
         }
     }
 
@@ -1147,7 +1150,7 @@ impl Mode {
     fn scheme(self) -> [[f32; 4]; 3] {
         SCHEMES[match self {
             Mode::Story => 0,
-            Mode::Arcade | Mode::Demo | Mode::TimeAttack => 1,
+            Mode::Arcade | Mode::Demo | Mode::TimeAttack | Mode::Embu(_) => 1,
             Mode::Vs => 2,
             Mode::Team => 3,
             Mode::Survival => 4,
@@ -2539,6 +2542,8 @@ fn theater_cells(doc: &Value) -> Vec<Vec<TheaterRow>> {
         match v[0].as_u64()? {
             0 | 1 => Some(Show::Pages(n)),
             2 => Some(Show::Movie(n)),
+            // (0x198EB8: the fight's set-up turns the number over)
+            3 if n < 2 => Some(Show::Embu(1 - n)),
             _ => None,
         }
     };
@@ -2549,11 +2554,12 @@ fn theater_cells(doc: &Value) -> Vec<Vec<TheaterRow>> {
     doc["theater_cells"].as_array().into_iter().flatten().map(|c| c.as_array().into_iter().flatten().filter_map(row).collect()).collect()
 }
 
-/// What THEATER's command list shows next: a page set (0 / 1), a movie (2).
+/// What THEATER's command list shows next: a page set (0 / 1), a movie (2), an EMBU (3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Show {
     Pages(usize),
     Movie(usize),
+    Embu(usize),
 }
 
 /// A fight's pause menu (PRACTICE's FREESTYLE has rows of its own): its row, and the COMMAND LIST page (the rows' names
@@ -3285,6 +3291,9 @@ impl Front {
         // (the demo over: the title again; a button pressed in it: MODE SELECT, by the app)
         if mode == Mode::Demo {
             return self.title();
+        }
+        if matches!(mode, Mode::Embu(_)) {
+            return self.theater_next();
         }
         if mode == Mode::Story && winner == Some(self.side) {
             // (0x1E99F8: the last fight won, 0x1EC7E0 opens THEATER, the save's +0x75, and the first time +0x38 asks for
@@ -4802,9 +4811,8 @@ impl Front {
     }
 
     /// THEATER's cell `c` (PAL 0x313AA0, front.json's `theater_cells`): its rows by button, each its kind (0 prologue,
-    /// 1 epilogue, 2 movie), whether it is open (an epilogue once one of its movies was seen, or with everything
+    /// 1 epilogue, 2 movie, 3 EMBU), whether it is open (an epilogue once one of its movies was seen, or with everything
     /// unlocked; else dim, 0x2104F0) and what it shows in turn.
-    /// shortcut: the openings' cell's EMBU rows (kind 3) are not offered.
     fn theater_rows(&self, c: usize) -> Vec<(u8, bool, &[Show])> {
         let seen = |shows: &[Show]| shows.iter().any(|s| matches!(s, Show::Movie(m) if self.progress.movies & 1 << m != 0));
         let open = |row: &TheaterRow| row.1 < 0 || crate::save::unlock_all_characters() || seen(&row.2);
@@ -4826,6 +4834,14 @@ impl Front {
                 self.movie = Some(m);
                 self.screen = Screen::StoryStep;
                 (self.music, self.music_new) = (None, true);
+            }
+            Some(Show::Embu(n)) => {
+                // (0x1E7570: slot 38, a Jin, against slot 93, a model of nothing, in arena 16; THEATER behind it, should it
+                // not start)
+                self.screen = Screen::Theater { row: 0, cell: Some(*cell), open: 0, frame: 0 };
+                let jin = crate::rules::t4::embu::JIN;
+                let roster = self.fighters.iter().position(|&f| f == Some(jin)).unwrap_or(0);
+                self.done = Some(Choice { mode: Mode::Embu(n), rosters: [roster; 2], fighters: [jin; 2], buttons: [1, 2], stage: 200 + crate::rules::t4::embu::ARENA, area: None });
             }
             None => {
                 self.screen = Screen::Theater { row: 0, cell: Some(*cell), open: 0, frame: 0 };
@@ -4917,10 +4933,12 @@ impl Front {
     }
 
     /// A match's song where it is not simply its arena's: the attract demo's two in turn (0x198EB8), STATUE's one of its
-    /// pool at random (0x223038).
-    pub fn fight_song(&self, stage: usize, demo: bool) -> Option<Track> {
-        if demo {
-            return self.song(if self.demo_turn { "demo_1" } else { "demo_2" });
+    /// pool at random, an EMBU's by its number (0x223038).
+    pub fn fight_song(&self, stage: usize, mode: Option<Mode>) -> Option<Track> {
+        match mode {
+            Some(Mode::Demo) => return self.song(if self.demo_turn { "demo_1" } else { "demo_2" }),
+            Some(Mode::Embu(n)) => return self.song(if n == 0 { "demo_2" } else { "demo_1" }),
+            _ => {}
         }
         let pool: Vec<&String> = self.a.music.as_object()?.keys().filter(|k| k.starts_with("statue_")).collect();
         let key = pool.get(self.seed as usize % pool.len().max(1)).filter(|_| stage == 200 + STATUE)?;
@@ -5045,7 +5063,6 @@ impl Front {
         // THEATER (theater.js's 0x213518): the left menu's rows up / down; MOVIE opens the grid, EXIT or cross back to
         // MODE SELECT; in the grid the cursor moves over the 4 x 5 cells (left of the first column back to the menu), a
         // button plays its row's command list
-        // shortcut: EMBU rows are not offered
         if let Screen::Theater { row, cell, open, frame } = self.screen {
             let (open, frame) = (open.saturating_sub(1), frame + 1);
             if self.jukebox.open {
@@ -7652,7 +7669,7 @@ impl Front {
         }
         let a = &self.a;
         let l = match mode {
-            Mode::Vs | Mode::Demo => &a.select,
+            Mode::Vs | Mode::Demo | Mode::Embu(_) => &a.select,
             Mode::Team => &a.team,
             Mode::Arcade | Mode::TimeAttack | Mode::Story | Mode::Survival | Mode::Force => &a.arcade,
             Mode::Practice | Mode::Training => &a.practice,
@@ -9331,7 +9348,7 @@ mod tests {
         let file = |t: Option<Track>| t.and_then(|t| Some(t.file.file_name()?.to_str()?.to_string()));
         f.a.music = serde_json::json!({});
         f.play("results");
-        assert_eq!((file(f.music.clone()), file(f.fight_song(210, false)), file(f.fight_song(200, true))), (None, None, None));
+        assert_eq!((file(f.music.clone()), file(f.fight_song(210, None)), file(f.fight_song(200, Some(Mode::Demo)))), (None, None, None));
         let song = |n: &str| serde_json::json!({"file": format!("t4/music/{n}.flac"), "loop_start": 0.0});
         f.a.music = ["results", "challenger", "demo_1", "demo_2", "statue_19", "statue_20"].into_iter().map(|n| (n.to_string(), song(n))).collect::<serde_json::Map<_, _>>().into();
         f.training_done(0, 100);
@@ -9351,16 +9368,17 @@ mod tests {
         assert_eq!(file(f.music.clone()), None);
         let demos = [(); 3].map(|()| {
             f.demo();
-            file(f.fight_song(200, true)).unwrap()
+            file(f.fight_song(200, Some(Mode::Demo))).unwrap()
         });
         assert_eq!(demos, ["demo_1.flac", "demo_2.flac", "demo_1.flac"]);
+        assert_eq!([0, 1].map(|n| file(f.fight_song(216, Some(Mode::Embu(n)))).unwrap()), ["demo_2.flac", "demo_1.flac"]);
         let mut heard = std::collections::BTreeSet::new();
         for _ in 0..4 {
             f.step([Pad::default(); 2], false);
-            heard.extend(file(f.fight_song(210, false)));
+            heard.extend(file(f.fight_song(210, None)));
         }
         assert_eq!(heard.into_iter().collect::<Vec<_>>(), ["statue_19.flac", "statue_20.flac"]);
-        assert_eq!(file(f.fight_song(200, false)), None, "another arena: its own");
+        assert_eq!(file(f.fight_song(200, None)), None, "another arena: its own");
     }
 
     #[test]
@@ -9441,10 +9459,19 @@ mod tests {
         assert!(matches!(f.screen, Screen::Theater { row: 0, cell: None, .. }));
         if !f.a.cells.is_empty() {
             let rows: Vec<usize> = (0..20).map(|c| f.theater_rows(c).iter().filter(|r| r.1).count()).collect();
-            // (two stories in cells 0 and 4; the openings without their EMBU rows)
-            assert_eq!(rows, [4, 2, 2, 2, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+            // (two stories in cells 0 and 4; the openings and the two EMBUs)
+            assert_eq!(rows, [4, 2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
             assert_eq!(f.theater_rows(RANDOM_CELL)[0].2, [Show::Movie(OPENING)]);
             assert_eq!(f.theater_rows(4)[2].2, [Show::Movie(23), Show::Pages(36), Show::Movie(24)]);
+            // (triangle's and square's: Jin in Hon-Maru, then the cell again)
+            for (b, n) in [(2, 1), (1, 0)] {
+                f.screen = Screen::Theater { row: 0, cell: Some(RANDOM_CELL), open: 0, frame: 0 };
+                press(&mut f, button(b));
+                let c = f.take().expect("an EMBU");
+                assert_eq!((c.mode, c.fighters, c.stage), (Mode::Embu(n), [9; 2], 216));
+                f.after_match(c.mode, None, c.rosters);
+                assert!(f.theater.is_none() && matches!(f.screen, Screen::Theater { cell: Some(RANDOM_CELL), .. }));
+            }
         }
         // (the third row is triangle's, as the panel's picture says: cell 4's epilogue)
         if !f.a.cells.is_empty() {

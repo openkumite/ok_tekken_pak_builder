@@ -224,6 +224,7 @@ pub mod capture;
 mod cross_scale;
 pub mod defence;
 pub mod demo;
+pub mod embu;
 mod extra;
 mod guests;
 pub mod roar;
@@ -302,6 +303,8 @@ pub struct T4Fight {
     /// The attract demo (0x2A9878 = 1): no banners nor their voices (0x1BCB30, 0x1BCEDC), 1800 frames from READY?
     /// (0x1BCE18), no replay.
     pub attract: bool,
+    /// THEATER's EMBU: its moves alone, no rounds.
+    embu: Option<embu::Embu>,
     /// The outcomes' picks (deterministic).
     seed: u32,
     /// A round move's camera (command 0x80B3 0x4000 | k from its first frame, 0x21B328 mode 8): the side, its camera,
@@ -712,6 +715,7 @@ impl T4Fight {
             areas: [].into(),
             survival: false,
             attract: false,
+            embu: None,
             seed: 0,
             shot: None,
             practice: false,
@@ -1544,6 +1548,8 @@ impl T4Fight {
             }
         } else if self.practice {
             // (0x1ADD70: done at the frame's start, with the combos)
+        } else if self.embu.is_some() {
+            self.step_embu();
         } else {
             self.step_round();
         }
@@ -1808,7 +1814,7 @@ impl T4Fight {
     /// Is the fight HUD up (not over the replay, the winner's pose or TEKKEN FORCE's CONTINUE?)?
     pub fn hud_shown(&self) -> bool {
         let beaten = self.force.as_ref().is_some_and(|f| f.beaten || self.show_loser && f.over == Some(false));
-        !beaten && !matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_)) && !(self.brawl.is_some() && matches!(self.phase, Phase::Intro(..)))
+        self.embu.is_none() && !beaten && !matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_)) && !(self.brawl.is_some() && matches!(self.phase, Phase::Intro(..)))
     }
 
     /// The sounds of the frame each side's move came to (once a frame): its own files, its voice lines or the
@@ -2034,6 +2040,9 @@ impl T4Fight {
 
     /// How black the attract demo's end is (over 12 frames from the 110th after its fight, 0x1BCF4C); 2 once it is over (the 120th).
     pub fn attract_black(&self) -> f32 {
+        if let Some(black) = self.embu_black() {
+            return black;
+        }
         match self.phase {
             Phase::Over(_, _, n @ 110..) if self.attract => {
                 if n >= 119 {
@@ -2441,12 +2450,12 @@ impl T4Fight {
 
     /// The round move's camera a frame on, its height eased 0.08 a frame toward its fighter's floor (0x21BDF8: +0x44 =
     /// 0.92 of itself + 0.08 of the root's y + the floor under it, 0x21E190).
-    /// shortcut: game mode 10 (0x2A9878, not identified) takes that height at once; upgrade when it is known.
+    /// The EMBU (game mode 10) takes that height at once.
     fn step_shot(&mut self) {
         let Some(k) = self.shot.map(|s| s.0) else { return };
         let y = self.floor_y(k) / tekken::UNITS;
         if let Some(s) = self.shot.as_mut() {
-            s.2.y = s.2.y * 0.92 + y * 0.08;
+            s.2.y = if self.embu.is_some() { y } else { s.2.y * 0.92 + y * 0.08 };
             s.4 += 1;
         }
     }
@@ -3116,7 +3125,7 @@ mod tests {
     #[test]
     fn costumes_by_button_as_the_select_screen() {
         let list = |n: usize, never: &[usize]| MoveList {
-            costumes: (0..n).map(|k| tekken_sim::t4::Costume { file: (!never.contains(&k)).then(String::new), scale: None, roster: None }).collect(),
+            costumes: (0..n).map(|k| tekken_sim::t4::Costume { file: (!never.contains(&k)).then(String::new), scale: None, roster: None, show: None }).collect(),
             ..Default::default()
         };
         let (two, three, four) = (list(2, &[]), list(3, &[]), list(4, &[]));

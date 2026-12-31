@@ -75,6 +75,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1358,7 +1359,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3364,7 +3365,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tekken4_converter?branch=main#c0e2e41ea5f947cbd593f0eb1885dd6669eafb18"
+source = "git+https://github.com/openkumite/ok_tekken4_converter?branch=main#77c199752c26d27188a467dcf29f1727095e8bc9"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -3377,7 +3378,7 @@ dependencies = [
 
 [[package]]
 name = "ok_tekken_pak_builder"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -4234,7 +4235,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4836,7 +4837,7 @@ dependencies = [
 
 [[package]]
 name = "tekken_pak"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "claxon",
@@ -4866,7 +4867,7 @@ dependencies = [
 
 [[package]]
 name = "tekken_sim"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "glam",
@@ -5990,7 +5991,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
