@@ -749,12 +749,17 @@ impl Vfx {
         if t3 {
             self.log_frame(game, (spawns, fight.objects.clone()));
         }
-        self.auras.clear();
-        for &(_, i, _) in &actors {
-            let Some((pose, place)) = game.pose_actor(i) else { continue };
-            self.aura(i, models.get(i).copied().unwrap_or(0), &|node, x| Some(place.transform_point3(pose.get(node)?.transform_point3(Vec3::X * x))));
-        }
+        self.auras(actors.iter().map(|a| (a.1, game, a.1)));
         self.beams((0..fight.fighters.len()).map(|i| (i, game, i)));
+    }
+
+    /// The aura of each actor, a game's fighter.
+    pub fn auras<'a>(&mut self, actors: impl Iterator<Item = (usize, &'a Game, usize)>) {
+        self.auras.clear();
+        for (i, game, k) in actors {
+            let (Some((pose, place)), Some(body)) = (game.pose_actor(k), game.body_of(k)) else { continue };
+            self.aura(i, body.model_record, &|node, x| Some(place.transform_point3(pose.get(node)?.transform_point3(Vec3::X * x))));
+        }
     }
 
     /// Devil's beam (0x378600) of each actor, a game's fighter: from the active window's start to 30 frames past its
