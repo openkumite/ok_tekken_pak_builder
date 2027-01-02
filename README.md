@@ -11,6 +11,8 @@ cargo run --release -- ttt ttt.pak --ttt "/path/to/Tekken Tag Tournament.cue"
 cargo run --release -- t4 t4.pak --t4 "/path/to/Tekken 4.iso" --ttt "/path/to/Tekken Tag Tournament.cue"
 ```
 
+Tekken 4 needs the European disc (SCES-50878). The builder refuses other releases, because their menus cannot be converted yet.
+
 Without arguments it lists each game's optional inputs (Tekken 2's fighters, the first Tekken's arenas, Counter-Strike's levels, the arcade Tekken 3's
 stages and more). Open a pak with `openkumite t3.pak`, or add it in the launcher. It holds data from your discs: keep it for
 your own use.
