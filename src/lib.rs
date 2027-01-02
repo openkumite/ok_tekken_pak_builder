@@ -8,6 +8,7 @@ use ok_converter_common::io::{Ctx, DiscFile, Layered, Sub};
 use ok_pak_common::builder::{Files, Game, Input, InputKind, Job, OldSave, Out, Pak, PakBuilder, Part, Saves, Source, Sources, Vfs, NOTE};
 use ok_tekken1_converter::ps1::Source as Source1;
 use ok_tekken3_arcade_converter::roms::{RomSet, ZipRoms};
+use ok_tekken4_converter::{archive::Archive, index::Release};
 use serde_json::{json, Map, Value};
 
 mod tekken1;
@@ -82,7 +83,7 @@ pub const TTT: Input = Input {
 pub const T4: Input = Input {
     id: "t4",
     name: "Tekken 4",
-    about: "PlayStation 2, Europe (SCES-50878).",
+    about: "PlayStation 2, Europe (SCES-50878). The USA disc has no menus here yet.",
     bytes: 4_000_000_000,
     optional: &[part("music", "Music", 230_000_000), part("movies", "Movies", 2_850_000_000)],
     ..TTT
@@ -270,6 +271,13 @@ impl<'a> Discs<'a> {
 pub const TEKKEN_3: [&str; 5] = ["extras", "t2/assets", "cs/assets", "arcade/assets", "t3"];
 const TAG: [&str; 4] = ["extras", "arcade/assets", "t4/assets", "ttt/assets"];
 
+/// Without its menus the game would only play one fight, Steve against Paul.
+/// shortcut: Europe's disc only, until the converter finds the menus of the others.
+fn has_menus(release: Release) -> Result<()> {
+    ensure!(release == Release::Pal, "Tekken 4 needs the European disc (SCES-50878). The menus of other releases, such as the USA disc (SLUS-20328), cannot be converted yet");
+    Ok(())
+}
+
 pub struct Tekken;
 
 impl PakBuilder for Tekken {
@@ -285,6 +293,9 @@ impl PakBuilder for Tekken {
             ensure!(from.contains_key(input.id), "the {} disc is missing", input.id);
         }
         let discs = Discs::open(from, job)?;
+        if let Some(disc) = discs.t4.as_ref().filter(|_| game == T4.id) {
+            has_menus(Archive::open(disc.data()?)?.release)?;
+        }
         let layers = if game == "t3" {
             discs.tekken3(job, &[])?;
             &TEKKEN_3[..]
@@ -354,6 +365,12 @@ mod tests {
         assert_eq!(note(json!({"source": {"missing": []}})), None);
         let text = note(json!({"source": {"missing": ["movies", "XA music", "CD audio"]}})).unwrap();
         assert!(text.starts_with("Without movies, XA music and CD audio: "), "{text}");
+    }
+
+    #[test]
+    fn tekken_4_without_menus_is_refused() {
+        assert!(has_menus(Release::of("SCES_508.78")).is_ok());
+        assert!(has_menus(Release::of("SLUS_203.28")).unwrap_err().to_string().contains("European disc"));
     }
 
     #[test]
